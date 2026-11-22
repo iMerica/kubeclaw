@@ -2,7 +2,7 @@
 id: "W1-P07"
 wave: 1
 title: "Persistence and tools schema"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W1-P01"
@@ -75,8 +75,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Schema reflects user outcomes, not infrastructure knobs.
-- [ ] Persistence guarantees match Wave 0 evidence.
+- [x] Schema reflects user outcomes, not infrastructure knobs.
+- [x] Persistence guarantees match Wave 0 evidence.
 
 ## Verification
 
@@ -99,3 +99,27 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff Report (`W1-P07`)
+
+- **Changed files**:
+  - `api/v1alpha1/storage_types.go` (added `RetentionPolicy` enum `retain;delete` defaulting to `retain`, and refined `PersistenceSpec` with `Enabled *bool`, `Size string` defaulting to `"20Gi"`, and `Retention RetentionPolicy`, with zero backend terms)
+  - `api/v1alpha1/tool_types.go` (refined `ToolsSpec` with `Shell *bool`, `Browser *bool`, `Git *bool` defaulting to `true`, with zero backend terms)
+  - `internal/storage/persistence.go` (`NormalizePersistence`, `resource.ParseQuantity` `> 0` validation, retention validation, and `DefaultPersistenceContract()` encoding the ADR-011 4-tier persistence model and invariants)
+  - `internal/storage/persistence_test.go` (unit tests for defaults, explicit values, invalid size/retention rejection, and 4-tier contract invariants)
+  - `internal/tools/tools.go` (`NormalizeTools`, `DefaultBrowserIsolationPolicy()`, and `ValidateBrowserIsolationPolicy()` enforcing ADR-012 separate sandbox, zero workspace/state/credential/no-sandbox invariants)
+  - `internal/tools/tools_test.go` (unit tests for defaults, disabled tools, and fail-closed browser isolation policy validation)
+  - `docs/roadmap/wave-01/W1-P07-persistence-and-tools-schema.md` (checked acceptance criteria, appended handoff, set `status: review`)
+- **Exact upstream versions/commits used**:
+  - Base repo commit: `93f4fc1`
+  - `k8s.io/apimachinery v0.35.3` (`k8s.io/apimachinery/pkg/api/resource`)
+- **Commands run and results**:
+  - `go test -count=1 ./internal/storage/... ./internal/tools/... ./api/v1alpha1/...`: exit `0` (all 3 packages passed)
+  - `rg -in "pvc|persistentvolume|storageclass|durabledir|csidriverconfig|snapshotfidelity|virtiofs|cdp|chromium|no-sandbox|seccomp|docker|gvisor" api/v1alpha1/storage_types.go api/v1alpha1/tool_types.go`: exit `1` (`CLEAN`)
+- **Decisions made**:
+  - Kept `api/v1alpha1/zz_generated.deepcopy.go` and `config/crd/**` untouched per coordinator ownership split (`make generate` runs centrally after parallel slices).
+  - Represented the ADR-011 4-tier persistence contract and ADR-012 browser isolation invariants as typed Go contracts/validators in `internal/storage` and `internal/tools` so downstream Wave 2–4 compilers and controllers can consume them directly without leaking backend terms into `api/v1alpha1`.
+- **Unresolved risks**:
+  - `make generate` must be run by the coordinator to update `config/crd/bases/kubeclaw.ai_openclaws.yaml` with `persistence.retention` and `persistence.size` default schema metadata.
+- **Follow-up phase IDs**:
+  - `W2-P01`, `W2-P02`, `W3-P04`, `W4-P04`

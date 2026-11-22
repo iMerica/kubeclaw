@@ -1,0 +1,53 @@
+apiVersion: kubeclaw.ai/v1alpha1
+kind: OpenClaw
+metadata:
+  name: personal
+spec:
+  runtime:
+    target: kubernetes
+  model:
+    provider: anthropic
+    model: claude-sonnet
+  isolation:
+    level: sandboxed
+  persistence:
+    enabled: true
+    size: 20Gi
+    retention: retain
+  network:
+    default: deny
+    allow:
+      - host: api.github.com
+        port: 443
+        protocol: https
+      - host: '*.slack.com'
+        port: 443
+        protocol: https
+  credentials:
+    anthropic:
+      source:
+        secretRef:
+          name: anthropic-api-key
+          key: api-key
+      expose: gateway
+    github:
+      source:
+        secretRef:
+          name: github-token
+          key: token
+      expose: mediated
+      env: GITHUB_TOKEN
+      hosts:
+        - api.github.com
+      inject:
+        location: header
+        header: Authorization
+        prefix: 'Bearer '
+  tools:
+    shell: true
+    browser: true
+    git: true
+  scale:
+    minReady: 1
+    maxSessions: 100
+    idleSuspend: false

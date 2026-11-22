@@ -2,7 +2,7 @@
 id: "W1-P08"
 wave: 1
 title: "Status and conditions contract"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W1-P01"
@@ -67,8 +67,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Conditions are deterministic and actionable.
-- [ ] Backend object names are not required in normal status.
+- [x] Conditions are deterministic and actionable.
+- [x] Backend object names are not required in normal status.
 
 ## Verification
 
@@ -91,3 +91,24 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff Notes
+
+- **Changed files**:
+  - `api/v1alpha1/status_types.go`
+  - `internal/status/conditions.go`
+  - `internal/status/conditions_test.go`
+  - `docs/roadmap/wave-01/W1-P08-status-and-conditions-contract.md`
+- **Upstream versions/commits used**:
+  - Grounded on `3a6e417106b83ae4861f093bfdab6f9acd1203b7` (`k8s.io/apimachinery v0.35.3`).
+- **Commands run and results**:
+  - `go test -count=1 ./internal/status/... ./api/v1alpha1/...` — passed (`ok github.com/iMerica/kubeclaw/internal/status`, `ok github.com/iMerica/kubeclaw/api/v1alpha1`).
+  - `make generate` was intentionally not run (coordinator runs `make generate` after).
+- **Decisions made**:
+  - Defined `OpenClawPhase` (`Pending`, `Provisioning`, `Ready`, `Degraded`, `Failed`, `Suspended`), `DurabilityTier` (`ExternalStorage`, `SyncCheckpoint`, `Ephemeral`), `StatusDiagnostics`, and expanded `OpenClawStatus` with `Phase`, `Target`, `DurabilityTier`, `Endpoint`, `Conditions`, and `Diagnostics` without backend-specific terms.
+  - Implemented deterministic `SetCondition` (preserving `LastTransitionTime` on unchanged status and sorting by `Type`), `EvaluateCredentialsCondition` (C-03: `CredentialsMediated=False` with `UnsafeEnvCredentialsActive` when `expose: env`), `RecordCapabilityError`, `ComputeReadyCondition`, `ComputePhase`, and `Summary`.
+  - `CredentialsMediated=False` with `UnsafeEnvCredentialsActive` does not block `Ready=True` when all blocking conditions are satisfied, but transitions `ComputePhase` to `Degraded`.
+- **Unresolved risks**:
+  - `zz_generated.deepcopy.go` and `config/crd/**` need `make generate` by coordinator to pick up `OpenClawStatus.Diagnostics` deep copy and CRD schema fields.
+- **Follow-up phase IDs**:
+  - Wave 2+ controller/runtime reconciliation phases consuming `internal/status`.

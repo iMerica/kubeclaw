@@ -2,7 +2,7 @@
 id: "W1-P03"
 wave: 1
 title: "Runtime target and isolation schema"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W1-P01"
@@ -67,8 +67,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] No `runtimeClassName`, Actor or Docker-specific field is public.
-- [ ] Local and production examples validate.
+- [x] No `runtimeClassName`, Actor or Docker-specific field is public.
+- [x] Local and production examples validate.
 
 ## Verification
 
@@ -91,3 +91,25 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff Notes
+
+- **Changed files**:
+  - `api/v1alpha1/runtime_types.go`
+  - `api/v1alpha1/runtime_types_test.go`
+  - `docs/roadmap/wave-01/W1-P03-runtime-target-and-isolation-schema.md`
+- **Upstream versions/commits used**:
+  - Repo baseline `3a6e417106b83ae4861f093bfdab6f9acd1203b7` (no external upstream changes).
+- **Commands run and results**:
+  - `go test -count=1 ./api/v1alpha1/...` — PASS (`ok github.com/iMerica/kubeclaw/api/v1alpha1 0.158s`).
+  - `make generate` — not run (owned by coordinator after parallel schema slices complete).
+- **Decisions made**:
+  - Added `IdleSuspend *bool` (`+kubebuilder:default=false`) to `ScaleSpec` as explicit opt-in because OpenClaw holds singleton WebSocket and messaging-channel sessions that sever on idle suspend (ADR-006).
+  - Added `CapabilityError` and `CapabilityErrorReason` (`UnsupportedTarget`, `UnsupportedIsolation`, `InvalidScale`, `IncompatibleCombination`) with `ValidateRuntimeSpec(rt RuntimeSpec, iso IsolationSpec, scale ScaleSpec) error`.
+  - Empty `RuntimeSpec.Target` and `IsolationSpec.Level` default to `local` and `sandboxed` respectively in `ValidateRuntimeSpec`; any non-sandboxed isolation level fails closed with `CapabilityErrorUnsupportedIsolation`.
+  - `idleSuspend: true` combined with `minReady >= 1` returns `CapabilityErrorIncompatibleCombination`.
+- **Unresolved risks**:
+  - `config/crd/**` and `api/v1alpha1/zz_generated.deepcopy.go` still need regeneration via `make generate` by the coordinator.
+- **Follow-up phase IDs**:
+  - `W1-P08` (Status and conditions contract — consumes `CapabilityError` reasons)
+  - `W2-*` (Controller/runtime translation consuming `ValidateRuntimeSpec`)
