@@ -1,0 +1,151 @@
+# In-cluster HTTP echo, secondary echo, and mock model-gateway targets in w0-p10-egress.
+# Also includes a standalone non-Substrate pod for NetworkPolicy / CNI comparison testing.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo-targets
+  namespace: w0-p10-egress
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: echo-targets
+  template:
+    metadata:
+      labels:
+        app: echo-targets
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: echo
+          image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+          command:
+            - node
+            - -e
+            - |
+              const http = require("http");
+              function makeHandler(serviceName) {
+                return (req, res) => {
+                  let body = "";
+                  req.on("data", (c) => { body += c; });
+                  req.on("end", () => {
+                    res.writeHead(200, { "content-type": "application/json" });
+                    res.end(JSON.stringify({
+                      service: serviceName,
+                      method: req.method,
+                      url: req.url,
+                      headers: req.headers,
+                      remoteAddress: req.socket.remoteAddress,
+                      body,
+                    }));
+                  });
+                };
+              }
+              http.createServer(makeHandler("echo-svc")).listen(8080, "0.0.0.0");
+              http.createServer(makeHandler("mock-model-gw")).listen(4000, "0.0.0.0");
+              http.createServer(makeHandler("echo-other")).listen(8081, "0.0.0.0");
+              const http2 = require("http2");
+              http2.createServer((req, res) => {
+                res.writeHead(200, { "content-type": "application/grpc" });
+                res.end(Buffer.from([0, 0, 0, 0, 0]));
+              }).listen(5005, "0.0.0.0");
+          ports:
+            - containerPort: 8080
+              name: echo
+            - containerPort: 4000
+              name: gateway
+            - containerPort: 8081
+              name: other
+            - containerPort: 5005
+              name: grpc
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo-svc
+  namespace: w0-p10-egress
+spec:
+  selector:
+    app: echo-targets
+  ports:
+    - name: echo
+      port: 8080
+      targetPort: 8080
+    - name: alt
+      port: 4000
+      targetPort: 4000
+    - name: grpc
+      port: 5005
+      targetPort: 5005
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: echo-other
+  namespace: w0-p10-egress
+spec:
+  selector:
+    app: echo-targets
+  ports:
+    - name: other
+      port: 8080
+      targetPort: 8081
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-model-gw
+  namespace: w0-p10-egress
+spec:
+  selector:
+    app: echo-targets
+  ports:
+    - name: gateway
+      port: 4000
+      targetPort: 4000
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cni-probe
+  namespace: w0-p10-egress
+  labels:
+    app: cni-probe
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 250m
+          memory: 256Mi

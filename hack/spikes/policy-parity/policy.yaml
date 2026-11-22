@@ -1,0 +1,36 @@
+# Backend-neutral KubeClaw policy prototype document (W0-P11).
+# Contains ZERO backend-specific concepts (no sbx, Actor, EgressPolicy, or ate-secret://).
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: w0-p11-parity
+spec:
+  network:
+    default: deny
+    allow:
+      - host: example.com
+        port: 443
+        protocol: https
+      - host: "*.github.com"
+        port: 443
+        protocol: https
+      - host: httpbin.org
+        port: 443
+        protocol: https
+      - host: postman-echo.com
+        port: 443
+        protocol: https
+  credentials:
+    httpbin-token:
+      source:
+        secretRef:
+          name: w0p11-api-cred
+          key: token
+      expose: mediated
+      env: KUBECLAW_HTTPBIN_TOKEN
+      hosts:
+        - httpbin.org
+      inject:
+        location: header
+        header: Authorization
+        prefix: "Bearer "

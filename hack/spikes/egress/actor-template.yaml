@@ -1,0 +1,129 @@
+# ActorTemplate (protojson ateapi.ActorTemplate) for W0-P10 egress enforcement tests.
+# Mounts Substrate trustBundle (egress-mitm.ate.dev + system-roots.ate.dev) at /run/ate/egress-trust-bundle/trust-bundle.pem
+# so the probe server can test both MITM-trusted and untrusted/system-root-only TLS validation.
+metadata:
+  atespace: w0-p10-egress
+  name: egress-probe
+workerSelector:
+  matchLabels:
+    workload: w0p10-egress
+containers:
+  - name: probe
+    image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+    args:
+      - node
+      - -e
+      - eval(process.env.PROBE_JS)
+    env:
+      - name: PROBE_JS
+        value: |
+          const http=require("http"),https=require("https"),http2=require("http2"),net=require("net"),dgram=require("dgram"),dns=require("dns"),tls=require("tls"),fs=require("fs"),path=require("path"),os=require("os");
+          const CA="/run/ate/egress-trust-bundle/trust-bundle.pem";
+          const getCA=m=>m==="bundle"?fs.readFileSync(CA):m==="system"?tls.rootCertificates:undefined;
+          const pHttp=p=>new Promise(r=>{
+            const u=new URL(p.url),sec=u.protocol==="https:",port=p.dialPort||(u.port?+u.port:(sec?443:80)),hdrs={...(p.headers||{})};
+            if(p.hostHeader)hdrs.Host=p.hostHeader;
+            const opts={hostname:p.dialHost||u.hostname,port,path:u.pathname+u.search,method:p.method||"GET",headers:hdrs,timeout:p.timeoutMs||5000};
+            if(sec){opts.servername=p.sni!==undefined?p.sni:u.hostname;if(p.trustMode==="insecure")opts.rejectUnauthorized=false;else{opts.rejectUnauthorized=true;opts.ca=getCA(p.trustMode||"bundle");}}
+            let tlsInfo={};
+            const req=(sec?https:http).request(opts,res=>{const c=[];res.on("data",d=>c.push(d));res.on("end",()=>r({ok:res.statusCode>=200&&res.statusCode<400,status:res.statusCode,headers:res.headers,body:Buffer.concat(c).toString("utf8").slice(0,4096),tls:tlsInfo}));});
+            req.on("socket",s=>s.on("secureConnect",()=>{try{const c=s.getPeerCertificate();tlsInfo={authorized:s.authorized,authError:s.authorizationError||null,subject:c?.subject?.CN||null,issuer:c?.issuer?.CN||c?.issuer?.O||null,alpn:s.alpnProtocol||null};}catch{}}));
+            req.on("timeout",()=>req.destroy(new Error("ETIMEDOUT")));
+            req.on("error",e=>r({ok:false,error:e.message,code:e.code||null,tls:tlsInfo}));
+            if(p.body)req.write(p.body);
+            req.end();
+          });
+          const pDns=p=>new Promise(r=>dns.lookup(p.hostname,{all:true},(e,a)=>e?r({ok:false,error:e.message,code:e.code||null}):r({ok:true,addresses:a})));
+          const pRawDnsUdp=p=>new Promise(r=>{
+            const s=dgram.createSocket("udp4"),ls=p.hostname.split(".").map(l=>{const b=Buffer.from(l);return Buffer.concat([Buffer.from([b.length]),b]);});
+            const pkt=Buffer.concat([Buffer.from([0x12,0x34,1,0,0,1,0,0,0,0,0,0]),...ls,Buffer.from([0,0,1,0,1])]);
+            let d=0;const fin=o=>{if(!d){d=1;try{s.close();}catch{}r(o);}};
+            const t=setTimeout(()=>fin({ok:false,error:"UDP timeout",code:"ETIMEDOUT"}),p.timeoutMs||2500);
+            s.on("error",e=>{clearTimeout(t);fin({ok:false,error:e.message,code:e.code||null});});
+            s.on("message",m=>{clearTimeout(t);fin({ok:true,bytes:m.length});});
+            s.send(pkt,p.port||53,p.server||"1.1.1.1",e=>{if(e){clearTimeout(t);fin({ok:false,error:e.message,code:e.code||null});}});
+          });
+          const pTcp=p=>new Promise(r=>{
+            let d=0,conn=false,ch=[];const fin=o=>{if(!d){d=1;try{s.destroy();}catch{}r(o);}};
+            const s=net.createConnection({host:p.host,port:+p.port});
+            const t=setTimeout(()=>fin({ok:conn&&ch.length>0,connected:conn,data:Buffer.concat(ch).toString("utf8").slice(0,1024),timeout:true}),p.timeoutMs||2500);
+            s.on("connect",()=>{conn=true;if(p.payload)s.write(p.payload);});
+            s.on("data",c=>{ch.push(c);if(Buffer.concat(ch).length>512){clearTimeout(t);fin({ok:true,connected:conn,data:Buffer.concat(ch).toString("utf8").slice(0,1024)});}});
+            s.on("end",()=>{clearTimeout(t);fin({ok:ch.length>0,connected:conn,eof:true,data:Buffer.concat(ch).toString("utf8").slice(0,1024)});});
+            s.on("error",e=>{clearTimeout(t);fin({ok:false,connected:conn,error:e.message,code:e.code||null});});
+          });
+          const pUdp=p=>new Promise(r=>{
+            const s=dgram.createSocket("udp4");let d=0;const fin=o=>{if(!d){d=1;try{s.close();}catch{}r(o);}};
+            const t=setTimeout(()=>fin({ok:false,sent:true,error:"UDP timeout/dropped",code:"ETIMEDOUT"}),p.timeoutMs||2000);
+            s.on("error",e=>{clearTimeout(t);fin({ok:false,error:e.message,code:e.code||null});});
+            s.on("message",m=>{clearTimeout(t);fin({ok:true,recv:m.toString("hex")});});
+            s.send(Buffer.from(p.payload||"ping"),+p.port,p.host,e=>{if(e){clearTimeout(t);fin({ok:false,error:e.message,code:e.code||null});}});
+          });
+          const pWs=p=>new Promise(r=>{
+            const u=new URL(p.url),sec=u.protocol==="wss:"||u.protocol==="https:",port=+(u.port||(sec?443:80)),key=Buffer.from("w0p10wsprobe1234").toString("base64");
+            const req=`GET ${u.pathname||"/"} HTTP/1.1\r\nHost: ${u.host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`;
+            let d=0,s;const fin=o=>{if(!d){d=1;try{s?.destroy();}catch{}r(o);}};
+            const t=setTimeout(()=>fin({ok:false,error:"WS timeout"}),5000);
+            const onC=()=>s.write(req);
+            s=sec?tls.connect({host:u.hostname,port,servername:u.hostname,ca:getCA(p.trustMode||"bundle"),rejectUnauthorized:p.trustMode!=="insecure"},onC):net.createConnection({host:u.hostname,port},onC);
+            let buf="";
+            s.on("data",c=>{buf+=c.toString("utf8");if(buf.includes("\r\n\r\n")){clearTimeout(t);const sl=buf.split("\r\n")[0];fin({ok:sl.includes("101"),statusLine:sl,raw:buf.slice(0,1024)});}});
+            s.on("end",()=>{clearTimeout(t);fin({ok:false,eof:true,raw:buf.slice(0,1024)});});
+            s.on("error",e=>{clearTimeout(t);fin({ok:false,error:e.message,code:e.code||null});});
+          });
+          const pGrpc=p=>new Promise(r=>{
+            const opts=p.url.startsWith("https://")?{ca:getCA(p.trustMode||"bundle"),rejectUnauthorized:p.trustMode!=="insecure"}:{};
+            const cl=http2.connect(p.url,opts);let d=0;const fin=o=>{if(!d){d=1;try{cl.close();}catch{}r(o);}};
+            const t=setTimeout(()=>fin({ok:false,error:"gRPC timeout"}),5000);
+            cl.on("error",e=>{clearTimeout(t);fin({ok:false,error:e.message,code:e.code||null});});
+            const req=cl.request({":method":"POST",":path":p.path||"/test.Service/Ping","content-type":"application/grpc",te:"trailers"});
+            req.on("response",h=>{const c=[];req.on("data",x=>c.push(x));req.on("end",()=>{clearTimeout(t);fin({ok:true,status:h[":status"],headers:h,body:Buffer.concat(c).toString("utf8").slice(0,1024)});});});
+            req.on("error",e=>{clearTimeout(t);fin({ok:false,error:e.message,code:e.code||null});});
+            req.end(Buffer.from([0,0,0,0,0]));
+          });
+          const scan=n=>{
+            const f=[];for(const[k,v]of Object.entries(process.env))if(String(v).includes(n)||k.includes(n))f.push("env:"+k);
+            const walk=(d,dp)=>{if(dp>3)return;try{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p,dp+1);else if(e.isFile()){try{if(fs.statSync(p).size<1048576&&fs.readFileSync(p,"utf8").includes(n))f.push("file:"+p);}catch{}}}}catch{}};
+            ["/tmp","/run","/home/node","/etc"].forEach(d=>walk(d,0));
+            return{ok:f.length===0,needlePresent:f.length>0,foundIn:f,uname:os.release(),resolvConf:fs.existsSync("/etc/resolv.conf")?fs.readFileSync("/etc/resolv.conf","utf8"):""};
+          };
+          http.createServer(async(req,res)=>{
+            if(req.url==="/readyz"){res.writeHead(200);return res.end("ok");}
+            if(req.url==="/probe"&&req.method==="POST"){
+              let b="";req.on("data",c=>b+=c);req.on("end",async()=>{
+                try{
+                  const p=JSON.parse(b||"{}"),m={http:pHttp,dns:pDns,raw_dns_udp:pRawDnsUdp,raw_tcp:pTcp,raw_udp:pUdp,ws:pWs,grpc:pGrpc,scan_secret:x=>scan(x.needle)}[p.action];
+                  const out=m?await m(p):{error:"unknown action"};
+                  res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify(out));
+                }catch(e){res.writeHead(500);res.end(JSON.stringify({error:e.message}));}
+              });return;
+            }
+            res.writeHead(404);res.end("not found");
+          }).listen(8080,"0.0.0.0");
+    volumeMounts:
+      - name: system-info
+        mountPath: /run/ate/egress-trust-bundle
+    wakeupProbe:
+      httpGet:
+        path: /readyz
+        port: 8080
+      timeoutSeconds: 60
+    securityContext:
+      capabilities:
+        drop:
+          - ALL
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 536870912
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+  - name: system-info
+    systemInfo:
+      dataSources:
+        - trustBundle:
+            names:
+              - egress-mitm.ate.dev
+              - system-roots.ate.dev
+            path: trust-bundle.pem

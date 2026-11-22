@@ -1,0 +1,26 @@
+# Isolated WorkerPool for W0-P11 cross-backend policy parity spike.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: w0-p11-parity
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: w0p11-pool
+  namespace: w0-p11-parity
+  labels:
+    workload: w0p11-parity
+spec:
+  replicas: 1
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
+  sandboxClasses:
+    - name: gvisor
+  template:
+    resources:
+      limits:
+        cpu: "2"
+        memory: 3Gi
+      requests:
+        cpu: 250m
+        memory: 1Gi

@@ -1,0 +1,147 @@
+# Negative / backend-divergent policy cases for fail-closed compiler validation.
+# Each YAML document represents a single policy intent that MUST fail closed
+# with an explicit capability error on unsupported backends (zero silent drops).
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: neg-double-wildcard
+spec:
+  network:
+    default: deny
+    allow:
+      - host: "**.example.com"
+        port: 443
+        protocol: https
+---
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: neg-explicit-deny
+spec:
+  network:
+    default: deny
+    allow:
+      - host: "*.github.com"
+        port: 443
+        protocol: https
+    deny:
+      - host: gist.github.com
+        port: 443
+        protocol: https
+---
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: neg-http-method-path
+spec:
+  network:
+    default: deny
+    allow:
+      - host: api.github.com
+        port: 443
+        protocol: https
+        method: GET
+        path: /zen
+---
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: neg-ip-cidr
+spec:
+  network:
+    default: deny
+    allow:
+      - host: 1.1.1.1
+        port: 443
+        protocol: https
+      - host: 10.0.0.0/8
+        port: 443
+        protocol: https
+---
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: neg-udp-protocol
+spec:
+  network:
+    default: deny
+    allow:
+      - host: dns.example.com
+        port: 53
+        protocol: udp
+---
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: neg-websocket-mitm
+spec:
+  network:
+    default: deny
+    allow:
+      - host: ws.postman-echo.com
+        port: 443
+        protocol: https
+        websocket: true
+---
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: neg-query-credential
+spec:
+  network:
+    default: deny
+    allow:
+      - host: httpbin.org
+        port: 443
+        protocol: https
+  credentials:
+    query-key:
+      source:
+        secretRef:
+          name: w0p11-api-cred
+          key: token
+      expose: mediated
+      env: KUBECLAW_QUERY_KEY
+      hosts:
+        - httpbin.org
+      inject:
+        location: query
+        query: api_key
+---
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: neg-default-allow
+spec:
+  network:
+    default: allow
+    allow:
+      - host: example.com
+        port: 443
+        protocol: https
+---
+apiVersion: kubeclaw.ai/v1alpha1
+kind: EgressPolicyIntent
+metadata:
+  name: neg-cred-unallowed-host
+spec:
+  network:
+    default: deny
+    allow:
+      - host: example.com
+        port: 443
+        protocol: https
+  credentials:
+    orphan-token:
+      source:
+        secretRef:
+          name: w0p11-api-cred
+          key: token
+      expose: mediated
+      env: KUBECLAW_ORPHAN_TOKEN
+      hosts:
+        - httpbin.org
+      inject:
+        location: header
+        header: Authorization
+        prefix: "Bearer "

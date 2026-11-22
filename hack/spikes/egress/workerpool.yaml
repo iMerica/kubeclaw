@@ -1,0 +1,27 @@
+# Reproducible WorkerPool for W0-P10 production egress enforcement bake-off.
+# Uses isolated namespace/atespace w0-p10-egress (3Gi worker limit per W0-P04 sizing).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: w0-p10-egress
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: w0p10-pool
+  namespace: w0-p10-egress
+  labels:
+    workload: w0p10-egress
+spec:
+  replicas: 1
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
+  sandboxClasses:
+    - name: gvisor
+  template:
+    resources:
+      limits:
+        cpu: "2"
+        memory: 3Gi
+      requests:
+        cpu: 250m
+        memory: 1Gi

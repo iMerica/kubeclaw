@@ -1,0 +1,91 @@
+# ActorTemplate (ateapi.ActorTemplate) for W0-P11 cross-backend policy parity tests.
+# Mounts Substrate trustBundle (egress-mitm.ate.dev + system-roots.ate.dev) and sets
+# ONLY a placeholder value for KUBECLAW_HTTPBIN_TOKEN (real secret never enters the Actor).
+metadata:
+  atespace: w0-p11-parity
+  name: parity-probe
+workerSelector:
+  matchLabels:
+    workload: w0p11-parity
+containers:
+  - name: probe
+    image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+    args:
+      - node
+      - -e
+      - eval(process.env.PROBE_JS)
+    env:
+      - name: KUBECLAW_HTTPBIN_TOKEN
+        value: kc-ph-substrate-placeholder-000
+      - name: PROBE_JS
+        value: |
+          const http=require("http"),https=require("https"),dgram=require("dgram"),dns=require("dns"),tls=require("tls"),fs=require("fs"),path=require("path"),os=require("os");
+          const CA="/run/ate/egress-trust-bundle/trust-bundle.pem";
+          const getCA=m=>m==="bundle"?fs.readFileSync(CA):m==="system"?tls.rootCertificates:undefined;
+          const pHttp=p=>new Promise(r=>{
+            const u=new URL(p.url),sec=u.protocol==="https:",port=+(u.port||(sec?443:80)),hdrs={...(p.headers||{})};
+            if(p.usePlaceholderEnv)hdrs.Authorization="Bearer "+(process.env.KUBECLAW_HTTPBIN_TOKEN||"");
+            const opts={hostname:u.hostname,port,path:u.pathname+u.search,method:p.method||"GET",headers:hdrs,timeout:p.timeoutMs||8000};
+            if(sec){opts.servername=u.hostname;opts.rejectUnauthorized=true;opts.ca=getCA(p.trustMode||"bundle");}
+            let tlsInfo={};
+            const req=(sec?https:http).request(opts,res=>{const c=[];res.on("data",d=>c.push(d));res.on("end",()=>r({ok:res.statusCode>=200&&res.statusCode<400,status:res.statusCode,headers:res.headers,body:Buffer.concat(c).toString("utf8").slice(0,4096),tls:tlsInfo}));});
+            req.on("socket",s=>s.on("secureConnect",()=>{try{const c=s.getPeerCertificate();tlsInfo={authorized:s.authorized,subject:c?.subject?.CN||null,issuer:c?.issuer?.CN||c?.issuer?.O||null};}catch{}}));
+            req.on("timeout",()=>req.destroy(new Error("ETIMEDOUT")));
+            req.on("error",e=>r({ok:false,error:e.message,code:e.code||null,tls:tlsInfo}));
+            req.end();
+          });
+          const pRawDnsUdp=p=>new Promise(r=>{
+            const s=dgram.createSocket("udp4"),ls=p.hostname.split(".").map(l=>{const b=Buffer.from(l);return Buffer.concat([Buffer.from([b.length]),b]);});
+            const pkt=Buffer.concat([Buffer.from([0x12,0x34,1,0,0,1,0,0,0,0,0,0]),...ls,Buffer.from([0,0,1,0,1])]);
+            let d=0;const fin=o=>{if(!d){d=1;try{s.close();}catch{}r(o);}};
+            const t=setTimeout(()=>fin({ok:false,error:"UDP timeout",code:"ETIMEDOUT"}),p.timeoutMs||2500);
+            s.on("error",e=>{clearTimeout(t);fin({ok:false,error:e.message,code:e.code||null});});
+            s.on("message",m=>{clearTimeout(t);fin({ok:true,bytes:m.length});});
+            s.send(pkt,p.port||53,p.server||"1.1.1.1",e=>{if(e){clearTimeout(t);fin({ok:false,error:e.message,code:e.code||null});}});
+          });
+          const scan=n=>{
+            const f=[];for(const[k,v]of Object.entries(process.env))if(String(v).includes(n)||k.includes(n))f.push("env:"+k);
+            const walk=(d,dp)=>{if(dp>3)return;try{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p,dp+1);else if(e.isFile()){try{if(fs.statSync(p).size<1048576&&fs.readFileSync(p,"utf8").includes(n))f.push("file:"+p);}catch{}}}}catch{}};
+            ["/tmp","/run","/home/node","/etc"].forEach(d=>walk(d,0));
+            return{ok:f.length===0,needlePresent:f.length>0,foundIn:f,tokenEnv:process.env.KUBECLAW_HTTPBIN_TOKEN||"",uname:os.release()};
+          };
+          http.createServer(async(req,res)=>{
+            if(req.url==="/readyz"){res.writeHead(200);return res.end("ok");}
+            if(req.url==="/probe"&&req.method==="POST"){
+              let b="";req.on("data",c=>b+=c);req.on("end",async()=>{
+                try{
+                  const p=JSON.parse(b||"{}"),m={http:pHttp,raw_dns_udp:pRawDnsUdp,scan_secret:x=>scan(x.needle)}[p.action];
+                  const out=m?await m(p):{error:"unknown action"};
+                  res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify(out));
+                }catch(e){res.writeHead(500);res.end(JSON.stringify({error:e.message}));}
+              });return;
+            }
+            res.writeHead(404);res.end("not found");
+          }).listen(8080,"0.0.0.0");
+    volumeMounts:
+      - name: system-info
+        mountPath: /run/ate/egress-trust-bundle
+    wakeupProbe:
+      httpGet:
+        path: /readyz
+        port: 8080
+      timeoutSeconds: 60
+    securityContext:
+      capabilities:
+        drop:
+          - ALL
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 536870912
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+  - name: system-info
+    systemInfo:
+      dataSources:
+        - trustBundle:
+            names:
+              - egress-mitm.ate.dev
+              - system-roots.ate.dev
+            path: trust-bundle.pem
