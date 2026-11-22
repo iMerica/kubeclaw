@@ -2,7 +2,7 @@
 id: "W2-P06"
 wave: 2
 title: "OpenClaw configuration renderer"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W2-P03"
@@ -64,8 +64,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Renderer produces deterministic config.
-- [ ] No wildcard origin or disabled device-auth default is inherited without explicit ADR.
+- [x] Renderer produces deterministic config.
+- [x] No wildcard origin or disabled device-auth default is inherited without explicit ADR.
 
 ## Verification
 
@@ -85,3 +85,23 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+- **changed files**:
+  - `internal/openclaw/config.go`
+  - `internal/openclaw/config_test.go`
+  - `docs/roadmap/wave-02/W2-P06-openclaw-configuration-renderer.md`
+- **exact upstream versions/commits used**:
+  - OpenClaw `2026.6.10` (`ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052...`, WS `protocol: 4`, Ed25519 device auth)
+  - Baseline branch `platform-runtime-overhaul`
+- **commands run and results**:
+  - `go test -race -count=1 ./internal/openclaw/...` — PASS (`ok github.com/iMerica/kubeclaw/internal/openclaw 1.255s`)
+  - `go test -count=1 ./...` — PASS (all packages green)
+- **decisions made**:
+  - Hardcoded `gateway.mode: "local"`, `gateway.bind: "lan"`, `gateway.protocol: 4`, `gateway.auth.mode: "device-ed25519"`, `requireDeviceIdentity: true`, and `tokenEnvVar: "OPENCLAW_GATEWAY_TOKEN"`.
+  - Intentionally omitted `gateway.host` and `dangerouslyDisableDeviceAuth`; `ValidateRenderedJSON` rejects both if present anywhere in JSON.
+  - Enforced fail-closed validation on `AllowedOrigins` (rejecting `"*"` and wildcards, requiring explicit `http`/`https` origins without paths/userinfo) and endpoints (rejecting non-http(s), userinfo, raw CDP `:9222`, `--no-sandbox`, and secret-like literals).
+  - Sorted and deduplicated `AllowedOrigins` and `AllowedModels` while preserving `Fallbacks` order for deterministic JSON + SHA-256 output.
+- **unresolved risks**:
+  - None for the renderer itself; runtime injection of `OPENCLAW_GATEWAY_TOKEN` and `KUBECLAW_MODEL_GATEWAY_TOKEN` per actor is owned by Wave 3/4 runtime adapters (`C-04`, `C-05`).
+- **follow-up phase IDs**:
+  - `W3-P05`, `W4-P02`, `W4-P05`, `W4-P08`

@@ -42,7 +42,7 @@ func Normalize(oc *v1alpha1.OpenClaw) (*OpenClawIntent, error) {
 		return nil, wrapCredentialError(target, err)
 	}
 
-	modelNorm, err := model.ValidateModel(oc.Spec.Model, oc.Spec.Network, oc.Spec.Credentials)
+	modelNorm, err := model.ValidateModelWithIsolation(oc.Spec.Model, oc.Spec.Network, oc.Spec.Credentials, v1alpha1.IsolationLevel(isolation))
 	if err != nil {
 		return nil, wrapModelError(err)
 	}

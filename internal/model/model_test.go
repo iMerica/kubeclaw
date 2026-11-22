@@ -430,6 +430,33 @@ func TestValidateModelUnsafeAllowDirectEgressEscapeHatch(t *testing.T) {
 	if !norm.Gateway.Required {
 		t.Fatal("expected NormalizedModel.Gateway.Required to remain true")
 	}
+
+	t.Run("permitted under sandboxed isolation", func(t *testing.T) {
+		normSandboxed, err := ValidateModelWithIsolation(spec, netSpec, creds, v1alpha1.IsolationLevelSandboxed)
+		if err != nil {
+			t.Fatalf("expected UnsafeAllowDirectEgress=true to succeed under sandboxed isolation, got: %v", err)
+		}
+		if !normSandboxed.Gateway.UnsafeAllowDirectEgress {
+			t.Fatal("expected UnsafeAllowDirectEgress=true")
+		}
+	})
+
+	t.Run("rejected under strict isolation (W1-P10 / C-02)", func(t *testing.T) {
+		_, err := ValidateModelWithIsolation(spec, netSpec, creds, v1alpha1.IsolationLevelStrict)
+		if err == nil {
+			t.Fatal("expected UnsafeAllowDirectEgress=true to be rejected under strict isolation, got nil")
+		}
+		if !errors.Is(err, ErrValidation) {
+			t.Fatalf("expected ErrValidation, got %v", err)
+		}
+		var valErr *ValidationError
+		if !errors.As(err, &valErr) {
+			t.Fatalf("expected *ValidationError, got %T", err)
+		}
+		if valErr.Field != "model.gateway.unsafeAllowDirectEgress" {
+			t.Fatalf("expected field model.gateway.unsafeAllowDirectEgress, got %q", valErr.Field)
+		}
+	})
 }
 
 func TestModelTypesGatewayNeutral(t *testing.T) {

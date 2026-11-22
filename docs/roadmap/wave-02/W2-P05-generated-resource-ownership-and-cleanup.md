@@ -2,7 +2,7 @@
 id: "W2-P05"
 wave: 2
 title: "Generated resource ownership and cleanup"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W2-P01"
@@ -65,8 +65,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Generated resources are attributable to one OpenClaw resource.
-- [ ] Deletion behavior is tested.
+- [x] Generated resources are attributable to one OpenClaw resource.
+- [x] Deletion behavior is tested.
 
 ## Verification
 
@@ -79,13 +79,23 @@ go test ./internal/controller/...
 
 ## Handoff
 
-Before requesting review, append:
-
-- changed files
-- exact upstream versions/commits used
-- commands run and results
-- decisions made
-- unresolved risks
-- follow-up phase IDs
+- **changed files**:
+  - `internal/ownership/metadata.go`
+  - `internal/ownership/cleanup.go`
+  - `internal/ownership/ownership_test.go`
+  - `docs/roadmap/wave-02/W2-P05-generated-resource-ownership-and-cleanup.md`
+- **exact upstream versions/commits used**:
+  - Repo HEAD at implementation: `45da008d0a9156ee2d07a50746c94654894e43eb` (branch `platform-runtime-overhaul`)
+- **commands run and results**:
+  - `go test -race -count=1 ./internal/ownership/...` -> `ok github.com/iMerica/kubeclaw/internal/ownership 1.165s`
+  - `go test -count=1 ./internal/controller/...` -> `ok github.com/iMerica/kubeclaw/internal/controller 0.329s`
+- **decisions made**:
+  - Normalized label values to lowercase RFC 1123 (max 63 chars, `[a-z0-9-]`, trimmed hyphens) in `Labels`, and compared against sanitized values in `IsOwnedBy` while requiring `LabelManagedBy == "kubeclaw"` and non-empty `OwnerName`, `OwnerNamespace`, `OwnerUID`, and `Component`.
+  - Defaulted empty `RetentionPolicy` to retain storage (`retainStorage := policy.RetainStorage || retention != intent.RetentionDelete`) to fail safe against accidental data loss.
+  - Implemented `ReconcileOrphans` with sorted orphan IDs and idempotent `backend.ErrNotFound` handling, continuing across all orphans and aggregating errors via `errors.Join`.
+- **unresolved risks**:
+  - Reconciler/backend wiring to `internal/ownership` is deferred to the integration phases.
+- **follow-up phase IDs**:
+  - Downstream backend/controller integration phases in Wave 3+.
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.

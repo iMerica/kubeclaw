@@ -395,6 +395,25 @@ func TestNormalizeFailClosedErrorPropagation(t *testing.T) {
 		}
 	})
 
+	t.Run("W1-P10 C-02 unsafeAllowDirectEgress under strict isolation rejected", func(t *testing.T) {
+		oc := minimalOpenClaw()
+		oc.Spec.Isolation.Level = v1alpha1.IsolationLevelStrict
+		oc.Spec.Model.Gateway = &v1alpha1.ModelGatewayPolicy{
+			UnsafeAllowDirectEgress: true,
+		}
+		_, err := Normalize(oc)
+		if !errors.Is(err, ErrValidation) || !errors.Is(err, model.ErrValidation) {
+			t.Fatalf("expected ErrValidation & model.ErrValidation, got %v", err)
+		}
+		var valErr *ValidationError
+		if !errors.As(err, &valErr) {
+			t.Fatalf("expected *ValidationError via errors.As, got %v", err)
+		}
+		if valErr.Field != "model.gateway.unsafeAllowDirectEgress" {
+			t.Fatalf("expected field model.gateway.unsafeAllowDirectEgress, got %q", valErr.Field)
+		}
+	})
+
 	t.Run("C-03 expose env without unsafeAllowEnv opt-in rejected", func(t *testing.T) {
 		oc := minimalOpenClaw()
 		oc.Spec.Credentials = map[string]v1alpha1.CredentialSpec{

@@ -98,6 +98,18 @@ func ValidateModel(
 	network v1alpha1.NetworkSpec,
 	creds map[string]v1alpha1.CredentialSpec,
 ) (NormalizedModel, error) {
+	return ValidateModelWithIsolation(spec, network, creds, v1alpha1.IsolationLevelSandboxed)
+}
+
+// ValidateModelWithIsolation validates and normalizes ModelSpec against NetworkSpec,
+// CredentialSpec bindings, and the workload IsolationLevel. Under strict isolation,
+// unsafeAllowDirectEgress is rejected fail-closed (W1-P10 / C-02).
+func ValidateModelWithIsolation(
+	spec v1alpha1.ModelSpec,
+	network v1alpha1.NetworkSpec,
+	creds map[string]v1alpha1.CredentialSpec,
+	isolation v1alpha1.IsolationLevel,
+) (NormalizedModel, error) {
 	provider := v1alpha1.ModelProvider(strings.TrimSpace(string(spec.Provider)))
 	if !isValidProvider(provider) {
 		if provider == "" {
@@ -135,6 +147,12 @@ func ValidateModel(
 	}
 
 	gwPolicy := normalizeGatewayPolicy(spec.Gateway)
+	if gwPolicy.UnsafeAllowDirectEgress && isolation == v1alpha1.IsolationLevelStrict {
+		return NormalizedModel{}, &ValidationError{
+			Field:   "model.gateway.unsafeAllowDirectEgress",
+			Message: `unsafeAllowDirectEgress is forbidden when isolation.level is "strict"`,
+		}
+	}
 	gatewayCreds := collectGatewayCredentials(creds)
 
 	if (gwPolicy.Required || len(gatewayCreds) > 0) && !gwPolicy.UnsafeAllowDirectEgress {

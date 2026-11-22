@@ -1,0 +1,40 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeclaw-controller-manager-role
+  labels:
+    app.kubernetes.io/name: kubeclaw-controller
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/managed-by: kubeclaw
+rules:
+  - apiGroups:
+      - kubeclaw.ai
+    resources:
+      - openclaws
+    verbs:
+      - get
+      - list
+      - watch
+      - update
+      - patch
+  - apiGroups:
+      - kubeclaw.ai
+    resources:
+      - openclaws/status
+    verbs:
+      - get
+      - update
+      - patch
+  - apiGroups:
+      - kubeclaw.ai
+    resources:
+      - openclaws/finalizers
+    verbs:
+      - update
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
