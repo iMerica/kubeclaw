@@ -1,0 +1,300 @@
+# ActorTemplates for W0-P07 Agent Substrate persistence & snapshot spike.
+# Applied via: kubectl ate create actor-template -f ...
+# Requires atespace "w0-p07-persistence" to exist first.
+---
+# 1. Canary template WITH secrets in env, /tmp, and process heap (MEMORY fidelity)
+metadata:
+  atespace: w0-p07-persistence
+  name: canary-memory
+workerSelector:
+  matchLabels:
+    workload: w0p07-persistence
+containers:
+  - name: openclaw
+    image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+    args:
+      - node
+      - -e
+      - |
+        const http = require("http");
+        const fs = require("fs");
+        const path = require("path");
+        // Keep synthetic heap canary pinned in process memory
+        const heapCanary = Buffer.from("KUBECLAW_CANARY_HEAP_" + "SECRET_9911", "utf8");
+        fs.writeFileSync("/tmp/canary-tmp.txt", "KUBECLAW_CANARY_TMP_" + "SECRET_9911\n");
+        fs.mkdirSync("/home/node/.openclaw", { recursive: true });
+        fs.writeFileSync("/home/node/.openclaw/canary-state.txt", "KUBECLAW_CANARY_STATE_" + "SECRET_9911\n");
+        http.createServer((req, res) => {
+          if (req.url === "/healthz") {
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ ok: true, heapLen: heapCanary.length }));
+          }
+          res.writeHead(404);
+          res.end("not found");
+        }).listen(18789, "0.0.0.0");
+    env:
+      - name: CANARY_ENV_SECRET
+        value: KUBECLAW_CANARY_ENV_SECRET_9911
+    wakeupProbe:
+      httpGet:
+        path: /healthz
+        port: 18789
+      timeoutSeconds: 30
+    volumeMounts:
+      - name: state
+        mountPath: /home/node/.openclaw
+    securityContext:
+      capabilities:
+        drop:
+          - ALL
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 536870912
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+  - name: state
+    durableDir: {}
+---
+# 2. Canary template WITH secrets in env, /tmp, and heap (ROOTFS fidelity)
+metadata:
+  atespace: w0-p07-persistence
+  name: canary-rootfs
+workerSelector:
+  matchLabels:
+    workload: w0p07-persistence
+containers:
+  - name: openclaw
+    image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+    args:
+      - node
+      - -e
+      - |
+        const http = require("http");
+        const fs = require("fs");
+        const heapCanary = Buffer.from("KUBECLAW_CANARY_HEAP_" + "SECRET_9911", "utf8");
+        fs.writeFileSync("/tmp/canary-tmp.txt", "KUBECLAW_CANARY_TMP_" + "SECRET_9911\n");
+        fs.mkdirSync("/home/node/.openclaw", { recursive: true });
+        fs.writeFileSync("/home/node/.openclaw/canary-state.txt", "KUBECLAW_CANARY_STATE_" + "SECRET_9911\n");
+        http.createServer((req, res) => {
+          if (req.url === "/healthz") {
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ ok: true, heapLen: heapCanary.length }));
+          }
+          res.writeHead(404);
+          res.end("not found");
+        }).listen(18789, "0.0.0.0");
+    env:
+      - name: CANARY_ENV_SECRET
+        value: KUBECLAW_CANARY_ENV_SECRET_9911
+    wakeupProbe:
+      httpGet:
+        path: /healthz
+        port: 18789
+      timeoutSeconds: 30
+    volumeMounts:
+      - name: state
+        mountPath: /home/node/.openclaw
+    securityContext:
+      capabilities:
+        drop:
+          - ALL
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 536870912
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_ROOTFS
+volumes:
+  - name: state
+    durableDir: {}
+---
+# 3. Mediated template WITHOUT any durable secret in env, /tmp, or heap
+metadata:
+  atespace: w0-p07-persistence
+  name: mediated-memory
+workerSelector:
+  matchLabels:
+    workload: w0p07-persistence
+containers:
+  - name: openclaw
+    image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+    args:
+      - node
+      - -e
+      - |
+        const http = require("http");
+        const fs = require("fs");
+        fs.mkdirSync("/home/node/.openclaw", { recursive: true });
+        fs.writeFileSync("/home/node/.openclaw/config.json", JSON.stringify({ credentialMode: "egress-mediated", placeholder: "kc-ph-0000" }) + "\n");
+        http.createServer((req, res) => {
+          if (req.url === "/healthz") {
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ ok: true }));
+          }
+          res.writeHead(404);
+          res.end("not found");
+        }).listen(18789, "0.0.0.0");
+    env:
+      - name: MEDIATED_PLACEHOLDER
+        value: kc-ph-0000
+    wakeupProbe:
+      httpGet:
+        path: /healthz
+        port: 18789
+      timeoutSeconds: 30
+    volumeMounts:
+      - name: state
+        mountPath: /home/node/.openclaw
+    securityContext:
+      capabilities:
+        drop:
+          - ALL
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 536870912
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+  - name: state
+    durableDir: {}
+---
+# 4. Lifecycle / Crash / Upgrade v1 template
+metadata:
+  atespace: w0-p07-persistence
+  name: openclaw-v1
+workerSelector:
+  matchLabels:
+    workload: w0p07-persistence
+containers:
+  - name: openclaw
+    image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+    args:
+      - node
+      - -e
+      - |
+        const http = require("http");
+        const fs = require("fs");
+        const url = require("url");
+        let memCounter = 0;
+        const stateFile = "/home/node/.openclaw/state.txt";
+        const tmpFile = "/tmp/ephemeral.txt";
+        fs.mkdirSync("/home/node/.openclaw", { recursive: true });
+        http.createServer((req, res) => {
+          const u = url.parse(req.url, true);
+          if (u.pathname === "/healthz") {
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ ok: true }));
+          }
+          if (u.pathname === "/write") {
+            memCounter += 1;
+            const msg = u.query.msg || ("write-" + memCounter);
+            fs.writeFileSync(stateFile, msg + "\n");
+            fs.writeFileSync(tmpFile, "tmp-" + msg + "\n");
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ templateVer: process.env.TEMPLATE_VER, memCounter, written: msg }));
+          }
+          if (u.pathname === "/read") {
+            const durable = fs.existsSync(stateFile) ? fs.readFileSync(stateFile, "utf8").trim() : null;
+            const tmp = fs.existsSync(tmpFile) ? fs.readFileSync(tmpFile, "utf8").trim() : null;
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ templateVer: process.env.TEMPLATE_VER, pid: process.pid, memCounter, durable, tmp }));
+          }
+          res.writeHead(404);
+          res.end("not found");
+        }).listen(18789, "0.0.0.0");
+    env:
+      - name: TEMPLATE_VER
+        value: v1
+    wakeupProbe:
+      httpGet:
+        path: /healthz
+        port: 18789
+      timeoutSeconds: 30
+    volumeMounts:
+      - name: state
+        mountPath: /home/node/.openclaw
+    securityContext:
+      capabilities:
+        drop:
+          - ALL
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 536870912
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+  - name: state
+    durableDir: {}
+---
+# 5. Lifecycle / Upgrade v2 template (same volumes/volumeMounts, updated TEMPLATE_VER)
+metadata:
+  atespace: w0-p07-persistence
+  name: openclaw-v2
+workerSelector:
+  matchLabels:
+    workload: w0p07-persistence
+containers:
+  - name: openclaw
+    image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+    args:
+      - node
+      - -e
+      - |
+        const http = require("http");
+        const fs = require("fs");
+        const url = require("url");
+        let memCounter = 0;
+        const stateFile = "/home/node/.openclaw/state.txt";
+        const tmpFile = "/tmp/ephemeral.txt";
+        fs.mkdirSync("/home/node/.openclaw", { recursive: true });
+        http.createServer((req, res) => {
+          const u = url.parse(req.url, true);
+          if (u.pathname === "/healthz") {
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ ok: true }));
+          }
+          if (u.pathname === "/write") {
+            memCounter += 1;
+            const msg = u.query.msg || ("write-" + memCounter);
+            fs.writeFileSync(stateFile, msg + "\n");
+            fs.writeFileSync(tmpFile, "tmp-" + msg + "\n");
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ templateVer: process.env.TEMPLATE_VER, memCounter, written: msg }));
+          }
+          if (u.pathname === "/read") {
+            const durable = fs.existsSync(stateFile) ? fs.readFileSync(stateFile, "utf8").trim() : null;
+            const tmp = fs.existsSync(tmpFile) ? fs.readFileSync(tmpFile, "utf8").trim() : null;
+            res.writeHead(200, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ templateVer: process.env.TEMPLATE_VER, pid: process.pid, memCounter, durable, tmp }));
+          }
+          res.writeHead(404);
+          res.end("not found");
+        }).listen(18789, "0.0.0.0");
+    env:
+      - name: TEMPLATE_VER
+        value: v2
+    wakeupProbe:
+      httpGet:
+        path: /healthz
+        port: 18789
+      timeoutSeconds: 30
+    volumeMounts:
+      - name: state
+        mountPath: /home/node/.openclaw
+    securityContext:
+      capabilities:
+        drop:
+          - ALL
+resources:
+  limits:
+    cpuMillicores: 1000
+    memoryBytes: 536870912
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+  - name: state
+    durableDir: {}

@@ -1,0 +1,90 @@
+---
+id: "W6-P02"
+wave: 6
+title: "Implement kubeclaw dev"
+status: "pending"
+priority: "critical"
+dependencies:
+  - "W6-P01"
+  - "W3-P07"
+agent:
+  tier: "economical"
+  role: "cli-agent"
+parallel_group: "ux-local"
+ownership:
+  read:
+    - "cmd/kubeclaw/dev.go"
+    - "internal/cli/dev/**"
+  write:
+    - "cmd/kubeclaw/dev.go"
+    - "internal/cli/dev/**"
+acceptance:
+  - "Fresh developer flow starts local OpenClaw."
+  - "Errors are actionable."
+verification:
+  - "go test ./internal/cli/dev/..."
+deliverables:
+  - "cmd/kubeclaw/dev.go"
+  - "internal/cli/dev/**"
+rollback:
+  - "Revert this phase commit(s) without reverting completed dependency phases."
+  - "Delete experimental resources created only for this phase."
+notes:
+  - "Do not preserve backward compatibility unless this phase explicitly says otherwise."
+  - "Do not expose backend-specific concepts through the stable KubeClaw contract."
+---
+
+# W6-P02 Implement kubeclaw dev
+
+## Required first step
+
+Read `docs/roadmap/OVERVIEW.md` in full before doing any work.
+Then read `docs/roadmap/AGENTS.md`, this phase file and every dependency phase output.
+
+Do not rely on this phase file alone for architectural context.
+
+## Objective
+
+Implement kubeclaw dev.
+
+## Tasks
+
+1. Load/validate config, select local backend and launch OpenClaw.
+2. Print concise status and next steps.
+3. Support non-interactive CI usage where upstream permits.
+
+## Repository grounding
+
+This roadmap was created against `3a6e417106b83ae4861f093bfdab6f9acd1203b7`. Inspect the current working tree before editing.
+If the repository has drifted, record the drift in the phase handoff and adapt only where it does not violate OVERVIEW.md.
+
+## Non-goals
+
+- Do not add compatibility shims for the old Helm-first public contract.
+- Do not expose upstream implementation objects in the stable API.
+- Do not silently weaken security or policy behavior.
+- Do not add unrelated cleanup outside the owned write paths.
+
+## Acceptance checklist
+
+- [ ] Fresh developer flow starts local OpenClaw.
+- [ ] Errors are actionable.
+
+## Verification
+
+```bash
+go test ./internal/cli/dev/...
+```
+
+## Handoff
+
+Before requesting review, append:
+
+- changed files
+- exact upstream versions/commits used
+- commands run and results
+- decisions made
+- unresolved risks
+- follow-up phase IDs
+
+Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.

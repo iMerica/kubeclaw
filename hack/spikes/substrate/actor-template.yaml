@@ -1,0 +1,45 @@
+# ActorTemplate (protojson-shaped ateapi.ActorTemplate) for OpenClaw spike.
+# Applied via: kubectl ate create actor-template -f actor-template.yaml
+# Requires atespace "kubeclaw-spike" to exist first.
+metadata:
+  atespace: kubeclaw-spike
+  name: openclaw
+workerSelector:
+  matchLabels:
+    workload: openclaw
+containers:
+  - name: openclaw
+    image: ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+    args:
+      - node
+      - openclaw.mjs
+      - gateway
+      - --allow-unconfigured
+      - --bind
+      - lan
+      - --port
+      - "18789"
+    env:
+      - name: OPENCLAW_GATEWAY_TOKEN
+        value: spike-ephemeral-gateway-token
+    wakeupProbe:
+      httpGet:
+        path: /healthz
+        port: 18789
+      timeoutSeconds: 60
+    volumeMounts:
+      - name: state
+        mountPath: /home/node/.openclaw
+    securityContext:
+      capabilities:
+        drop:
+          - ALL
+resources:
+  limits:
+    cpuMillicores: 2000
+    memoryBytes: 2147483648
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+volumes:
+  - name: state
+    durableDir: {}

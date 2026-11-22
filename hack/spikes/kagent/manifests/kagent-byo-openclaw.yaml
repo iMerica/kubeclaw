@@ -1,0 +1,37 @@
+# Experimental kagent v1.0.1 (api.kagent.dev/v1alpha3) BYO resources for W0-P06 spike.
+# Must NEVER be promoted to permanent KubeClaw public API.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: openclaw-byo-harness
+  namespace: kagent-spike
+spec:
+  byo: {}
+  workload:
+    image: ghcr.io/openclaw/openclaw@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+    command: ["/usr/local/bin/openclaw-kagent-byo"]
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://ate-snapshots/kagent/
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: openclaw-byo-template
+  namespace: kagent-spike
+spec:
+  description: OpenClaw Gateway wrapped behind kagent BYO A2A gRPC adapter
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: openclaw-byo
+  namespace: kagent-spike
+spec:
+  template:
+    ref:
+      name: openclaw-byo-template
+  harnessRef:
+    name: openclaw-byo-harness

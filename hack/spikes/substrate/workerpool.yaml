@@ -1,0 +1,27 @@
+# Reproducible WorkerPool for W0-P04 Agent Substrate OpenClaw spike.
+# Internal Substrate CR (must NOT be exposed as public KubeClaw API).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubeclaw-spike
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: openclaw-pool
+  namespace: kubeclaw-spike
+  labels:
+    workload: openclaw
+spec:
+  replicas: 2
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
+  sandboxClasses:
+    - name: gvisor
+  template:
+    resources:
+      limits:
+        cpu: "2"
+        memory: 3Gi
+      requests:
+        cpu: 250m
+        memory: 1Gi

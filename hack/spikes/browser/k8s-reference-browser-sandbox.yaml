@@ -1,0 +1,133 @@
+# Reference Production Pattern: Isolated Brokered Browser Sandbox (W0-P08)
+#
+# Status: Reference architecture for Wave 1/4/5 implementation.
+# Key invariants:
+#   1. Browser runs in a SEPARATE sandbox from the OpenClaw Agent (never shares
+#      agent workspace PVC, OpenClaw state, or ambient/mediated credentials).
+#   2. Outer kernel boundary is mandatory gVisor (runtimeClassName: gvisor);
+#      cluster capability preflight MUST fail closed if gVisor is unavailable.
+#   3. Chromium binds CDP ONLY to 127.0.0.1:9222 (or --remote-debugging-pipe);
+#      never expose raw unauthenticated CDP on 0.0.0.0:9222.
+#   4. A minimal in-sandbox cdp-broker authenticates the owning OpenClaw Actor
+#      and blocks file://, chrome://, devtools://, and metadata/RFC1918 targets.
+#   5. Browser egress obeys the same KubeClaw default-deny policy as the Agent
+#      (via Agent Substrate atenet-egress or CiliumNetworkPolicy, decided in W0-P10).
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kubeclaw-browser-session-example
+  labels:
+    app.kubernetes.io/name: kubeclaw
+    app.kubernetes.io/component: browser-sandbox
+spec:
+  runtimeClassName: gvisor
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: chromium
+      # Replace with digest-pinned modern Chromium / headless-shell image in Wave 4.
+      image: chromedp/headless-shell@sha256:381353d3530ab9d579d2fe8b9c0f4519c995617f5a71daf6bb649e2d12005bd9
+      command: ["/headless-shell/headless-shell"]
+      # Inside gVisor, enable internal sandbox if supported by tested runsc version;
+      # ONLY inside a dedicated single-purpose gVisor sandbox may --no-sandbox be
+      # permitted if runsc CLONE_NEWUSER/chroot fails preflight (never on runc).
+      args:
+        - --disable-gpu
+        - --remote-debugging-address=127.0.0.1
+        - --remote-debugging-port=9222
+        - --user-data-dir=/tmp/chrome-session
+      env:
+        - name: HOME
+          value: /tmp
+        - name: XDG_CACHE_HOME
+          value: /tmp
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+      volumeMounts:
+        - name: dshm
+          mountPath: /dev/shm
+        - name: tmp
+          mountPath: /tmp
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: "2"
+          memory: 2Gi
+
+    - name: cdp-broker
+      # Authenticated, scheme-filtering WebSocket/HTTP proxy in front of 127.0.0.1:9222.
+      # Rejects Host-header bypass, requires per-session token/mTLS from owning
+      # OpenClaw Actor, denies file:// / chrome:// / devtools:// / 169.254.169.254.
+      image: ghcr.io/imerica/kubeclaw-cdp-broker:v0.0.0-placeholder
+      ports:
+        - name: cdp-broker
+          containerPort: 9443
+          protocol: TCP
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 250m
+          memory: 128Mi
+
+  volumes:
+    - name: dshm
+      emptyDir:
+        medium: Memory
+        sizeLimit: 512Mi
+    - name: tmp
+      emptyDir:
+        sizeLimit: 256Mi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kubeclaw-browser-sandbox-ingress-guard
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: browser-sandbox
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow ONLY the owning OpenClaw agent workload to reach the authenticated broker port.
+    # Raw CDP (9222) is bound to 127.0.0.1 inside the pod and unreachable from the network.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: openclaw-agent
+      ports:
+        - protocol: TCP
+          port: 9443
+  # Default-deny all egress at baseline L3/L4; actual FQDN allowlists from spec.network.allow
+  # must be compiled by the production NetworkPolicyBackend (Substrate EgressPolicy or Cilium).
+  egress: []

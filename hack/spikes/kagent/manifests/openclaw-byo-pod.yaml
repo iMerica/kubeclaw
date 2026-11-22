@@ -1,0 +1,84 @@
+# Live in-cluster test Pod pairing real OpenClaw Gateway with the temporary
+# openclaw-kagent BYO A2A gRPC adapter (port 80 A2A gRPC + port 8081 /readyz).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: openclaw-byo-spike
+  namespace: kagent-spike
+  labels:
+    app: openclaw-byo-spike
+spec:
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    fsGroup: 1000
+  containers:
+    - name: openclaw
+      image: ghcr.io/openclaw/openclaw@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1
+      args:
+        - node
+        - openclaw.mjs
+        - gateway
+        - --allow-unconfigured
+        - --bind
+        - loopback
+        - --port
+        - "18789"
+      env:
+        - name: OPENCLAW_GATEWAY_TOKEN
+          value: spike-ephemeral-token
+      ports:
+        - containerPort: 18789
+          name: gateway
+      readinessProbe:
+        httpGet:
+          path: /healthz
+          port: 18789
+        periodSeconds: 2
+      volumeMounts:
+        - name: state
+          mountPath: /home/node/.openclaw
+    - name: byo-adapter
+      image: kubeclaw/openclaw-kagent-byo:spike
+      imagePullPolicy: Never
+      env:
+        - name: A2A_ADDR
+          value: ":8080"
+        - name: READY_ADDR
+          value: ":8081"
+        - name: OPENCLAW_WS_URL
+          value: "ws://127.0.0.1:18789"
+        - name: OPENCLAW_HTTP_URL
+          value: "http://127.0.0.1:18789"
+        - name: OPENCLAW_GATEWAY_TOKEN
+          value: spike-ephemeral-token
+      ports:
+        - containerPort: 8080
+          name: a2a-grpc
+        - containerPort: 8081
+          name: readyz
+      readinessProbe:
+        httpGet:
+          path: /readyz
+          port: 8081
+        periodSeconds: 2
+  volumes:
+    - name: state
+      emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openclaw-byo-spike
+  namespace: kagent-spike
+spec:
+  selector:
+    app: openclaw-byo-spike
+  ports:
+    - name: a2a-grpc
+      port: 80
+      targetPort: 8080
+    - name: readyz
+      port: 8081
+      targetPort: 8081
