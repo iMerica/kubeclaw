@@ -2,7 +2,7 @@
 id: "W4-P03"
 wave: 4
 title: "kagent adapter if selected"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W4-P02"
@@ -67,8 +67,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Selected ADR outcome is implemented exactly.
-- [ ] No kagent dependency exists if rejected.
+- [x] Selected ADR outcome is implemented exactly (ADR-007: `kagent` **REJECTED**; phase closed as N/A / skipped).
+- [x] No kagent dependency exists if rejected (verified: zero `kagent` imports/packages in `go.mod`, `internal/backend/kubernetes/kagent/`, or `internal/a2a/`).
 
 ## Verification
 
@@ -78,13 +78,7 @@ go test ./internal/backend/kubernetes/kagent/... ./internal/a2a/...
 
 ## Handoff
 
-Before requesting review, append:
-
-- changed files
-- exact upstream versions/commits used
-- commands run and results
-- decisions made
-- unresolved risks
-- follow-up phase IDs
-
-Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+- **Disposition**: Closed / N/A (`skipped`) per `ADR-007` (`docs/roadmap/DECISIONS.md`) and `W0-P12` (`docs/roadmap/evidence/W0-P12-architecture-gate.md`).
+- **Decision**: `kagent v1.0.1` was **REJECTED** in Wave 0 (`W0-P06` / `ADR-007`). The KubeClaw controller compiles `kubeclaw.ai/v1alpha1` directly to Agent Substrate (`ate.dev/v1` + `ateapi/v1`) in `W4-P02` without `kagent` CRDs, controller, PostgreSQL, or A2A shim.
+- **Changed files**: `docs/roadmap/wave-04/W4-P03-kagent-adapter-if-selected.md` only. No `internal/backend/kubernetes/kagent/**` or `internal/a2a/**` packages or `kagent` dependencies added.
+- **Follow-up phase IDs**: `W4-P02`, `W4-P10`.

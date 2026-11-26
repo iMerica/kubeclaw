@@ -1,0 +1,104 @@
+package credential
+
+import (
+	"slices"
+
+	"github.com/iMerica/kubeclaw/internal/backend"
+	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/bootstrap"
+	k8smodel "github.com/iMerica/kubeclaw/internal/backend/kubernetes/model"
+	"github.com/iMerica/kubeclaw/internal/intent"
+)
+
+// Pinned upstream Agent Substrate v1.0.1 and Kubernetes credential mediation constants
+// (ADR-009, ADR-010, W0-P10 §3.4, W0-P12 C-03/C-04/C-05/C-10).
+const (
+	// AgentSubstrateVersion is the approved Agent Substrate release.
+	AgentSubstrateVersion = bootstrap.AgentSubstrateVersion
+
+	// AgentSubstrateCommit is the git commit for the pinned Agent Substrate release.
+	AgentSubstrateCommit = bootstrap.AgentSubstrateCommit
+
+	// CredentialProviderImage is the digest-pinned k8s-credential-provider image (C-10).
+	CredentialProviderImage = bootstrap.SubstrateKubernetesSecretsImage
+
+	// DefaultSubstrateNamespace is the Agent Substrate control-plane namespace hosting
+	// atenet-egress and k8s-credential-provider.
+	DefaultSubstrateNamespace = bootstrap.SubstrateNamespace
+
+	// DefaultGatewayNamespace is the dedicated isolated namespace for Model Gateway
+	// (Agentgateway) and real LLM provider Secrets (C-05). It MUST NEVER be authorized
+	// in k8s-credential-provider-namespace-policy for any agent atespace.
+	DefaultGatewayNamespace = k8smodel.DefaultGatewayNamespace
+
+	// DefaultControllerNamespace is the KubeClaw control-plane controller namespace.
+	// It MUST NEVER be authorized in k8s-credential-provider-namespace-policy (C-05).
+	DefaultControllerNamespace = "kubeclaw-system"
+
+	// NamespacePolicyConfigMapName is the ConfigMap consumed by k8s-credential-provider
+	// in ate-system to authorize <atespace> -> <k8s-namespace> secret lookups (W0-P10 §3.4).
+	//
+	// Security Note (C-05 / W0-P12 §5.3):
+	// k8s-credential-provider-namespace-policy is namespace-granular (not per-Secret).
+	// Workloads MUST place mediated Secrets in dedicated per-tenant secret namespaces,
+	// never in shared/default/system/model-gateway/controller namespaces. Defense-in-depth
+	// per-Secret scoping is additionally enforced via namespaced RBAC Role.resourceNames.
+	NamespacePolicyConfigMapName = "k8s-credential-provider-namespace-policy"
+
+	// NamespacePolicyConfigMapKey is the YAML data key inside NamespacePolicyConfigMapName.
+	NamespacePolicyConfigMapKey = "namespace-policy.yaml"
+
+	// CredentialProviderServiceAccountName is the ServiceAccount used by k8s-credential-provider
+	// in DefaultSubstrateNamespace when reading tenant Secrets via least-privilege RBAC.
+	CredentialProviderServiceAccountName = "k8s-credential-provider"
+
+	// CredentialURIPrefix is the ateapi/v1 credential URI prefix resolved by k8s-credential-provider.
+	// Full format: ate-secret://k8s.io/default/<namespace>/<secret>/<key>
+	CredentialURIPrefix = "ate-secret://k8s.io/default/"
+
+	// PlaceholderPrefix prefixes non-secret placeholder tokens exposed inside gVisor Actor env.
+	PlaceholderPrefix = "kc-ph-"
+
+	// SnapshotFidelityNone disables Actor runtime snapshots (required if unsafe expose: env is opted in).
+	SnapshotFidelityNone = "SNAPSHOT_FIDELITY_NONE"
+
+	// SnapshotFidelityMemory captures Actor process memory snapshots (strictly forbidden with expose: env, C-03).
+	SnapshotFidelityMemory = "SNAPSHOT_FIDELITY_MEMORY"
+
+	// LabelCredentialProviderManaged identifies credential-provider RBAC/ConfigMap resources managed by KubeClaw.
+	LabelCredentialProviderManaged = "kubeclaw.ai/credential-provider-managed"
+)
+
+// DefaultForbiddenNamespaces lists Kubernetes namespaces that MUST NEVER be authorized
+// in k8s-credential-provider-namespace-policy or granted to k8s-credential-provider RBAC (C-05 / NT-08).
+// "default" is also rejected because k8s-credential-provider-namespace-policy is namespace-granular
+// and dedicated per-tenant secret namespaces are mandatory.
+var DefaultForbiddenNamespaces = []string{
+	DefaultGatewayNamespace,    // kubeclaw-model-gateway
+	DefaultSubstrateNamespace,  // ate-system
+	DefaultControllerNamespace, // kubeclaw-system
+	"kube-system",
+	"kube-public",
+	"kube-node-lease",
+	"default",
+}
+
+// Capabilities returns the declared backend.CredentialCapabilities for the production
+// Kubernetes credential backend (ADR-009, C-03).
+// SupportsMemorySnapshotWithEnv is unconditionally false.
+func Capabilities() backend.CredentialCapabilities {
+	return backend.CredentialCapabilities{
+		SupportedExposeModes: []intent.CredentialExposeMode{
+			intent.CredentialExposeMediated,
+			intent.CredentialExposeGateway,
+			intent.CredentialExposeEnv,
+		},
+		SupportedInjectionLocations:   []string{"header"},
+		SupportedProviders:            []string{"default", "env", "vault", "aws", "gcp", "1password"},
+		SupportsMemorySnapshotWithEnv: false,
+	}
+}
+
+// DefaultForbiddenNamespacesCopy returns a defensive copy of DefaultForbiddenNamespaces.
+func DefaultForbiddenNamespacesCopy() []string {
+	return slices.Clone(DefaultForbiddenNamespaces)
+}

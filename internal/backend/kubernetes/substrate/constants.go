@@ -1,0 +1,104 @@
+package substrate
+
+import (
+	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/bootstrap"
+	"github.com/iMerica/kubeclaw/internal/openclaw"
+	"github.com/iMerica/kubeclaw/internal/storage"
+)
+
+// Exact pinned Agent Substrate v1.0.1 and workload constants sourced from W4-P01
+// (docs/roadmap/COMPATIBILITY.md) and ADR-006 / ADR-007 / ADR-011.
+const (
+	// AgentSubstrateVersion is the exact approved Agent Substrate release.
+	AgentSubstrateVersion = bootstrap.AgentSubstrateVersion
+
+	// AgentSubstrateCommit is the git commit for the pinned Agent Substrate release.
+	AgentSubstrateCommit = bootstrap.AgentSubstrateCommit
+
+	// PinnedOpenClawImage is the digest-pinned OpenClaw workload image (C-10).
+	PinnedOpenClawImage = bootstrap.OpenClawImage
+
+	// PinnedWorkerImage is the digest-pinned Agent Substrate gVisor worker image (C-10).
+	PinnedWorkerImage = bootstrap.SubstrateAteWorkerGVisorImage
+
+	// GVisorSandboxClass is the mandatory Agent Substrate sandbox class (ADR-006, never runc).
+	GVisorSandboxClass = bootstrap.GVisorSandboxClass
+
+	// GVisorSandboxConfigName is the cluster-scoped gVisor SandboxConfig name.
+	GVisorSandboxConfigName = bootstrap.GVisorSandboxConfigName
+
+	// SubstrateNamespace is the Agent Substrate control-plane namespace.
+	SubstrateNamespace = bootstrap.SubstrateNamespace
+
+	// DefaultWorkerNamespacePrefix prefixes dedicated per-tenant WorkerPool namespaces (C-06).
+	DefaultWorkerNamespacePrefix = bootstrap.DefaultWorkerNamespace
+
+	// AteAPIGroupVersion is the Agent Substrate Kubernetes CRD group/version.
+	AteAPIGroupVersion = bootstrap.AteAPIGroupVersion
+
+	// DefaultGatewayPort is the OpenClaw Gateway WebSocket/HTTP port.
+	DefaultGatewayPort = openclaw.DefaultGatewayPort
+
+	// DefaultActorCPUMillicores is the default CPU limit for an OpenClaw Actor.
+	DefaultActorCPUMillicores int64 = 2000
+
+	// DefaultActorMemoryBytes is the default 2 GiB memory limit for an OpenClaw Actor.
+	DefaultActorMemoryBytes int64 = 2 * 1024 * 1024 * 1024
+
+	// SubstrateWorkerOverheadBytes is the 64 MiB memory overhead reserved by
+	// ateworker-gvisor (observed in W0-P04 AssignWorker failure).
+	SubstrateWorkerOverheadBytes int64 = 64 * 1024 * 1024
+
+	// MinWorkerPoolMemoryPaddingBytes is the binding minimum +256 MiB (268435456 bytes)
+	// WorkerPool memory headroom above Actor limits (C-06 / W0-P04).
+	MinWorkerPoolMemoryPaddingBytes int64 = 256 * 1024 * 1024
+
+	// DefaultWorkerPoolReplicas is the default warm WorkerPool replica count.
+	DefaultWorkerPoolReplicas int32 = 2
+
+	// DefaultWakeupProbePath is the OpenClaw Gateway liveness/wakeup HTTP path.
+	DefaultWakeupProbePath = "/healthz"
+
+	// DefaultWakeupProbeTimeoutSeconds bounds OpenClaw wakeup readiness probing.
+	DefaultWakeupProbeTimeoutSeconds int32 = 60
+
+	// CanonicalWorkspaceVolumeName is the immutable Tier 1 logical volume name (ADR-011).
+	CanonicalWorkspaceVolumeName = storage.WorkspaceMountName
+
+	// CanonicalStateVolumeName is the immutable Tier 2 logical volume name (ADR-011).
+	CanonicalStateVolumeName = storage.OpenClawStateMountName
+
+	// DefaultWorkspaceMountPath is the canonical Tier 1 mount path.
+	DefaultWorkspaceMountPath = "/workspace"
+
+	// DefaultOpenClawStateMountPath is the canonical Tier 2 mount path.
+	DefaultOpenClawStateMountPath = storage.OpenClawStatePath
+
+	// NonRootActorUID enforces non-root execution inside gVisor Actor containers (C-06).
+	NonRootActorUID int64 = 1000
+
+	// NonRootActorGID enforces non-root group execution inside gVisor Actor containers (C-06).
+	NonRootActorGID int64 = 1000
+
+	// DefaultRouterAllowedSPIFFEID is the default atenet-router SPIFFE mTLS identity (C-04).
+	DefaultRouterAllowedSPIFFEID = "spiffe://cluster.local/ns/ate-system/sa/atenet-client"
+
+	// DefaultCSIDriverConfigName is the default Substrate CSIDriverConfig for external volumes.
+	DefaultCSIDriverConfigName = "kubeclaw-csi-default"
+
+	// TokenDeliveryModePerActorRuntime describes per-actor runtime auth injection
+	// outside golden ActorTemplate snapshots (C-04).
+	TokenDeliveryModePerActorRuntime = "per-actor-runtime-secret"
+
+	// Internal labels/annotations applied strictly to internal Substrate objects.
+	LabelTenant              = "kubeclaw.ai/tenant"
+	LabelWorkerPoolIsolation = "kubeclaw.ai/workerpool-isolation"
+	LabelSandboxClass        = "kubeclaw.ai/sandbox-class"
+	LabelWorkloadKey         = "kubeclaw.ai/workload"
+	WorkerPoolIsolationValue = "per-tenant"
+
+	AnnotationOpenClawConfigSHA256 = "kubeclaw.ai/openclaw-config-sha256"
+	AnnotationPerActorAuthID       = "kubeclaw.ai/per-actor-auth-id"
+	AnnotationBrowserEnabled       = "kubeclaw.ai/browser-enabled"
+	AnnotationUnsafeEnvActive      = "kubeclaw.ai/unsafe-env-active"
+)

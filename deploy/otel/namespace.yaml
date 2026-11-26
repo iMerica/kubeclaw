@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: otel-system
+  labels:
+    app.kubernetes.io/managed-by: kubeclaw
+    kubeclaw.ai/component: telemetry
+    kubernetes.io/metadata.name: otel-system
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

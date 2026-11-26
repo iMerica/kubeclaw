@@ -1,0 +1,93 @@
+# KubeClaw Production Compatibility Manifest
+# Source of truth: docs/roadmap/COMPATIBILITY.md (Wave 0 architecture gate).
+# Rules:
+# - Zero mutable image tags anywhere (C-10).
+# - Immutable @sha256: digests for all adopted workload and dataplane images.
+# - No unapproved components or legacy chart add-ons.
+apiVersion: bootstrap.kubeclaw.ai/v1alpha1
+kind: DependencyManifest
+metadata:
+  name: kubeclaw-production-dependencies
+  compatibilityStatus: proven-spike
+  baselineCommit: 3a6e417106b83ae4861f093bfdab6f9acd1203b7
+  wave0Checkpoint: b1848cc87cec59ec4c47054597a95bb93f455e79
+spec:
+  openclaw:
+    version: "2026.6.10"
+    image: "ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1"
+    websocketProtocol: 4
+  agentSubstrate:
+    version: "v1.0.1"
+    commit: "20778a6dbb01f13024642851bb592bf67c9fec05"
+    namespace: "ate-system"
+    requiredAPIs:
+      - groupVersion: "certificates.k8s.io/v1beta1"
+        resources:
+          - podcertificaterequests
+          - clustertrustbundles
+      - groupVersion: "ate.dev/v1"
+        resources:
+          - workerpools
+          - sandboxconfigs
+      - groupVersion: "networking.k8s.io/v1"
+        resources:
+          - networkpolicies
+    requiredTrustBundles:
+      - "egress-mitm.ate.dev"
+      - "system-roots.ate.dev"
+    components:
+      ateworkerGvisor:
+        version: "v1.0.1"
+        privileged: true
+        image: "ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a"
+      atecontroller:
+        version: "v1.0.1"
+        privileged: false
+        image: "ghcr.io/agent-substrate/substrate/atecontroller:v1.0.1@sha256:b63519a821f4c702a689caf5b1ff549a8d6134ac3da94def30c71f914a70d614"
+      envoyDataplane:
+        version: "v1.0.1"
+        privileged: false
+        image: "ghcr.io/agent-substrate/substrate/envoy-dataplane:v1.0.1@sha256:6f59332e4e45da4b1600cf1f0c2104c595d875b661be86b4b8c5b16603ad8191"
+      atenet:
+        version: "v1.0.1"
+        privileged: false
+        image: "ghcr.io/agent-substrate/substrate/atenet:v1.0.1@sha256:ccfa3265be2f45d5ffa7d86ffbe32fa0976426eb1fe1bb28dffbce451c1ea5d7"
+      kubernetesSecrets:
+        version: "v1.0.1"
+        privileged: false
+        image: "ghcr.io/agent-substrate/substrate/kubernetes-secrets:v1.0.1@sha256:46a2872c624c6e3af98984f1097d2205f012ea6c471516ac5189ceb3adef96e5"
+  gvisor:
+    version: "release-20261102.0"
+    platform: "systrap"
+    sandboxConfigName: "gvisor-default"
+    sandboxClass: "gvisor"
+    bundles:
+      arm64:
+        url: "gs://gvisor/releases/release/20261102.0/aarch64/gvisor.tar.zstd"
+        sha256: "f702ae92ad7a0c4134be34ca23f52966dbb696db0c0f5b8ec439210ab2cd7c6a"
+      amd64:
+        url: "gs://gvisor/releases/release/20261102.0/x86_64/gvisor.tar.zstd"
+        sha256: "a1439ffbba7d212e0fde32ea79fa9bb51cbc4c5f6c16af1f047260290b861d42"
+    standaloneTarball:
+      arm64:
+        url: "https://storage.googleapis.com/gvisor/releases/release/20261102.0/aarch64/gvisor.tar.bz2"
+        sha256: "909c95f245a46000d3bb0d5285f07dde23597056e7c3a4aab758b218e95bdab0"
+        sha512: "574b5775b4417618f63c8506e6bb237e370df85722832a5d0c3831382155e55e59d4cfa993a1e9bbe1b1cf04346ffd48b20aaa879c6ed9a52c680f762fd19980"
+  agentgateway:
+    version: "v1.7.0"
+    dataPlaneImage: "cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
+    controllerImage: "cr.agentgateway.dev/controller:v1.7.0@sha256:87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8"
+    charts:
+      standalone: "agentgateway-standalone:v1.7.0@sha256:f8e74f989c6705e3e1aaaaabacf554d594e2a24867eb4097b216e019a88c14a6"
+      controller: "agentgateway:v1.7.0@sha256:40340d639e35206317c934e9af3e29575cf7c5377b2940679732baac6e108c15"
+      crds: "agentgateway-crds:v1.7.0@sha256:946b739c0fcda4d47a72d1589d184b6fd507772e733cbedf02789bafd0468064"
+  chromium:
+    version: "159.0.8154.13"
+    image: "chromedp/headless-shell@sha256:381353d3530ab9d579d2fe8b9c0f4519c995617f5a71daf6bb649e2d12005bd9"
+  cniReference:
+    version: "v20260820-69b56db7"
+    image: "docker.io/kindest/kindnetd:v20260820-69b56db7"
+    requiresActiveEnforcementProbe: true
+  egressDNS:
+    ipv4OnlyDefault: "V4_ONLY"
+    dualStackVerifiedValue: "ALL"

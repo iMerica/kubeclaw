@@ -1,0 +1,28 @@
+# Pinned Agent Substrate WorkerPool for gVisor (ateworker-gvisor v1.0.1).
+# NOTE: ateworker-gvisor requires delegated cgroup/runsc pod privileges and MUST NOT
+# be installed without explicit operator consent (AllowPrivilegedInstall: true) and
+# mandatory CNI egress NetworkPolicy isolation (ADR-006, ADR-008, C-06).
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: openclaw-pool
+  namespace: kubeclaw-workers
+  labels:
+    app.kubernetes.io/part-of: kubeclaw
+    app.kubernetes.io/managed-by: kubeclaw
+spec:
+  replicas: 2
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.1@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
+  sandboxClasses:
+    - name: gvisor
+      configRef:
+        name: gvisor-default
+  template:
+    resources:
+      # Includes >=256MiB headroom above actor limits (covering Substrate's 64MiB worker reservation).
+      limits:
+        cpu: "2"
+        memory: 3Gi
+      requests:
+        cpu: 250m
+        memory: 1Gi

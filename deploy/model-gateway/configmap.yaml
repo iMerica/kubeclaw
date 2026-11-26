@@ -1,0 +1,97 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubeclaw-model-gateway-config
+  namespace: kubeclaw-model-gateway
+  labels:
+    app.kubernetes.io/name: kubeclaw-model-gateway
+    app.kubernetes.io/component: model-gateway
+    app.kubernetes.io/managed-by: kubeclaw
+data:
+  # Hardened standalone Agentgateway v1.7.0 configuration (ADR-010, C-05, C-07).
+  # Zero plaintext secrets: all keys are referenced via isolated-namespace SecretKeyRef env vars.
+  config.yaml: |
+    config:
+      adminAddr: 127.0.0.1:15000
+      session:
+        key: disabled
+    binds:
+      - port: 8080
+        listeners:
+          - name: model-gateway
+            protocol: HTTP
+            routes:
+              - name: anthropic-messages
+                matches:
+                  - path:
+                      pathPrefix: /v1/messages
+                policies:
+                  apiKey:
+                    mode: strict
+                    location:
+                      expression: "has(request.headers['x-api-key']) ? request.headers['x-api-key'] : (has(request.headers['authorization']) && request.headers['authorization'].startsWith('Bearer ') ? request.headers['authorization'].substring(7) : '')"
+                    keys:
+                      - name: kubeclaw-client
+                        key: $KUBECLAW_GATEWAY_CLIENT_KEY
+                  allowedModels:
+                    - claude-sonnet
+                  localRateLimit:
+                    - type: requests
+                      maxTokens: 60
+                      tokensPerFill: 60
+                      fillInterval: 1m
+                    - type: tokens
+                      maxTokens: 100000
+                      tokensPerFill: 100000
+                      fillInterval: 1m
+                backends:
+                  - weight: 1
+                    ai:
+                      groups:
+                        - providers:
+                            - name: primary-anthropic
+                              model: claude-sonnet
+                              allowedModels:
+                                - claude-sonnet
+                              anthropic:
+                                model: claude-sonnet
+                                apiKey: $ANTHROPIC_API_KEY
+              - name: openai-compatible
+                matches:
+                  - path:
+                      pathPrefix: /v1/chat/completions
+                  - path:
+                      pathPrefix: /v1/responses
+                  - path:
+                      pathPrefix: /v1/models
+                policies:
+                  apiKey:
+                    mode: strict
+                    location:
+                      expression: "has(request.headers['x-api-key']) ? request.headers['x-api-key'] : (has(request.headers['authorization']) && request.headers['authorization'].startsWith('Bearer ') ? request.headers['authorization'].substring(7) : '')"
+                    keys:
+                      - name: kubeclaw-client
+                        key: $KUBECLAW_GATEWAY_CLIENT_KEY
+                  allowedModels:
+                    - claude-sonnet
+                  localRateLimit:
+                    - type: requests
+                      maxTokens: 60
+                      tokensPerFill: 60
+                      fillInterval: 1m
+                    - type: tokens
+                      maxTokens: 100000
+                      tokensPerFill: 100000
+                      fillInterval: 1m
+                backends:
+                  - weight: 1
+                    ai:
+                      groups:
+                        - providers:
+                            - name: primary-anthropic
+                              model: claude-sonnet
+                              allowedModels:
+                                - claude-sonnet
+                              anthropic:
+                                model: claude-sonnet
+                                apiKey: $ANTHROPIC_API_KEY

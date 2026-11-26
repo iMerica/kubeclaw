@@ -1,0 +1,111 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otel-collector
+  namespace: otel-system
+  labels:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/component: telemetry
+    app.kubernetes.io/managed-by: kubeclaw
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector
+      app.kubernetes.io/component: telemetry
+  # Security Condition C-06: default-deny both Ingress and Egress.
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # 1. Model Gateway (Agentgateway v1.7.0) OTLP traces/metrics.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kubeclaw-model-gateway
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kubeclaw-model-gateway
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+    # 2. KubeClaw control plane pods in kubeclaw-system.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kubeclaw-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: kubeclaw
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+    # 3. Agent Substrate control/data-plane components in ate-system.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - ate-api-server
+                  - atenet-egress
+                  - atenet-router
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+    # 4. KubeClaw-managed OpenClaw workload pods in managed tenant namespaces.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubeclaw.ai/managed-by: kubeclaw
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: kubeclaw
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+  egress:
+    # 1. DNS strictly to kube-system CoreDNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. Operator-configured external OTLP backend (all private/metadata/CGNAT/loopback CIDRs denied).
+    # For an in-cluster operator backend, replace this IPBlock with an explicit
+    # namespaceSelector + podSelector targeting that backend service.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318

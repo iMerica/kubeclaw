@@ -1,0 +1,131 @@
+# Pinned Agent Substrate atenet-egress (v1.0.1) with IPv4-only default dns_lookup_family: V4_ONLY
+# (ADR-008 / C-06). Only switch egress_dns_cache to ALL when dual-stack IPv6 egress is verified.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: atenet-egress
+  namespace: ate-system
+  labels:
+    app.kubernetes.io/name: atenet-egress
+    app.kubernetes.io/part-of: kubeclaw
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: atenet-egress
+  namespace: ate-system
+  labels:
+    app: atenet-egress
+    app.kubernetes.io/version: v1.0.1
+    app.kubernetes.io/part-of: kubeclaw
+data:
+  egress-dns.yaml: |
+    egress_dns_cache:
+      name: egress_dns_cache
+      dns_lookup_family: V4_ONLY
+      resolved_address_filter:
+        ranges:
+          - { address_prefix: 0.0.0.0, prefix_len: 8 }
+          - { address_prefix: 127.0.0.0, prefix_len: 8 }
+          - { address_prefix: 169.254.0.0, prefix_len: 16 }
+          - { address_prefix: "::", prefix_len: 128 }
+          - { address_prefix: "::1", prefix_len: 128 }
+          - { address_prefix: "fe80::", prefix_len: 10 }
+          - { address_prefix: "::ffff:0.0.0.0", prefix_len: 104 }
+          - { address_prefix: "::ffff:127.0.0.0", prefix_len: 104 }
+          - { address_prefix: "::ffff:169.254.0.0", prefix_len: 112 }
+          - { address_prefix: "fd20:ce::254", prefix_len: 128 }
+          - { address_prefix: "fd00:ec2::254", prefix_len: 128 }
+          - { address_prefix: "fd00:ec2::23", prefix_len: 128 }
+    ext_proc:
+      failure_mode_allow: false
+      transport_socket_connect_timeout: 5s
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: atenet-egress
+  namespace: ate-system
+  labels:
+    app: atenet-egress
+    app.kubernetes.io/name: atenet-egress
+    app.kubernetes.io/version: v1.0.1
+    app.kubernetes.io/part-of: kubeclaw
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: atenet-egress
+  template:
+    metadata:
+      labels:
+        app: atenet-egress
+    spec:
+      serviceAccountName: atenet-egress
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: envoy
+          image: ghcr.io/agent-substrate/substrate/envoy-dataplane:v1.0.1@sha256:6f59332e4e45da4b1600cf1f0c2104c595d875b661be86b4b8c5b16603ad8191
+          args:
+            - -c
+            - /etc/atenet-egress/egress-dns.yaml
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+          volumeMounts:
+            - name: config
+              mountPath: /etc/atenet-egress
+              readOnly: true
+        - name: ext-proc
+          image: ghcr.io/agent-substrate/substrate/atenet:v1.0.1@sha256:ccfa3265be2f45d5ffa7d86ffbe32fa0976426eb1fe1bb28dffbce451c1ea5d7
+          args:
+            - --mode=egress
+            - --ateapi-ca-file=/run/servicedns-ca/trust-bundle.pem
+            - --ateapi-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: podidentity
+              mountPath: /run/podidentity.podcert.ate.dev
+              readOnly: true
+            - name: servicedns-ca
+              mountPath: /run/servicedns-ca
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: atenet-egress
+        - name: podidentity
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+        - name: servicedns-ca
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem

@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubeclaw-model-gateway
+  labels:
+    app.kubernetes.io/managed-by: kubeclaw
+    kubeclaw.ai/component: model-gateway
+    # Security Condition C-05: this namespace hosts Agentgateway and real LLM provider
+    # Secrets and MUST NEVER be authorized in k8s-credential-provider-namespace-policy.
+    kubeclaw.ai/credential-provider-authorized: "false"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

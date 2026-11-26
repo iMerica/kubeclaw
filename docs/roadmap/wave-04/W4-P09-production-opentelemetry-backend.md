@@ -2,7 +2,7 @@
 id: "W4-P09"
 wave: 4
 title: "Production OpenTelemetry backend"
-status: "pending"
+status: "active"
 priority: "high"
 dependencies:
   - "W4-P02"
