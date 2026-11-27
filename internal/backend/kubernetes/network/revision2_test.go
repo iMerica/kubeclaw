@@ -188,7 +188,7 @@ func TestRev2_F2_IPBlockExceptAndAPIServerCIDRs(t *testing.T) {
 		{"10/8 except 0/0 supernet", &networkingv1.IPBlock{CIDR: "10.0.0.0/8", Except: []string{"0.0.0.0/0"}}},
 		{"metadata /32 except 169.254/16 supernet", &networkingv1.IPBlock{CIDR: "169.254.169.254/32", Except: []string{"169.254.0.0/16"}}},
 		{"except equal to cidr", &networkingv1.IPBlock{CIDR: "10.0.0.0/8", Except: []string{"10.0.0.0/8"}}},
-		{"except disjoint from cidr", &networkingv1.IPBlock{CIDR: "198.51.100.0/24", Except: []string{"10.0.0.0/8"}}},
+		{"except disjoint from cidr", &networkingv1.IPBlock{CIDR: "8.8.8.0/24", Except: []string{"10.0.0.0/8"}}},
 		{"public IPv4-mapped IPv6 ::ffff:8.8.8.0/120", &networkingv1.IPBlock{CIDR: "::ffff:8.8.8.0/120"}},
 		{"::/0 excepting only private mapped subsets", &networkingv1.IPBlock{CIDR: "::/0", Except: []string{
 			"::/128", "::1/128", "fc00::/7", "fe80::/10",
@@ -221,7 +221,7 @@ func TestRev2_F2_IPBlockExceptAndAPIServerCIDRs(t *testing.T) {
 		if _, err := New(Config{APIServerCIDRs: raw, CNIProbe: verifiedCNIProbe(), UnsafeAllowInMemoryClients: true}); err == nil {
 			t.Fatalf("New must reject blank APIServerCIDRs %q", raw)
 		}
-		if err := ValidateIPBlockNoPrivateOverlap(&networkingv1.IPBlock{CIDR: "198.51.100.0/24"}, raw, nil, "test"); err == nil {
+		if err := ValidateIPBlockNoPrivateOverlap(&networkingv1.IPBlock{CIDR: "8.8.8.0/24"}, raw, nil, "test"); err == nil {
 			t.Fatalf("ValidateIPBlockNoPrivateOverlap must fail closed on blank APIServerCIDRs %q", raw)
 		}
 	}

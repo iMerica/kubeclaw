@@ -939,7 +939,7 @@ func TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown(t *testing.T) {
 		},
 		{
 			name:    "mixed IPv4 CIDR with IPv6 except rejected",
-			block:   &networkingv1.IPBlock{CIDR: "198.51.100.0/24", Except: []string{"fc00::/7"}},
+			block:   &networkingv1.IPBlock{CIDR: "8.8.8.0/24", Except: []string{"fc00::/7"}},
 			wantErr: true,
 		},
 		{

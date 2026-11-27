@@ -2,7 +2,7 @@
 id: "W4-P06"
 wave: 4
 title: "Production network policy backend"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W4-P02"
@@ -208,3 +208,14 @@ Closes the reviewer's non-blocking items after the PASS review, plus the W4-P07 
 - `go test -race -count=1 ./internal/backend/kubernetes/network/...`: PASS
 - `go test ./internal/backend/kubernetes/network/...`: PASS
 - `gofmt -l`: clean; `git diff --check`: clean
+
+## Orchestrator acceptance (2026-11-26)
+
+Independent focused re-review of Revision 4 (`01e2f66`): **PASS**. Orchestrator fix: three negative tests used `198.51.100.0/24` (now denied) as a "public" CIDR, which made them fail on the deny list instead of the rule under test; switched to `8.8.8.0/24`. Status set to `complete`.
+
+Carried to W4-P10 (non-blocking):
+- Wire live `EgressClient`, `CNIApplier` and `ClusterProbe`; fill `ClusterCIDRs` and real `APIServerCIDRs` from cluster discovery.
+- Single writer for the per-workload `EgressPolicy` (shared with W4-P07).
+- `atenet-egress` pod label mismatch with `model/constants.go`.
+- Credential URIs default the secret namespace to `default`, which the credential backend forbids; pin in integration.
+- Typed-nil clients pass the "both live" check in `New` (panic on use, not fail-open).
