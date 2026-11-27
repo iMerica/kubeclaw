@@ -2,7 +2,7 @@
 id: "W3-P05"
 wave: 3
 title: "Local OpenClaw launcher and tools"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W3-P01"
@@ -299,3 +299,15 @@ Tools reconcile before the launcher. The launcher has no static broker URL any m
 - The sbx proxy substitutes the token per host (`host.docker.internal`), not per port. OpenClaw now only targets the broker's own port, but an agent inside the sandbox can still send the placeholder to any `host.docker.internal:<port>` on purpose and leak the token to a host process on that port. The token grants only broker access, which the agent already has; port-scoped substitution needs sbx support.
 - The broker port can change when the listener restarts (for example after it stopped underneath a ready workload). The composition must re-run `Launch` after every tools Reconcile so openclaw.json and the gateway pick up the new port (W3-P07 gate).
 - No composer wires the two packages yet; the W3-P07 integration must set `BrowserBrokerEndpointFunc: toolsManager.BrowserBrokerSandboxEndpoint` and keep the tools-then-launcher order.
+
+## Orchestrator acceptance (2026-11-27)
+
+Independent focused re-review of Revision 5 (`d7825ba`): **PASS**. Status set to `complete`.
+
+Carried to W3-P06/W3-P07 (non-blocking):
+- The composer must set `BrowserBrokerEndpointFunc: toolsMgr.BrowserBrokerSandboxEndpoint` and re-run `Launch` after every tools Reconcile (stale-port window after listener restart).
+- Rotate the broker token when a new `brokerHost` starts.
+- The sbx proxy substitutes per host, not per port; track port-scoped substitution as an sbx dependency.
+- `keyLocks` never pruned; dry-run status endpoint uses the preferred `BrokerPort`.
+- Credential `BindCredentials` prunes unknown sandbox secrets (must keep `KUBECLAW_BROWSER_BROKER_TOKEN`); network allow for the broker port is needed; `internal/openclaw` needs a field for the broker bearer header.
+- Live W3-P07 gate items 1-7 listed in Revisions 3-4.
