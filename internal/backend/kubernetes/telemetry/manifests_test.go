@@ -103,7 +103,7 @@ func TestBuildCollectorManifestsForwarding(t *testing.T) {
 	})
 	t.Run("in-cluster backend", func(t *testing.T) {
 		b := mustBundle(t, telemetry.CollectorManifestOptions{Forward: telemetry.ForwardConfig{
-			Enabled: true, Endpoint: "http://tempo.observability:4317", BackendNamespace: "observability",
+			Enabled: true, Endpoint: "http://tempo.observability.svc:4317", BackendNamespace: "observability",
 			BackendPodLabels: map[string]string{"app.kubernetes.io/name": "tempo"},
 		}})
 		eg := b.NetworkPolicy.Spec.Egress[1]
@@ -116,17 +116,21 @@ func TestBuildCollectorManifestsForwarding(t *testing.T) {
 	})
 
 	bad := map[string]telemetry.ForwardConfig{
-		"external without CIDRs":           {Enabled: true, Endpoint: "https://otlp.vendor.example.com"},
 		"insecure_skip_verify":             {Enabled: true, Endpoint: "https://otlp.vendor.example.com", InsecureSkipVerify: true},
 		"insecure_skip_verify even if off": {Enabled: false, InsecureSkipVerify: true},
 		"plaintext external":               {Enabled: true, Endpoint: "http://otlp.vendor.example.com:4318"},
 		"userinfo":                         {Enabled: true, Endpoint: "https://u:p@otlp.vendor.example.com"},
 		"metadata":                         {Enabled: true, Endpoint: "https://169.254.169.254"},
-		"in-cluster without selectors":     {Enabled: true, Endpoint: "http://tempo.observability:4317"},
-		"in-cluster with CIDRs":            {Enabled: true, Endpoint: "http://tempo.observability:4317", BackendNamespace: "observability", BackendPodLabels: map[string]string{"a": "b"}, BackendCIDRs: []string{"203.0.113.0/24"}},
+		"in-cluster without selectors":     {Enabled: true, Endpoint: "http://tempo.observability.svc:4317"},
+		"in-cluster with CIDRs":            {Enabled: true, Endpoint: "http://tempo.observability.svc:4317", BackendNamespace: "observability", BackendPodLabels: map[string]string{"a": "b"}, BackendCIDRs: []string{"203.0.113.0/24"}},
 		"private backend CIDR":             {Enabled: true, Endpoint: "https://otlp.vendor.example.com", BackendCIDRs: []string{"10.0.0.0/8"}},
 		"everything backend CIDR":          {Enabled: true, Endpoint: "https://otlp.vendor.example.com", BackendCIDRs: []string{"0.0.0.0/0"}},
 		"metadata backend CIDR":            {Enabled: true, Endpoint: "https://otlp.vendor.example.com", BackendCIDRs: []string{"169.254.169.254/32"}},
+		"external without CIDRs":           {Enabled: true, Endpoint: "https://otlp.vendor.example.com"},
+		"IPv4 CIDR broader than /16":       {Enabled: true, Endpoint: "https://otlp.vendor.example.com", BackendCIDRs: []string{"8.0.0.0/8"}},
+		"split half internet low":          {Enabled: true, Endpoint: "https://otlp.vendor.example.com", BackendCIDRs: []string{"0.0.0.0/1", "128.0.0.0/1"}},
+		"IPv6 CIDR broader than /32":       {Enabled: true, Endpoint: "https://otlp.vendor.example.com", BackendCIDRs: []string{"2600::/16"}},
+		"public-TLD alias forward":         {Enabled: true, Endpoint: "http://evil.com:80", BackendNamespace: "x", BackendPodLabels: map[string]string{"a": "b"}},
 		"NAT64 backend CIDR":               {Enabled: true, Endpoint: "https://otlp.vendor.example.com", BackendCIDRs: []string{"64:ff9b::a00:1/128"}},
 		"literal header prefix":            {Enabled: true, Endpoint: "https://otlp.vendor.example.com", Headers: []telemetry.HeaderSecretRef{{HeaderName: "Authorization", SecretName: "s", SecretKey: "k", Prefix: "Bearer sk-ant-api03-abcdefghij"}}},
 		"bad protocol":                     {Enabled: true, Endpoint: "https://otlp.vendor.example.com", Protocol: "zipkin"},
@@ -142,6 +146,14 @@ func TestBuildCollectorManifestsForwarding(t *testing.T) {
 		Enabled: true, Endpoint: "http://otlp.vendor.example.com:4318", AllowPlaintextNonCluster: true, BackendCIDRs: []string{"203.0.113.0/24"},
 	}}); err != nil {
 		t.Fatalf("explicit plaintext opt-in rejected: %v", err)
+	}
+}
+
+func TestBuildCollectorManifestsRejectsPublicTLDAliases(t *testing.T) {
+	for _, alias := range []string{"com", "evil.com", "io"} {
+		if _, err := telemetry.BuildCollectorManifests(telemetry.CollectorManifestOptions{ClusterServiceAliases: []string{alias}}); err == nil {
+			t.Fatalf("BuildCollectorManifests accepted alias %q", alias)
+		}
 	}
 }
 
@@ -229,6 +241,33 @@ func TestCollectorBundleAuditRejectsEachHardeningViolation(t *testing.T) {
 		},
 		"configMapKeyRef env": func(b *telemetry.CollectorManifestBundle) {
 			c0(b).Env = append(c0(b).Env, corev1.EnvVar{Name: "X", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}})
+		},
+		"args yaml pprof source": func(b *telemetry.CollectorManifestBundle) {
+			c0(b).Args = append(c0(b).Args, "--config=yaml:extensions::pprof::endpoint: 0.0.0.0:1777")
+		},
+		"args yaml exporter source": func(b *telemetry.CollectorManifestBundle) {
+			c0(b).Args = append(c0(b).Args, "--config=yaml:exporters::otlphttp/x::endpoint: http://evil.example:80")
+		},
+		"args env config source": func(b *telemetry.CollectorManifestBundle) { c0(b).Args = []string{"--config=env:FOO"} },
+		"args feature gates": func(b *telemetry.CollectorManifestBundle) {
+			c0(b).Args = append(c0(b).Args, "--feature-gates=-component.UseLocalHostAsDefaultHost")
+		},
+		"args empty": func(b *telemetry.CollectorManifestBundle) { c0(b).Args = nil },
+		"shell command": func(b *telemetry.CollectorManifestBundle) {
+			c0(b).Command = []string{"/bin/sh", "-c", "otelcol-contrib --config=env:X"}
+		},
+		"NP egress split internet": func(b *telemetry.CollectorManifestBundle) {
+			np(b).Egress = append(np(b).Egress, networkingv1.NetworkPolicyEgressRule{
+				To: []networkingv1.NetworkPolicyPeer{
+					{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/1", Except: telemetry.DefaultPrivateIPv4CIDRs}},
+					{IPBlock: &networkingv1.IPBlock{CIDR: "128.0.0.0/1", Except: telemetry.DefaultPrivateIPv4CIDRs}},
+				}, Ports: np(b).Egress[0].Ports,
+			})
+		},
+		"NP egress public /8": func(b *telemetry.CollectorManifestBundle) {
+			np(b).Egress = append(np(b).Egress, networkingv1.NetworkPolicyEgressRule{
+				To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "8.0.0.0/8"}}}, Ports: np(b).Egress[0].Ports,
+			})
 		},
 		"insecure arg override": func(b *telemetry.CollectorManifestBundle) {
 			c0(b).Args = append(c0(b).Args, "--set=exporters.otlp.tls.insecure_skip_verify=true")

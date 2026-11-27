@@ -229,6 +229,45 @@ func TestEmitterRedactsSecretsAndPlaceholders(t *testing.T) {
 	}
 }
 
+// TestRevision2EmitterKeyAndPatternBypasses replays the Revision 2 emitter payloads.
+func TestRevision2EmitterKeyAndPatternBypasses(t *testing.T) {
+	sink := telemetry.NewMemorySink()
+	e := telemetry.NewEmitter(testRef(), sink)
+	leaks := []string{"x_sk-proj-abcdefghijklmnop", "reason_kc-ph-abcdef1234", "sk_live_abcdefgh12345678", "glpat-abcdefghij123456", "rk_test_abcdefgh1234"}
+	extras := map[string]string{
+		"openclaw\u200b.policy.decision": "allow",
+		"openclaw.policy.decision\u00a0": "allow",
+		"note":                           strings.Join(leaks, " "),
+	}
+	for _, l := range leaks {
+		if err := e.EmitPolicyDecision(context.Background(), "deny", "x.example.com", 443, "https", "", "r "+l, extras); err != nil {
+			t.Fatalf("emit: %v", err)
+		}
+	}
+	for _, r := range sink.Records() {
+		for k, v := range r.Attributes {
+			for i := 0; i < len(k); i++ {
+				if k[i] <= 0x20 || k[i] >= 0x7f {
+					t.Fatalf("non-printable/non-ASCII key emitted: %q", k)
+				}
+			}
+			for _, l := range leaks {
+				if strings.Contains(v, l) || strings.Contains(r.Body, l) {
+					t.Fatalf("leaked %q via %s=%q / body %q", l, k, v, r.Body)
+				}
+			}
+		}
+		if r.Attributes[telemetry.AttrPolicyDecision] != "deny" {
+			t.Fatalf("decision spoofed: %v", r.Attributes)
+		}
+	}
+	for _, l := range leaks {
+		if !telemetry.ContainsSensitiveMaterial(l) {
+			t.Fatalf("pattern misses %q", l)
+		}
+	}
+}
+
 func TestEmitterSpoofedDecisionIgnoredAndCanceledContext(t *testing.T) {
 	sink := telemetry.NewMemorySink()
 	e := telemetry.NewEmitter(testRef(), sink)

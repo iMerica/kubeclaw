@@ -19,10 +19,11 @@ type Options struct {
 	// AllowPlaintextNonClusterHTTP permits http:// to non-cluster endpoints when explicitly
 	// requested. Defaults to false (external endpoints must use https://).
 	AllowPlaintextNonClusterHTTP bool
-	// ClusterServiceNamespaces overrides DefaultClusterServiceNamespaces for "<svc>.<ns>" endpoints.
-	ClusterServiceNamespaces []string
-	// HeaderSecretRefs binds optional Secret-backed OTLP export headers (never literal tokens).
-	HeaderSecretRefs []HeaderSecretRef
+	// ClusterServiceAliases lists exact short Service names ("<svc>" or "<svc>.<ns>") the
+	// operator asserts are in-cluster. Fully qualified "<svc>.<ns>.svc[.cluster.local]"
+	// names need no alias. Workloads never receive OTLP credentials: they export
+	// unauthenticated to the in-cluster collector, which alone holds backend headers.
+	ClusterServiceAliases []string
 	// ExtraSecretCanaries lists literal values that must never appear in telemetry output.
 	ExtraSecretCanaries []string
 }
@@ -31,20 +32,14 @@ type Options struct {
 // OTLP (4317 gRPC / 4318 HTTP) and gen_ai.* semantic conventions without requiring
 // ClickStack, HyperDX, or any bundled storage UI (ADR-014, W4-P09).
 type Telemetry struct {
-	applier          Applier
-	valOpts          ValidationOptions
-	headerSecretRefs []HeaderSecretRef
+	applier Applier
+	valOpts ValidationOptions
 }
 
 // New constructs a validated production Telemetry backend.
 func New(opts Options) (*Telemetry, error) {
-	if err := ValidateHeaderSecretRefs(opts.HeaderSecretRefs, opts.ExtraSecretCanaries...); err != nil {
+	if err := ValidateClusterServiceAliases(opts.ClusterServiceAliases); err != nil {
 		return nil, err
-	}
-	for _, ns := range opts.ClusterServiceNamespaces {
-		if !rfc1123LabelRegex.MatchString(ns) {
-			return nil, policyErr("ClusterServiceNamespaces entries must be RFC 1123 namespace names", "use lowercase namespace names")
-		}
 	}
 	applier := opts.Applier
 	if applier == nil {
@@ -54,10 +49,9 @@ func New(opts Options) (*Telemetry, error) {
 		applier: applier,
 		valOpts: ValidationOptions{
 			AllowPlaintextNonClusterHTTP: opts.AllowPlaintextNonClusterHTTP,
-			ClusterServiceNamespaces:     slices.Clone(opts.ClusterServiceNamespaces),
+			ClusterServiceAliases:        slices.Clone(opts.ClusterServiceAliases),
 			ExtraSecretCanaries:          slices.Clone(opts.ExtraSecretCanaries),
 		},
-		headerSecretRefs: slices.Clone(opts.HeaderSecretRefs),
 	}, nil
 }
 
@@ -95,7 +89,7 @@ func (t *Telemetry) ConfigureTelemetry(
 		return backend.TelemetryStatus{}, policyErr("desired intent namespace must not be empty", "set the OpenClaw namespace")
 	}
 
-	workloadCfg, err := BuildWorkloadTelemetryConfig(desired, cfg, t.headerSecretRefs, opts, t.valOpts)
+	workloadCfg, err := BuildWorkloadTelemetryConfig(desired, cfg, opts, t.valOpts)
 	if err != nil {
 		return backend.TelemetryStatus{}, err
 	}

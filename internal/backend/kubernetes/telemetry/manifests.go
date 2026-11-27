@@ -55,13 +55,13 @@ type WorkloadTelemetryConfig struct {
 // CollectorManifestOptions configures rendering of the hardened gateway-mode
 // OTel Collector Deployment. OTLP ports are fixed at 4317/4318 (normalized contract).
 type CollectorManifestOptions struct {
-	Namespace                string
-	Name                     string
-	Image                    string
-	Forward                  ForwardConfig
-	OwnershipLabels          map[string]string
-	ClusterServiceNamespaces []string
-	ExtraCanaries            []string
+	Namespace             string
+	Name                  string
+	Image                 string
+	Forward               ForwardConfig
+	OwnershipLabels       map[string]string
+	ClusterServiceAliases []string
+	ExtraCanaries         []string
 }
 
 // CollectorManifestBundle holds the complete set of hardened Kubernetes resources
@@ -88,7 +88,6 @@ func ResourceName(ref backend.WorkloadRef) string {
 func BuildWorkloadTelemetryConfig(
 	desired *intent.OpenClawIntent,
 	cfg backend.TelemetryConfig,
-	headerRefs []HeaderSecretRef,
 	applyOpts backend.ApplyOptions,
 	valOpts ValidationOptions,
 ) (*WorkloadTelemetryConfig, error) {
@@ -97,9 +96,6 @@ func BuildWorkloadTelemetryConfig(
 	}
 	parsed, normProto, err := ValidateConfig(cfg, valOpts)
 	if err != nil {
-		return nil, err
-	}
-	if err := ValidateHeaderSecretRefs(headerRefs, valOpts.ExtraSecretCanaries...); err != nil {
 		return nil, err
 	}
 
@@ -120,30 +116,14 @@ func BuildWorkloadTelemetryConfig(
 		"OTEL_RESOURCE_ATTRIBUTES": formatOTelResourceAttributes(attrs),
 	}
 	if cfg.Enabled {
-		headerExprs := make([]string, 0, len(headerRefs))
-		for _, hr := range headerRefs {
-			envName := headerEnvVarName(hr.HeaderName)
-			env = append(env, corev1.EnvVar{
-				Name: envName,
-				ValueFrom: &corev1.EnvVarSource{
-					SecretKeyRef: &corev1.SecretKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: hr.SecretName},
-						Key:                  hr.SecretKey,
-					},
-				},
-			})
-			// Kubernetes expands $(VAR) from the preceding SecretKeyRef env var at
-			// container start; the literal secret never enters the ConfigMap.
-			headerExprs = append(headerExprs, hr.HeaderName+"="+encodeOTelValue(hr.Prefix)+"$("+envName+")")
-		}
+		// Workloads export unauthenticated to the in-cluster collector. Backend
+		// credentials live only in the collector (ForwardConfig.Headers); a workload
+		// env var would be readable by the agent and captured in snapshots (ADR-009, C-03).
 		plain["OTEL_EXPORTER_OTLP_ENDPOINT"] = parsed.Raw
 		plain["OTEL_EXPORTER_OTLP_PROTOCOL"] = normProto
 		plain["OTEL_TRACES_EXPORTER"] = exporterFlag(cfg.TracesEnabled)
 		plain["OTEL_METRICS_EXPORTER"] = exporterFlag(cfg.MetricsEnabled)
 		plain["OTEL_LOGS_EXPORTER"] = exporterFlag(cfg.LogsEnabled)
-		if len(headerExprs) > 0 {
-			plain["OTEL_EXPORTER_OTLP_HEADERS"] = strings.Join(headerExprs, ",")
-		}
 	} else {
 		plain["OTEL_SDK_DISABLED"] = "true"
 		plain["OTEL_TRACES_EXPORTER"] = "none"
@@ -154,15 +134,6 @@ func BuildWorkloadTelemetryConfig(
 		env = append(env, corev1.EnvVar{Name: k, Value: plain[k]})
 	}
 
-	headerDocs := make([]map[string]string, 0, len(headerRefs))
-	if cfg.Enabled {
-		for _, hr := range headerRefs {
-			headerDocs = append(headerDocs, map[string]string{
-				"header":    hr.HeaderName,
-				"secretRef": hr.SecretName + "/" + hr.SecretKey,
-			})
-		}
-	}
 	doc := map[string]any{
 		"apiVersion": "telemetry.kubeclaw.ai/v1alpha1",
 		"kind":       "WorkloadOTLPConfig",
@@ -177,7 +148,6 @@ func BuildWorkloadTelemetryConfig(
 		"serviceName":        serviceName,
 		"resourceAttributes": attrs,
 		"env":                plain,
-		"headerSecretRefs":   headerDocs,
 	}
 	rawYAML, err := sigsyaml.Marshal(doc)
 	if err != nil {
@@ -220,8 +190,8 @@ func BuildWorkloadTelemetryConfig(
 // to cluster-local or explicitly allowed hosts) and Secret-backed ${env:...} headers.
 func RenderCollectorConfig(opts CollectorManifestOptions) ([]byte, []corev1.EnvVar, error) {
 	valOpts := ValidationOptions{
-		ClusterServiceNamespaces: opts.ClusterServiceNamespaces,
-		ExtraSecretCanaries:      opts.ExtraCanaries,
+		ClusterServiceAliases: opts.ClusterServiceAliases,
+		ExtraSecretCanaries:   opts.ExtraCanaries,
 	}
 	parsedFwd, fwdProto, err := ValidateForwardConfig(opts.Forward, valOpts)
 	if err != nil {
@@ -324,6 +294,9 @@ func BuildCollectorManifests(opts CollectorManifestOptions) (*CollectorManifestB
 	}
 	if !rfc1123LabelRegex.MatchString(ns) || !rfc1123LabelRegex.MatchString(name) || len(name) > 50 {
 		return nil, policyErr("collector namespace and name must be RFC 1123 labels (name at most 50 characters)", "use names such as otel-system / otel-collector")
+	}
+	if err := ValidateClusterServiceAliases(opts.ClusterServiceAliases); err != nil {
+		return nil, err
 	}
 	image := opts.Image
 	if image == "" {
@@ -437,7 +410,7 @@ func BuildCollectorManifests(opts CollectorManifestOptions) (*CollectorManifestB
 						Name:            "otel-collector",
 						Image:           image,
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						Args:            []string{"--config=" + ConfigMountPath + "/" + CollectorConfigFileName},
+						Args:            []string{CollectorConfigArg},
 						Ports: []corev1.ContainerPort{
 							{Name: "otlp-grpc", ContainerPort: DefaultOTLPGRPCPort, Protocol: corev1.ProtocolTCP},
 							{Name: "otlp-http", ContainerPort: DefaultOTLPHTTPPort, Protocol: corev1.ProtocolTCP},
@@ -516,8 +489,8 @@ func BuildCollectorManifests(opts CollectorManifestOptions) (*CollectorManifestB
 
 func valOpts(opts CollectorManifestOptions) ValidationOptions {
 	return ValidationOptions{
-		ClusterServiceNamespaces: opts.ClusterServiceNamespaces,
-		ExtraSecretCanaries:      opts.ExtraCanaries,
+		ClusterServiceAliases: opts.ClusterServiceAliases,
+		ExtraSecretCanaries:   opts.ExtraCanaries,
 	}
 }
 
@@ -779,13 +752,13 @@ func auditCollectorContainer(c corev1.Container, opts ValidationOptions) error {
 			return err
 		}
 	}
-	for _, a := range append(slices.Clone(c.Command), c.Args...) {
-		if err := ValidateNoSecretLeaks(a, opts.ExtraSecretCanaries...); err != nil {
-			return err
-		}
-		if strings.Contains(strings.ToLower(a), "insecure_skip_verify") {
-			return policyErr("collector args must not override insecure_skip_verify", "remove --set overrides")
-		}
+	// Command and Args are fixed: any extra --config (yaml:, env:, file:, http:) source,
+	// --set, or --feature-gates flag would bypass the audited ConfigMap and component allowlist.
+	if len(c.Command) > 0 || !slices.Equal(c.Args, []string{CollectorConfigArg}) {
+		return policyErr(
+			fmt.Sprintf("container %q must not set command and must use exactly args [%s]", c.Name, CollectorConfigArg),
+			"remove command overrides and extra collector flags; configure the collector through the audited ConfigMap",
+		)
 	}
 	return nil
 }
@@ -1046,6 +1019,9 @@ func ValidateCollectorNetworkPolicy(np *networkingv1.NetworkPolicy, podLabels ma
 					}
 					excepts = append(excepts, ex.Masked())
 				}
+				if err := checkPrefixBreadth(cidr.Masked(), ppath); err != nil {
+					return err
+				}
 				if err := checkPrefixNotForbidden(cidr.Masked(), excepts, ppath); err != nil {
 					return err
 				}
@@ -1182,6 +1158,27 @@ func forbiddenPrefixes() []netip.Prefix {
 	return out
 }
 
+// Maximum breadth of an operator backend CIDR (C-06). Broader blocks, including split
+// tricks such as 0.0.0.0/1 + 128.0.0.0/1, approximate open internet egress.
+const (
+	MinBackendIPv4PrefixBits = 16
+	MinBackendIPv6PrefixBits = 32
+)
+
+func checkPrefixBreadth(cidr netip.Prefix, path string) error {
+	minBits := MinBackendIPv4PrefixBits
+	if cidr.Addr().Is6() {
+		minBits = MinBackendIPv6PrefixBits
+	}
+	if cidr.Bits() < minBits {
+		return policyErr(
+			fmt.Sprintf("C-06 violation: %s CIDR %q is broader than /%d", path, cidr.String(), minBits),
+			fmt.Sprintf("narrow backend CIDRs to at most /%d (IPv4) or /%d (IPv6)", MinBackendIPv4PrefixBits, MinBackendIPv6PrefixBits),
+		)
+	}
+	return nil
+}
+
 // checkPrefixNotForbidden fails if cidr overlaps any forbidden range that is not fully
 // covered by one of excepts.
 func checkPrefixNotForbidden(cidr netip.Prefix, excepts []netip.Prefix, path string) error {
@@ -1230,9 +1227,12 @@ func labelsSubset(sub, super map[string]string) bool {
 // gen_ai.* resource attributes. Stable keys always win over user-supplied values.
 func buildStableResourceAttributes(desired *intent.OpenClawIntent, userAttrs map[string]string) map[string]string {
 	attrs := make(map[string]string, len(userAttrs)+6)
-	maps.Copy(attrs, userAttrs)
-	for _, k := range []string{AttrOpenClawName, AttrOpenClawNamespace, AttrOpenClawTarget, AttrOpenClawGeneration, AttrGenAISystem, AttrGenAIRequestModel} {
-		delete(attrs, k)
+	for k, v := range userAttrs {
+		// Reserved keys (openclaw.*, gen_ai.*, service.name, ...) are matched
+		// case-insensitively and always dropped; only KubeClaw sets them.
+		if !isReservedAttrKey(k) {
+			attrs[k] = v
+		}
 	}
 	if desired.Name != "" {
 		attrs[AttrOpenClawName] = desired.Name

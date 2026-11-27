@@ -47,9 +47,10 @@ type ForwardConfig struct {
 type ValidationOptions struct {
 	// AllowPlaintextNonClusterHTTP permits http:// to non-cluster hosts (explicit opt-in).
 	AllowPlaintextNonClusterHTTP bool
-	// ClusterServiceNamespaces lists namespaces whose "<svc>.<ns>" names count as
-	// cluster-local. Nil means DefaultClusterServiceNamespaces.
-	ClusterServiceNamespaces []string
+	// ClusterServiceAliases lists exact short host names ("<svc>" or "<svc>.<ns>") that the
+	// operator asserts are in-cluster Services. Only "<svc>.<ns>.svc[.cluster.local]" names
+	// are cluster-local without an alias. Validate with ValidateClusterServiceAliases.
+	ClusterServiceAliases []string
 	// ExtraSecretCanaries lists literal values that must never appear in telemetry output.
 	ExtraSecretCanaries []string
 }
@@ -67,6 +68,11 @@ type ParsedEndpoint struct {
 
 var (
 	rfc1123LabelRegex = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	rfc1035LabelRegex = regexp.MustCompile(`^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	// numericHostLabel matches labels that WHATWG/inet_aton parsers treat as IPv4 parts
+	// (decimal, octal with leading zero, or 0x hex). A host whose last label is numeric
+	// is an IPv4 host to browsers, Go, and libc alike, so non-canonical forms are rejected.
+	numericHostLabel  = regexp.MustCompile(`^(?:0x[0-9a-f]*|[0-9]+)$`)
 	rfc7230TokenRegex = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
 	envVarNameRegex   = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	sha256HexRegex    = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -82,17 +88,19 @@ var (
 	sensitiveValuePatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\bBearer[ \t]+[A-Za-z0-9._\-=/+~]{6,}`),
 		regexp.MustCompile(`(?i)\bBasic[ \t]+[A-Za-z0-9+/=]{6,}`),
-		regexp.MustCompile(`\bsk-(?:ant|proj|live|test|svcacct)-[A-Za-z0-9_\-]{6,}`),
-		regexp.MustCompile(`\bsk-[A-Za-z0-9]{12,}`),
-		regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}`),
-		regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{12,}`),
-		regexp.MustCompile(`\btskey-(?:auth|api|client)-[A-Za-z0-9_\-]{6,}`),
-		regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9\-]{8,}`),
-		regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{16,}`),
+		regexp.MustCompile(`sk-(?:ant|proj|live|test|svcacct|admin)-[A-Za-z0-9_\-]{6,}`),
+		regexp.MustCompile(`sk-[A-Za-z0-9]{12,}`),
+		regexp.MustCompile(`(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}`),
+		regexp.MustCompile(`github_pat_[A-Za-z0-9_]{12,}`),
+		regexp.MustCompile(`tskey-(?:auth|api|client)-[A-Za-z0-9_\-]{6,}`),
+		regexp.MustCompile(`xox[baprs]-[A-Za-z0-9\-]{8,}`),
+		regexp.MustCompile(`AIza[0-9A-Za-z\-_]{16,}`),
 		regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{12,}`),
-		regexp.MustCompile(`\bkc-ph-[A-Za-z0-9_\-]{4,}`),
+		regexp.MustCompile(`kc-ph-[A-Za-z0-9_\-]{4,}`),
+		regexp.MustCompile(`glpat-[A-Za-z0-9_\-]{8,}`),
+		regexp.MustCompile(`(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{8,}`),
 		regexp.MustCompile(`(?i)ate-secret://[^\s"',]+`),
-		regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*`),
+		regexp.MustCompile(`eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*`),
 		regexp.MustCompile(`(?i)(?:OPENCLAW_GATEWAY_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|AWS_SECRET_ACCESS_KEY)\s*[:=]\s*[^\s"',]+`),
 		regexp.MustCompile(`-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----`),
 	}
@@ -173,7 +181,8 @@ func ValidateEndpoint(rawEndpoint string, opts ValidationOptions) (ParsedEndpoin
 		)
 	}
 
-	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	rawHost := strings.ToLower(parsed.Hostname())
+	host := strings.TrimSuffix(rawHost, ".")
 	if host == "" {
 		return ParsedEndpoint{}, policyErr(
 			"OTLP endpoint is missing a host",
@@ -186,15 +195,22 @@ func ValidateEndpoint(rawEndpoint string, opts ValidationOptions) (ParsedEndpoin
 			"use a plain DNS name or IP literal",
 		)
 	}
+	if rawHost != host && !isFullServiceDNSName(host) {
+		// "ai." or "collector." are absolute public names; only the fully qualified
+		// "<svc>.<ns>.svc.cluster.local." may carry a trailing dot.
+		return ParsedEndpoint{}, policyErr(
+			"OTLP endpoint host must not end with '.' (absolute names are only allowed as <svc>.<ns>.svc.cluster.local.)",
+			"remove the trailing dot",
+		)
+	}
 
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
-		if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
-			addr.IsUnspecified() || addr.IsMulticast() || addr.IsInterfaceLocalMulticast() {
-			return ParsedEndpoint{}, policyErr(
-				fmt.Sprintf("OTLP endpoint host %q is a loopback, link-local, metadata, unspecified, or multicast address", host),
-				"point the exporter at a collector Service DNS name or a routable backend",
-			)
+	if strings.Contains(host, ":") || isCanonicalIPv4(host) {
+		addr, err := netip.ParseAddr(host)
+		if err != nil {
+			return ParsedEndpoint{}, policyErr("OTLP endpoint IP literal is invalid", "use a canonical IP literal")
+		}
+		if err := checkEndpointAddr(addr); err != nil {
+			return ParsedEndpoint{}, err
 		}
 	} else {
 		labels := strings.Split(host, ".")
@@ -202,6 +218,12 @@ func ValidateEndpoint(rawEndpoint string, opts ValidationOptions) (ParsedEndpoin
 			return ParsedEndpoint{}, policyErr(
 				fmt.Sprintf("OTLP endpoint host %q is not a valid DNS name", host),
 				"use an RFC 1123 DNS name",
+			)
+		}
+		if numericHostLabel.MatchString(labels[len(labels)-1]) {
+			return ParsedEndpoint{}, policyErr(
+				fmt.Sprintf("OTLP endpoint host %q is a non-canonical numeric IPv4 form (decimal, octal, hex, or shortened)", host),
+				"use a DNS name or a canonical dotted-quad IPv4 literal",
 			)
 		}
 		if host == "localhost" || strings.HasSuffix(host, ".localhost") {
@@ -228,7 +250,7 @@ func ValidateEndpoint(rawEndpoint string, opts ValidationOptions) (ParsedEndpoin
 		port = 80
 	}
 
-	clusterLocal := IsClusterLocalHost(host, opts.ClusterServiceNamespaces)
+	clusterLocal := IsClusterLocalHost(rawHost, opts.ClusterServiceAliases)
 	plaintext := scheme == "http"
 	if plaintext && !clusterLocal && !opts.AllowPlaintextNonClusterHTTP {
 		return ParsedEndpoint{}, policyErr(
@@ -249,39 +271,111 @@ func ValidateEndpoint(rawEndpoint string, opts ValidationOptions) (ParsedEndpoin
 }
 
 // IsClusterLocalHost reports whether host is a Kubernetes cluster-internal Service
-// DNS name. Accepted forms: "<svc>", "<svc>.<ns>" where ns is in clusterNamespaces
-// (DefaultClusterServiceNamespaces when nil), "<svc>.<ns>.svc", and
-// "<svc>.<ns>.svc.cluster.local". IP literals and localhost are never cluster-local.
-func IsClusterLocalHost(host string, clusterNamespaces []string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" || hasControlChars(h) {
+// DNS name: "<svc>.<ns>.svc", "<svc>.<ns>.svc.cluster.local", or its absolute form with a
+// trailing dot, where svc is an RFC 1035 label and ns an RFC 1123 label. Short names
+// ("<svc>", "<svc>.<ns>") are cluster-local only when listed exactly in aliases, because
+// resolver search-path fallthrough can send them to public DNS (for example "ai").
+// IP literals, numeric hosts, and localhost are never cluster-local.
+func IsClusterLocalHost(host string, aliases []string) bool {
+	raw := strings.ToLower(strings.TrimSpace(host))
+	h := strings.TrimSuffix(raw, ".")
+	if h == "" || hasControlChars(h) || strings.ContainsAny(h, ":%") || isCanonicalIPv4(h) {
 		return false
 	}
-	if _, err := netip.ParseAddr(h); err == nil {
-		return false
+	if raw != h {
+		return isFullServiceDNSName(h)
 	}
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
-		return false
+	if isFullServiceDNSName(h) || isShortSvcDNSName(h) {
+		return true
 	}
+	return slices.Contains(aliases, h)
+}
+
+func isServiceLabels(labels []string) bool {
+	return len(labels) >= 3 && rfc1035LabelRegex.MatchString(labels[0]) && rfc1123LabelRegex.MatchString(labels[1]) && labels[2] == "svc"
+}
+
+func isShortSvcDNSName(h string) bool {
 	labels := strings.Split(h, ".")
-	if !validateDNSLabels(labels) {
-		return false
+	return len(labels) == 3 && isServiceLabels(labels)
+}
+
+func isFullServiceDNSName(h string) bool {
+	labels := strings.Split(h, ".")
+	return len(labels) == 5 && isServiceLabels(labels) && labels[3] == "cluster" && labels[4] == "local"
+}
+
+func isCanonicalIPv4(h string) bool {
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.Is4()
+}
+
+// endpointForbiddenPrefixes are never valid OTLP destinations, over http or https:
+// loopback, link-local/metadata, unspecified, multicast, reserved, and every IPv6
+// compatibility/translation range that can embed one of them.
+var endpointForbiddenPrefixes = func() []netip.Prefix {
+	raw := []string{
+		"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4",
+		"::/96", "::ffff:0:0/96", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2002::/16",
+		"fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",
 	}
-	switch {
-	case len(labels) == 1:
-		return true
-	case len(labels) == 2:
-		nsList := clusterNamespaces
-		if nsList == nil {
-			nsList = DefaultClusterServiceNamespaces
+	out := make([]netip.Prefix, 0, len(raw))
+	for _, r := range raw {
+		out = append(out, netip.MustParsePrefix(r))
+	}
+	return out
+}()
+
+func checkEndpointAddr(addr netip.Addr) error {
+	candidates := []netip.Addr{addr}
+	if addr.Is4In6() {
+		candidates = append(candidates, addr.Unmap())
+	}
+	for _, a := range candidates {
+		for _, p := range endpointForbiddenPrefixes {
+			if p.Contains(a) {
+				return policyErr(
+					fmt.Sprintf("OTLP endpoint address %s is in forbidden range %s (loopback, link-local/metadata, reserved, multicast, or IPv6 translation)", addr, p),
+					"point the exporter at a collector Service DNS name or a routable backend",
+				)
+			}
 		}
-		return slices.Contains(nsList, labels[1])
-	case len(labels) == 3 && labels[2] == "svc":
-		return true
-	case len(labels) == 5 && labels[2] == "svc" && labels[3] == "cluster" && labels[4] == "local":
-		return true
 	}
-	return false
+	return nil
+}
+
+// publicTLDs lists common public TLDs. Every two-letter label is treated as a ccTLD.
+// Used to reject operator aliases that would turn public names into "cluster-local" ones.
+var publicTLDs = map[string]struct{}{
+	"com": {}, "net": {}, "org": {}, "edu": {}, "gov": {}, "mil": {}, "int": {}, "arpa": {},
+	"info": {}, "biz": {}, "name": {}, "pro": {}, "dev": {}, "app": {}, "io": {}, "cloud": {},
+	"xyz": {}, "online": {}, "site": {}, "tech": {}, "store": {}, "shop": {}, "top": {}, "page": {},
+	"blog": {}, "live": {}, "news": {}, "global": {}, "systems": {}, "services": {}, "network": {},
+	"local": {}, "localhost": {}, "internal": {}, "home": {}, "corp": {}, "lan": {}, "svc": {},
+}
+
+// ValidateClusterServiceAliases checks operator-supplied short Service aliases.
+// Each alias is "<svc>" or "<svc>.<ns>" (svc RFC 1035, ns RFC 1123) whose last label is
+// not a two-letter ccTLD, a listed public TLD, or numeric.
+func ValidateClusterServiceAliases(aliases []string) error {
+	for i, a := range aliases {
+		labels := strings.Split(a, ".")
+		bad := a == "" || len(labels) > 2 || !rfc1035LabelRegex.MatchString(labels[0])
+		if !bad && len(labels) == 2 && !rfc1123LabelRegex.MatchString(labels[1]) {
+			bad = true
+		}
+		last := labels[len(labels)-1]
+		if _, public := publicTLDs[last]; public || len(last) <= 2 || numericHostLabel.MatchString(last) {
+			bad = true
+		}
+		if bad {
+			return policyErr(
+				fmt.Sprintf("ClusterServiceAliases[%d] %q must be <svc> or <svc>.<ns> and must not end in a public TLD", i, a),
+				"prefer fully qualified <svc>.<ns>.svc.cluster.local endpoints",
+			)
+		}
+	}
+	return nil
 }
 
 func validateDNSLabels(labels []string) bool {
@@ -363,6 +457,9 @@ func ValidateForwardConfig(cfg ForwardConfig, opts ValidationOptions) (ParsedEnd
 	if err := ValidateHeaderSecretRefs(cfg.Headers, opts.ExtraSecretCanaries...); err != nil {
 		return ParsedEndpoint{}, "", err
 	}
+	if err := ValidateClusterServiceAliases(opts.ClusterServiceAliases); err != nil {
+		return ParsedEndpoint{}, "", err
+	}
 	if parsed.ClusterLocal {
 		ns := strings.TrimSpace(cfg.BackendNamespace)
 		if ns == "" || !rfc1123LabelRegex.MatchString(ns) || len(cfg.BackendPodLabels) == 0 {
@@ -396,6 +493,9 @@ func ValidateForwardConfig(cfg ForwardConfig, opts ValidationOptions) (ParsedEnd
 					fmt.Sprintf("ForwardConfig.BackendCIDRs[%d] %q is not a valid CIDR", i, raw),
 					"provide valid CIDR prefixes",
 				)
+			}
+			if err := checkPrefixBreadth(p.Masked(), fmt.Sprintf("ForwardConfig.BackendCIDRs[%d]", i)); err != nil {
+				return ParsedEndpoint{}, "", err
 			}
 			if err := checkPrefixNotForbidden(p.Masked(), nil, fmt.Sprintf("ForwardConfig.BackendCIDRs[%d]", i)); err != nil {
 				return ParsedEndpoint{}, "", err
@@ -467,7 +567,7 @@ func validateServiceName(name string, extraCanaries ...string) error {
 
 func validateResourceAttributes(attrs map[string]string, extraCanaries ...string) error {
 	for k, v := range attrs {
-		if k == "" || hasControlChars(k) || strings.ContainsAny(k, " \t\r\n=,%") || len(k) > 255 {
+		if !isPrintableASCIIKey(k) || strings.ContainsAny(k, "=,%") || len(k) > 255 {
 			return policyErr(
 				"invalid telemetry resource attribute key",
 				"use non-empty attribute keys without whitespace, '=', ',', or '%'",
@@ -554,7 +654,9 @@ func SanitizeAttributes(attrs map[string]string, extraCanaries ...string) map[st
 	}
 	out := make(map[string]string, len(attrs))
 	for k, v := range attrs {
-		if k == "" || hasControlChars(k) || ContainsSensitiveMaterial(k, extraCanaries...) {
+		if !isPrintableASCIIKey(k) || ContainsSensitiveMaterial(k, extraCanaries...) {
+			// Non-ASCII or invisible characters (e.g. zero-width spaces) could spoof
+			// reserved keys such as openclaw.policy.decision; drop the attribute.
 			continue
 		}
 		v = stripControlChars(v)
@@ -630,6 +732,19 @@ func IsSensitiveKey(key string) bool {
 		}
 	}
 	return false
+}
+
+// isPrintableASCIIKey reports whether k is non-empty printable ASCII without spaces.
+func isPrintableASCIIKey(k string) bool {
+	if k == "" {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		if k[i] <= 0x20 || k[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func hasControlChars(s string) bool {

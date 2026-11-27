@@ -13,17 +13,17 @@ import (
 func TestValidateEndpointRejectsUnsafeEndpoints(t *testing.T) {
 	cases := map[string]string{
 		"empty":                          "",
-		"leading space":                  " http://otel:4317",
-		"trailing newline":               "http://otel:4317\n",
+		"leading space":                  " http://otel.otel-system.svc:4317",
+		"trailing newline":               "http://otel.otel-system.svc:4317\n",
 		"ftp scheme":                     "ftp://otel:4317",
 		"no scheme":                      "otel:4317",
 		"grpc scheme":                    "grpc://otel:4317",
 		"userinfo cluster":               "http://user:pass@otel:4317",
 		"userinfo https":                 "https://token@ingest.example.com",
-		"query":                          "http://otel:4317?x=1",
-		"empty query":                    "http://otel:4317?",
-		"fragment":                       "http://otel:4317#frag",
-		"backslash host confusion":       "http://otel:4317\\@evil.com",
+		"query":                          "http://otel.otel-system.svc:4317?x=1",
+		"empty query":                    "http://otel.otel-system.svc:4317?",
+		"fragment":                       "http://otel.otel-system.svc:4317#frag",
+		"backslash host confusion":       "http://otel.otel-system.svc:4317\\@evil.com",
 		"plaintext external":             "http://ingest.example.com:4318",
 		"plaintext two-label unknown ns": "http://evil.attacker:4317",
 		"plaintext new gTLD":             "http://collector.xyz:4317",
@@ -72,9 +72,7 @@ func TestValidateEndpointAcceptsClusterAndTLSEndpoints(t *testing.T) {
 		cluster bool
 		port    int32
 	}{
-		"http://otel:4317":                                          {true, 4317},
-		"http://otel-collector.observability:4317":                  {true, 4317},
-		"http://otel-collector.otel-system:4318":                    {true, 4318},
+		"http://otel.otel-system.svc:4317":                          {true, 4317},
 		"http://otel-collector.any-ns.svc:4317":                     {true, 4317},
 		"http://otel-collector.any-ns.svc.cluster.local:4318":       {true, 4318},
 		"https://ingest.example.com":                                {false, 443},
@@ -91,15 +89,53 @@ func TestValidateEndpointAcceptsClusterAndTLSEndpoints(t *testing.T) {
 			t.Fatalf("ValidateEndpoint(%q) = %+v, want cluster=%v port=%d", ep, p, want.cluster, want.port)
 		}
 	}
-	custom := telemetry.ValidationOptions{ClusterServiceNamespaces: []string{"tenant-obs"}}
-	if _, err := telemetry.ValidateEndpoint("http://otel.tenant-obs:4317", custom); err != nil {
-		t.Fatalf("custom cluster namespace rejected: %v", err)
+	aliases := telemetry.ValidationOptions{ClusterServiceAliases: []string{"otel", "otel-collector.observability"}}
+	for _, ep := range []string{"http://otel:4317", "http://otel-collector.observability:4317"} {
+		if p, err := telemetry.ValidateEndpoint(ep, aliases); err != nil || !p.ClusterLocal {
+			t.Fatalf("explicit alias %q rejected: %+v %v", ep, p, err)
+		}
+		if _, err := telemetry.ValidateEndpoint(ep, telemetry.ValidationOptions{}); err == nil {
+			t.Fatalf("short name %q is cluster-local without an alias", ep)
+		}
 	}
-	if _, err := telemetry.ValidateEndpoint("http://otel.tenant-obs:4317", telemetry.ValidationOptions{}); err == nil {
-		t.Fatal("unlisted two-label host treated as cluster-local")
+}
+
+// TestRevision2ClusterLocalBypasses replays every Revision 2 finding-1 payload.
+func TestRevision2ClusterLocalBypasses(t *testing.T) {
+	plaintext := []string{
+		"http://ai.:4318", "http://collector.:4318", "http://ai:4318",
+		"http://2130706433:4318", "http://0x7f000001:4318", "http://2852039166/",
+		"http://evil.com:4318", "http://otel.:4317", "http://1otel.ns.svc:4317",
+		"http://otel.ns.svc.:4317",
 	}
-	if _, err := telemetry.ValidateEndpoint("http://otel.observability:4317", custom); err == nil {
-		t.Fatal("explicit namespace list must replace defaults")
+	for _, ep := range plaintext {
+		t.Run(ep, func(t *testing.T) {
+			if p, err := telemetry.ValidateEndpoint(ep, telemetry.ValidationOptions{}); err == nil {
+				t.Fatalf("accepted %q as %+v", ep, p)
+			}
+		})
+	}
+	https := []string{
+		"https://127.1:4318", "https://0x7f.1:4318", "https://0177.0.0.1:4318",
+		"https://[64:ff9b::a9fe:a9fe]:4318", "https://[2002:a9fe:a9fe::]:4318", "https://[::7f00:1]:4318",
+		"https://2130706433", "https://[::ffff:127.0.0.1]", "https://[fe80::1]", "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]",
+		"https://ingest.example.com.:4318", "https://foo.123",
+	}
+	for _, ep := range https {
+		t.Run(ep, func(t *testing.T) {
+			if p, err := telemetry.ValidateEndpoint(ep, telemetry.ValidationOptions{}); err == nil {
+				t.Fatalf("accepted %q as %+v", ep, p)
+			}
+		})
+	}
+	// "com" as an alias must never be accepted, so http://evil.com stays non-cluster.
+	if err := telemetry.ValidateClusterServiceAliases([]string{"com"}); err == nil {
+		t.Fatal("alias com accepted")
+	}
+	for _, ok := range []string{"otel", "otel-collector.observability", "tempo.tenant-obs"} {
+		if err := telemetry.ValidateClusterServiceAliases([]string{ok}); err != nil {
+			t.Fatalf("alias %q rejected: %v", ok, err)
+		}
 	}
 }
 
@@ -118,7 +154,7 @@ func TestValidateProtocol(t *testing.T) {
 }
 
 func TestValidateConfigRejectsSecretsInAttributesAndServiceName(t *testing.T) {
-	base := enabledCfg("http://otel:4317")
+	base := enabledCfg("http://otel.otel-system.svc:4317")
 	cases := map[string]func(c *backend.TelemetryConfig){
 		"authorization key": func(c *backend.TelemetryConfig) { c.ResourceAttrs = map[string]string{"Authorization": "x"} },
 		"api_key key":       func(c *backend.TelemetryConfig) { c.ResourceAttrs = map[string]string{"api_key": "x"} },
@@ -177,8 +213,10 @@ func TestValidateHeaderSecretRefsRejectsLiteralTokens(t *testing.T) {
 	if err := telemetry.ValidateHeaderSecretRefs(dup); err == nil {
 		t.Fatal("case-insensitive duplicate header accepted")
 	}
-	if _, err := telemetry.New(telemetry.Options{HeaderSecretRefs: []telemetry.HeaderSecretRef{cases["literal token as prefix"]}}); err == nil {
-		t.Fatal("New accepted literal token header prefix")
+	fwd := telemetry.ForwardConfig{Enabled: true, Endpoint: "https://otlp.vendor.example.com", BackendCIDRs: []string{"203.0.113.0/24"},
+		Headers: []telemetry.HeaderSecretRef{cases["literal token as prefix"]}}
+	if _, err := telemetry.BuildCollectorManifests(telemetry.CollectorManifestOptions{Forward: fwd}); err == nil {
+		t.Fatal("collector forward accepted literal token header prefix")
 	}
 }
 

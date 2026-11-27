@@ -155,7 +155,33 @@ Status: `review`. A prior worker died mid-implementation and left the package un
 ### Unresolved risks and follow-ups
 
 - Ingress from tenant workload namespaces trusts the `kubeclaw.ai/managed-by` namespace label. A tenant who can label namespaces could send telemetry, which allows injection but no read or exfiltration. W4-P06 and W7-P04 could tighten this with admission control.
-- Forwarding to an external backend without `BackendCIDRs` allows public IPv4 on a single port. This is documented, and operators should set `BackendCIDRs` where they can.
+- (Corrected in Revision 2.) Forwarding to an external backend without `BackendCIDRs` fails closed. `BackendCIDRs` is limited to /16 or narrower for IPv4 and /32 or narrower for IPv6.
 - Secret detection uses patterns. Opaque secrets with no known prefix are caught only through `ExtraSecretCanaries` or the type-level design, which has no literal-header field.
 - The kubelet probes the health port 13133. This is not listed in the NetworkPolicy, so it relies on standard CNI host-traffic behavior.
 - Follow-ups: W7-P04 and W8-P07 (NT-13 `kube-linter`/`trivy`/`checkov` over the rendered bundle); W7 release manifests (re-verify the digest on any version bump); producers wiring `Emitter` (W4-P06, W4-P07, W4-P08, W3-P06).
+
+## Revision 2
+
+Response to the security review verdict REVISE. Status stays `review`. Scope is unchanged: `telemetry/**`, `deploy/otel/README.md`, and this doc.
+
+| Finding | Fix | Tests |
+|---|---|---|
+| 1. Plaintext accepted for non-cluster hosts that pass the cluster-local check | Cluster-local now means only `<svc>.<ns>.svc` or `<svc>.<ns>.svc.cluster.local`, with svc an RFC 1035 label and ns an RFC 1123 label. The absolute form with a trailing dot is allowed only for the full name; every other trailing dot is rejected. Single-label and two-label forms count only when listed in `ClusterServiceAliases`. `ValidateClusterServiceAliases` rejects aliases ending in a two-letter label, a listed public TLD, or a numeric label, and runs in `New`, `BuildCollectorManifests`, and `ValidateForwardConfig`. A host whose last label is numeric (decimal, octal, hex, or shortened, per WHATWG/inet_aton) is rejected unless it is a canonical dotted quad. IP literals are checked against loopback, link-local/metadata, reserved, and multicast ranges, plus `::/96`, mapped, NAT64, 6to4, Teredo, ULA, and site-local IPv6, including the unmapped IPv4. `ClusterServiceNamespaces` and `DefaultClusterServiceNamespaces` are removed. | `TestRevision2ClusterLocalBypasses` (one subtest per reviewer payload), `TestValidateEndpointAcceptsClusterAndTLSEndpoints`, `TestConfigureTelemetryFailClosedInputs` (aliases `com`, `evil.com`, `ai`, and others), `TestBuildCollectorManifestsRejectsPublicTLDAliases`, and the `public-TLD alias forward` case in `TestBuildCollectorManifestsForwarding` |
+| 2. Collector Args/Command not audited | `Command` must be empty and `Args` must equal `[CollectorConfigArg]` exactly. | `TestCollectorBundleAuditRejectsEachHardeningViolation`: `args yaml pprof source`, `args yaml exporter source`, `args env config source`, `args feature gates`, `args empty`, `shell command` |
+| 3. OTLP backend credential reaches the workload | Removed `Options.HeaderSecretRefs` and the workload header rendering. Workloads export unauthenticated to the in-cluster collector, and only `ForwardConfig.Headers` (on the collector) carries backend credentials. | `TestWorkloadNeverReceivesOTLPCredentials`; the collector header path is covered by `TestBuildCollectorManifestsForwarding` and `TestValidateHeaderSecretRefsRejectsLiteralTokens` |
+| NB: CIDR breadth and handoff correction | Operator `BackendCIDRs` and NetworkPolicy `ipBlock` rules must be /16 or narrower (IPv4) and /32 or narrower (IPv6), so split tricks are rejected. The Handoff statement is corrected: forwarding without CIDRs fails closed. | Forwarding cases `IPv4 CIDR broader than /16`, `split half internet low`, `IPv6 CIDR broader than /32`, and `external without CIDRs`; audit cases `NP egress split internet` and `NP egress public /8` |
+| NB: reserved resource attributes | `buildStableResourceAttributes` drops `isReservedAttrKey` keys case-insensitively (`openclaw.*`, `gen_ai.*`, `service.name`, `http.response.status_code`, `error.type`). | `TestStableAttributesCannotBeSpoofedByUserAttrs` (`OpenClaw.Name`, `openclaw.policy.decision`, `openclaw.runtime.state`, `service.name=kubeclaw-controller`, `GEN_AI.SYSTEM`) |
+| NB: emitter key spoofing and pattern anchors | Attribute keys must be printable ASCII without spaces. Others are dropped in the emitter and `SanitizeAttributes` and rejected in resource attributes. Removed the `\b` anchors from the prefix token patterns (`sk-`, `ghp_`, `github_pat_`, `kc-ph-`, `tskey-`, `xox`, `AIza`, JWT). Added `glpat-` and `sk_`/`rk_` `live_`/`test_`. | `TestRevision2EmitterKeyAndPatternBypasses` (zero-width and NBSP keys, `x_sk-proj-...`, `reason_kc-ph-abcdef1234`, `sk_live_`, `glpat-`, `rk_test_`) |
+| NB: ingress trust (documentation only) | See below. | none |
+
+**Ingress trust note for W4-P06 and W7-P04.** The collector accepts OTLP from any pod labeled `kubeclaw.ai/managed-by=kubeclaw` in a namespace with the same label. Any such pod, including a hostile OpenClaw workload, can therefore forge audit and security events such as policy decisions, gateway rejections, or sandbox verification. Downstream consumers must not treat telemetry from this pipeline as authoritative audit evidence. Recommendation: run a separate authenticated control-plane audit pipeline (mTLS/SPIFFE-authenticated controller, Model Gateway, and Agent Substrate emitters to a collector or receiver that accepts no workload traffic), and keep workload OTLP as untrusted operational telemetry.
+
+**Conformance aliases.** The shared conformance suite uses the fixed short endpoints `http://otel:4317` and `http://otel-collector.observability:4317`, and I cannot edit it. The conformance test therefore configures `ClusterServiceAliases: ["otel", "otel-collector.observability"]`, which is the same assertion an operator would make. Residual risk: an alias that later becomes a delegated gTLD would resolve publicly through search-path fallthrough. Prefer fully qualified `.svc.cluster.local` endpoints.
+
+**Concurrent edits.** During this round, files in the package also changed from outside this session: `otlp_audit_test.go` was added, and `validate.go`/`manifests.go` were refactored (including the fail-closed `BackendCIDRs` requirement). I treated these as the base and kept them.
+
+**Commands**
+- `gofmt -l internal/backend/kubernetes/telemetry`: no output.
+- `go build ./internal/backend/kubernetes/telemetry/...`: OK.
+- `go vet ./internal/backend/kubernetes/telemetry/...`: OK.
+- `go test -race -count=1 ./internal/backend/kubernetes/telemetry/...`: `ok` (239 passing tests and subtests).

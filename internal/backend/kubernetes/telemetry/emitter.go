@@ -456,7 +456,7 @@ func (e *Emitter) baseAttrs(extra ...map[string]string) map[string]string {
 	attrs := map[string]string{}
 	for _, m := range extra {
 		for k, v := range m {
-			if isReservedAttrKey(k) {
+			if !isPrintableASCIIKey(k) || isReservedAttrKey(k) {
 				continue
 			}
 			attrs[k] = v

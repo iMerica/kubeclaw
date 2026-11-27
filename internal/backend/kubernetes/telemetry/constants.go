@@ -44,8 +44,10 @@ const (
 	ProtocolHTTPProtobuf = "http/protobuf"
 
 	// Collector mount and configuration file names.
-	ConfigMountPath          = "/etc/otel"
-	CollectorConfigFileName  = "otel-collector-config.yaml"
+	ConfigMountPath         = "/etc/otel"
+	CollectorConfigFileName = "otel-collector-config.yaml"
+	// CollectorConfigArg is the only allowed collector argument (no other config sources or flags).
+	CollectorConfigArg       = "--config=" + ConfigMountPath + "/" + CollectorConfigFileName
 	WorkloadConfigFileName   = "otlp-workload-config.yaml"
 	DefaultServiceNamePrefix = "openclaw"
 
@@ -142,17 +144,6 @@ var DefaultPrivateIPv4CIDRs = []string{
 	"198.18.0.0/15",
 	"224.0.0.0/4",
 	"240.0.0.0/4",
-}
-
-// DefaultClusterServiceNamespaces lists namespaces whose two-label
-// "<service>.<namespace>" DNS names are treated as cluster-local when no explicit
-// ValidationOptions.ClusterServiceNamespaces list is configured. Arbitrary two-label
-// names are never assumed to be cluster-local, because "<name>.<tld>" is ambiguous.
-var DefaultClusterServiceNamespaces = []string{
-	DefaultTelemetryNamespace,
-	"observability",
-	"monitoring",
-	"kubeclaw-system",
 }
 
 // DefaultPrivateIPv6CIDRs lists ULA, link-local, site-local, loopback, unspecified,
