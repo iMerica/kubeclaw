@@ -150,6 +150,7 @@ var DefaultPrivateIPv4CIDRs = []string{
 // multicast, and IPv4-mapped/translated (NAT64, 6to4, Teredo) IPv6 ranges denied in
 // IPBlock validation (C-06).
 var DefaultPrivateIPv6CIDRs = []string{
+	"::/96",
 	"::/128",
 	"::1/128",
 	"::ffff:0:0/96",

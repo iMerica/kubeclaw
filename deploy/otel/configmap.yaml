@@ -12,7 +12,7 @@ data:
   # - Normalized OTLP ingestion on 4317 (gRPC) and 4318 (HTTP).
   # - Default exporter is debug (no storage UI / ClickStack required).
   # - To forward to an operator-managed OTLP backend, add an otlp/forward exporter
-  #   using verified TLS and auth headers sourced only via ${env:VAR} from a
+  #   using verified TLS and auth headers sourced only via env references to a
   #   SecretKeyRef in deployment.yaml (see README.md). Prefer generating the bundle
   #   with telemetry.BuildCollectorManifests, which also scopes NetworkPolicy egress.
   otel-collector-config.yaml: |
@@ -38,13 +38,9 @@ data:
       debug:
         verbosity: basic
 
-      # Optional OTLP forwarder to an operator-configured backend:
-      # otlp/forward:
-      #   endpoint: "https://otel-ingest.operator.example.com:4317"
-      #   tls:
-      #     insecure: false
-      #   headers:
-      #     Authorization: "Bearer ${env:KUBECLAW_OTLP_HEADER_AUTHORIZATION}"
+      # Optional OTLP forwarding to an operator backend: generate it with
+      # telemetry.BuildCollectorManifests (see README.md). Only exporter header values
+      # may use environment references; the audit rejects any other substitution.
 
     extensions:
       health_check:

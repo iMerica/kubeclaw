@@ -34,6 +34,7 @@ var (
 	allowedReceiverTypes  = []string{"otlp"}
 	allowedExporterTypes  = []string{"debug", "nop", "otlp", "otlphttp"}
 	allowedExtensionTypes = []string{"health_check"}
+	allowedProcessorTypes = []string{"memory_limiter", "batch"}
 )
 
 // WorkloadTelemetryConfig holds the rendered OTLP configuration, stable attributes,
@@ -554,6 +555,10 @@ func ValidateCollectorManifestBundle(bundle *CollectorManifestBundle, opts Valid
 		return policyErr("NT-13 violation: ServiceAccount automountServiceAccountToken must be false", "set automountServiceAccountToken: false")
 	}
 
+	if len(bundle.ConfigMap.Data) != 1 || len(bundle.ConfigMap.BinaryData) > 0 {
+		// Extra keys are mounted next to the config and could feed ${file:} sources.
+		return policyErr("collector ConfigMap must contain only "+CollectorConfigFileName, "remove extra data and binaryData keys")
+	}
 	rawCfg, ok := bundle.ConfigMap.Data[CollectorConfigFileName]
 	if !ok || strings.TrimSpace(rawCfg) == "" {
 		return policyErr("collector ConfigMap is missing "+CollectorConfigFileName, "populate the ConfigMap with the hardened collector config")
@@ -662,6 +667,7 @@ func auditCollectorForwarding(raw []byte, rules []networkingv1.NetworkPolicyEgre
 		return policyErr("invalid collector exporter configuration", "check the collector ConfigMap")
 	}
 	var endpoint *ParsedEndpoint
+	referenced := map[string]bool{}
 	for name, exporter := range config.Exporters {
 		typ, _, _ := strings.Cut(name, "/")
 		if typ != "otlp" && typ != "otlphttp" {
@@ -678,11 +684,20 @@ func auditCollectorForwarding(raw []byte, rules []networkingv1.NetworkPolicyEgre
 		for _, header := range exporter.Headers {
 			_, name, _ := strings.Cut(header, "${env:")
 			name = strings.TrimSuffix(name, "}")
+			referenced[name] = true
 			if !slices.ContainsFunc(env, func(variable corev1.EnvVar) bool {
 				return variable.Name == name && variable.ValueFrom != nil && variable.ValueFrom.SecretKeyRef != nil
 			}) {
 				return policyErr("collector forwarding header has no Secret-backed environment variable", "add the matching SecretKeyRef to the collector container")
 			}
+		}
+	}
+	for _, variable := range env {
+		if !referenced[variable.Name] {
+			return policyErr(
+				fmt.Sprintf("collector env %q is not referenced by an exporter header", variable.Name),
+				"remove env vars the collector config does not reference",
+			)
 		}
 	}
 	_, dns := baselineCollectorPolicyRules()
@@ -735,21 +750,19 @@ func auditCollectorContainer(c corev1.Container, opts ValidationOptions) error {
 	if len(c.EnvFrom) > 0 {
 		return policyErr(fmt.Sprintf("container %q must not use envFrom", c.Name), "declare individual env vars with secretKeyRef")
 	}
+	// Only SecretKeyRef header variables are allowed (their names are matched against the
+	// config in auditCollectorForwarding). Literal values such as HTTPS_PROXY, GODEBUG, or
+	// OTEL_* would change collector behavior outside the audited config.
 	for _, env := range c.Env {
-		if env.ValueFrom != nil {
-			if env.ValueFrom.SecretKeyRef == nil {
-				return policyErr(fmt.Sprintf("container %q env %q may only use valueFrom.secretKeyRef", c.Name, env.Name), "use secretKeyRef for header credentials")
-			}
-			continue
-		}
-		if IsSensitiveKey(env.Name) && env.Value != "" {
+		if env.Value != "" || env.ValueFrom == nil || env.ValueFrom.SecretKeyRef == nil ||
+			env.ValueFrom.FieldRef != nil || env.ValueFrom.ResourceFieldRef != nil || env.ValueFrom.ConfigMapKeyRef != nil {
 			return policyErr(
-				fmt.Sprintf("sensitive env var %q must use secretKeyRef, never a literal value", env.Name),
-				"source credentials via valueFrom.secretKeyRef",
+				fmt.Sprintf("container %q env %q must be a valueFrom.secretKeyRef header variable with no literal value", c.Name, env.Name),
+				"remove literal env vars; only Secret-backed OTLP header variables are allowed",
 			)
 		}
-		if err := ValidateNoSecretLeaks(env.Value, opts.ExtraSecretCanaries...); err != nil {
-			return err
+		if !envVarNameRegex.MatchString(env.Name) {
+			return policyErr(fmt.Sprintf("container %q env name %q is invalid", c.Name, env.Name), "use KUBECLAW_OTLP_HEADER_* names")
 		}
 	}
 	// Command and Args are fixed: any extra --config (yaml:, env:, file:, http:) source,
@@ -763,66 +776,150 @@ func auditCollectorContainer(c corev1.Container, opts ValidationOptions) error {
 	return nil
 }
 
-// ValidateCollectorConfigYAML audits OTel Collector configuration YAML:
-//   - parses cleanly (duplicate keys rejected)
-//   - only the otlp receiver, with both grpc (4317) and http (4318) protocols
-//   - only debug/nop/otlp/otlphttp exporters (no ClickStack/HyperDX/vendor UI coupling)
-//   - debug exporter verbosity basic (no payload dumps to logs)
-//   - only the health_check extension (no pprof/zpages debug listeners)
-//   - OTLP exporter endpoints pass ValidateEndpoint; tls.insecure only for http:// endpoints
-//   - no insecure_skip_verify: true anywhere; headers only ${env:VAR} references
+// ValidateCollectorConfigYAML audits OTel Collector configuration YAML fail-closed:
+//   - parses cleanly (duplicate keys rejected); every present node has the expected type
+//   - no "$" anywhere (config-provider substitution such as ${env:}, ${file:}, ${https://})
+//     except exporters.<otlp*>.headers.<name> values exactly matching ${env:VAR}
+//   - top-level keys: receivers, processors, exporters, extensions, service (no connectors)
+//   - only the otlp receiver (grpc 4317 + http 4318, endpoint only), memory_limiter/batch
+//     processors, debug/nop/otlp/otlphttp exporters, and the health_check extension
+//   - debug exporter verbosity basic; OTLP exporters pass ValidateEndpoint with an allowlisted
+//     key set (no proxy_url, no auth extensions); tls.insecure only for http:// endpoints
+//   - service.telemetry limited to logs.level and metrics.level none/basic (no readers)
 //   - every pipeline references declared components
 func ValidateCollectorConfigYAML(raw []byte, opts ValidationOptions) error {
 	if err := ValidateNoSecretLeaks(string(raw), opts.ExtraSecretCanaries...); err != nil {
 		return err
 	}
 	var parsed map[string]any
-	if err := sigsyaml.UnmarshalStrict(raw, &parsed); err != nil {
+	if err := sigsyaml.UnmarshalStrict(raw, &parsed); err != nil || parsed == nil {
 		return policyErr("invalid OTel collector YAML (parse error or duplicate keys)", "provide valid YAML without duplicate keys")
 	}
+	allowedRefs := 0
+	if err := checkNoSubstitution(parsed, nil, &allowedRefs); err != nil {
+		return err
+	}
+	if strings.Count(string(raw), "$") != allowedRefs {
+		// Catches '$' outside parsed values (comments, anchors) so the raw ConfigMap
+		// carries no substitution syntax beyond the audited header references.
+		return policyErr("collector config contains '$' outside audited exporter header references", "remove ${...} syntax, including from comments")
+	}
 	if hasInsecureSkipVerify(parsed) {
-		return policyErr("OTel collector config contains forbidden insecure_skip_verify: true", "remove insecure_skip_verify")
+		return policyErr("OTel collector config contains forbidden insecure_skip_verify", "remove insecure_skip_verify")
+	}
+	if err := checkKeys("config", parsed, []string{"receivers", "processors", "exporters", "extensions", "service"}); err != nil {
+		return err
 	}
 
-	receivers, _ := parsed["receivers"].(map[string]any)
+	receivers, err := cfgMap(parsed, "receivers", "receivers", true)
+	if err != nil {
+		return err
+	}
 	if err := checkComponentTypes("receiver", receivers, allowedReceiverTypes); err != nil {
 		return err
 	}
-	otlp, _ := receivers["otlp"].(map[string]any)
-	protocols, _ := otlp["protocols"].(map[string]any)
+	otlp, err := cfgMap(receivers, "otlp", "receivers.otlp", true)
+	if err != nil {
+		return err
+	}
+	if err := checkKeys("receivers.otlp", otlp, []string{"protocols"}); err != nil {
+		return err
+	}
+	protocols, err := cfgMap(otlp, "protocols", "receivers.otlp.protocols", true)
+	if err != nil {
+		return err
+	}
+	if err := checkKeys("receivers.otlp.protocols", protocols, []string{"grpc", "http"}); err != nil {
+		return err
+	}
 	for proto, port := range map[string]int32{"grpc": DefaultOTLPGRPCPort, "http": DefaultOTLPHTTPPort} {
-		pc, ok := protocols[proto].(map[string]any)
-		ep, _ := pc["endpoint"].(string)
-		if !ok || !strings.HasSuffix(ep, ":"+strconv.Itoa(int(port))) {
-			return policyErr(
-				fmt.Sprintf("OTel collector config must enable receivers.otlp.protocols.%s on port %d", proto, port),
-				"configure the normalized OTLP receivers on 4317/4318",
-			)
+		path := "receivers.otlp.protocols." + proto
+		pc, err := cfgMap(protocols, proto, path, true)
+		if err != nil {
+			return err
+		}
+		if err := checkKeys(path, pc, []string{"endpoint"}); err != nil {
+			return err
+		}
+		ep, err := cfgString(pc, "endpoint", path+".endpoint", true)
+		if err != nil {
+			return err
+		}
+		if !strings.HasSuffix(ep, ":"+strconv.Itoa(int(port))) {
+			return policyErr(fmt.Sprintf("OTel collector config must enable %s on port %d", path, port), "configure the normalized OTLP receivers on 4317/4318")
 		}
 	}
 
-	extensions, _ := parsed["extensions"].(map[string]any)
+	processors, err := cfgMap(parsed, "processors", "processors", false)
+	if err != nil {
+		return err
+	}
+	if err := checkComponentTypes("processor", processors, allowedProcessorTypes); err != nil {
+		return err
+	}
+	for name, rawProc := range processors {
+		proc, ok := rawProc.(map[string]any)
+		if rawProc != nil && !ok {
+			return policyErr(fmt.Sprintf("processors.%s must be a map", name), "fix the processor configuration")
+		}
+		for k, v := range proc {
+			if !isScalar(v) {
+				return policyErr(fmt.Sprintf("processors.%s.%s must be a scalar", name, k), "use only scalar processor settings")
+			}
+		}
+	}
+
+	extensions, err := cfgMap(parsed, "extensions", "extensions", false)
+	if err != nil {
+		return err
+	}
 	if err := checkComponentTypes("extension", extensions, allowedExtensionTypes); err != nil {
 		return err
 	}
+	for name := range extensions {
+		ext, err := cfgMap(extensions, name, "extensions."+name, false)
+		if err != nil {
+			return err
+		}
+		if err := checkKeys("extensions."+name, ext, []string{"endpoint"}); err != nil {
+			return err
+		}
+		if _, err := cfgString(ext, "endpoint", "extensions."+name+".endpoint", false); err != nil {
+			return err
+		}
+	}
 
-	exporters, _ := parsed["exporters"].(map[string]any)
+	exporters, err := cfgMap(parsed, "exporters", "exporters", true)
+	if err != nil {
+		return err
+	}
 	if len(exporters) == 0 {
 		return policyErr("OTel collector config must declare at least one exporter (debug by default)", "configure the debug exporter")
 	}
 	if err := checkComponentTypes("exporter", exporters, allowedExporterTypes); err != nil {
 		return err
 	}
-	for expName, rawExp := range exporters {
+	for expName := range exporters {
+		path := "exporters." + expName
+		expCfg, err := cfgMap(exporters, expName, path, false)
+		if err != nil {
+			return err
+		}
 		expType, _, _ := strings.Cut(expName, "/")
-		expCfg, _ := rawExp.(map[string]any)
 		switch expType {
 		case "debug":
+			if err := checkKeys(path, expCfg, []string{"verbosity"}); err != nil {
+				return err
+			}
 			if v, ok := expCfg["verbosity"]; ok && v != "basic" {
 				return policyErr(
 					fmt.Sprintf("exporter %q must use verbosity basic (detailed/normal would log attribute payloads)", expName),
 					"set verbosity: basic",
 				)
+			}
+		case "nop":
+			if len(expCfg) > 0 {
+				return policyErr(fmt.Sprintf("exporter %q takes no settings", expName), "remove nop exporter settings")
 			}
 		case "otlp", "otlphttp":
 			if err := auditOTLPExporter(expName, expCfg, opts); err != nil {
@@ -831,30 +928,56 @@ func ValidateCollectorConfigYAML(raw []byte, opts ValidationOptions) error {
 		}
 	}
 
-	service, _ := parsed["service"].(map[string]any)
-	if svcExt, ok := service["extensions"].([]any); ok {
-		for _, e := range svcExt {
-			s, _ := e.(string)
-			if _, declared := extensions[s]; !declared {
-				return policyErr(fmt.Sprintf("service extension %q is not declared", s), "declare every referenced extension")
-			}
+	service, err := cfgMap(parsed, "service", "service", true)
+	if err != nil {
+		return err
+	}
+	if err := checkKeys("service", service, []string{"extensions", "pipelines", "telemetry"}); err != nil {
+		return err
+	}
+	svcExt, err := cfgStringList(service, "extensions", "service.extensions")
+	if err != nil {
+		return err
+	}
+	for _, e := range svcExt {
+		if _, declared := extensions[e]; !declared {
+			return policyErr(fmt.Sprintf("service extension %q is not declared", e), "declare every referenced extension")
 		}
 	}
-	pipelines, _ := service["pipelines"].(map[string]any)
+	if err := auditServiceTelemetry(service); err != nil {
+		return err
+	}
+	pipelines, err := cfgMap(service, "pipelines", "service.pipelines", true)
+	if err != nil {
+		return err
+	}
 	if len(pipelines) == 0 {
 		return policyErr("OTel collector config must declare service pipelines", "configure traces, metrics, and logs pipelines")
 	}
-	for pName, rawP := range pipelines {
-		p, _ := rawP.(map[string]any)
-		for field, declared := range map[string]map[string]any{"receivers": receivers, "exporters": exporters} {
-			list, _ := p[field].([]any)
-			if len(list) == 0 {
+	for pName := range pipelines {
+		sig, _, _ := strings.Cut(pName, "/")
+		if sig != "traces" && sig != "metrics" && sig != "logs" {
+			return policyErr(fmt.Sprintf("pipeline %q is not a traces, metrics, or logs pipeline", pName), "use traces/metrics/logs pipelines only")
+		}
+		path := "service.pipelines." + pName
+		p, err := cfgMap(pipelines, pName, path, true)
+		if err != nil {
+			return err
+		}
+		if err := checkKeys(path, p, []string{"receivers", "processors", "exporters"}); err != nil {
+			return err
+		}
+		for field, declared := range map[string]map[string]any{"receivers": receivers, "processors": processors, "exporters": exporters} {
+			list, err := cfgStringList(p, field, path+"."+field)
+			if err != nil {
+				return err
+			}
+			if len(list) == 0 && field != "processors" {
 				return policyErr(fmt.Sprintf("pipeline %q must declare %s", pName, field), "declare pipeline components")
 			}
 			for _, item := range list {
-				s, _ := item.(string)
-				if _, ok := declared[s]; !ok {
-					return policyErr(fmt.Sprintf("pipeline %q references undeclared %s %q", pName, strings.TrimSuffix(field, "s"), s), "declare every referenced component")
+				if _, ok := declared[item]; !ok {
+					return policyErr(fmt.Sprintf("pipeline %q references undeclared %s %q", pName, strings.TrimSuffix(field, "s"), item), "declare every referenced component")
 				}
 			}
 		}
@@ -862,9 +985,72 @@ func ValidateCollectorConfigYAML(raw []byte, opts ValidationOptions) error {
 	return nil
 }
 
+// auditServiceTelemetry pins the collector's self-telemetry: only logs.level and
+// metrics.level (none or basic). Readers, exporters, resource, and traces settings
+// could open listeners or ship data to arbitrary destinations.
+func auditServiceTelemetry(service map[string]any) error {
+	tel, err := cfgMap(service, "telemetry", "service.telemetry", false)
+	if err != nil {
+		return err
+	}
+	if err := checkKeys("service.telemetry", tel, []string{"logs", "metrics"}); err != nil {
+		return err
+	}
+	logs, err := cfgMap(tel, "logs", "service.telemetry.logs", false)
+	if err != nil {
+		return err
+	}
+	if err := checkKeys("service.telemetry.logs", logs, []string{"level"}); err != nil {
+		return err
+	}
+	if lvl, err := cfgString(logs, "level", "service.telemetry.logs.level", false); err != nil {
+		return err
+	} else if lvl != "" && !slices.Contains([]string{"debug", "info", "warn", "error"}, lvl) {
+		return policyErr("service.telemetry.logs.level must be debug, info, warn, or error", "set a standard log level")
+	}
+	metrics, err := cfgMap(tel, "metrics", "service.telemetry.metrics", false)
+	if err != nil {
+		return err
+	}
+	if err := checkKeys("service.telemetry.metrics", metrics, []string{"level"}); err != nil {
+		return err
+	}
+	if lvl, err := cfgString(metrics, "level", "service.telemetry.metrics.level", false); err != nil {
+		return err
+	} else if lvl != "" && lvl != "none" && lvl != "basic" {
+		return policyErr("service.telemetry.metrics.level must be none or basic", "set metrics level none or basic")
+	}
+	return nil
+}
+
+var otlpExporterKeys = []string{"endpoint", "tls", "headers", "compression", "timeout", "sending_queue", "retry_on_failure"}
+
 func auditOTLPExporter(expName string, expCfg map[string]any, opts ValidationOptions) error {
-	ep, _ := expCfg["endpoint"].(string)
-	if ep == "" || !strings.Contains(ep, "://") {
+	path := "exporters." + expName
+	if err := checkKeys(path, expCfg, otlpExporterKeys); err != nil {
+		return err
+	}
+	for _, k := range []string{"sending_queue", "retry_on_failure"} {
+		sub, err := cfgMap(expCfg, k, path+"."+k, false)
+		if err != nil {
+			return err
+		}
+		for sk, v := range sub {
+			if !isScalar(v) || sk == "storage" {
+				return policyErr(fmt.Sprintf("%s.%s.%s is not allowed", path, k, sk), "use only scalar queue/retry settings without storage extensions")
+			}
+		}
+	}
+	for _, k := range []string{"compression", "timeout"} {
+		if _, err := cfgString(expCfg, k, path+"."+k, false); err != nil {
+			return err
+		}
+	}
+	ep, err := cfgString(expCfg, "endpoint", path+".endpoint", true)
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(ep, "://") {
 		return policyErr(
 			fmt.Sprintf("exporter %q must declare an explicit http:// or https:// endpoint", expName),
 			"set endpoint with an explicit scheme so TLS intent is auditable",
@@ -874,32 +1060,155 @@ func auditOTLPExporter(expName string, expCfg map[string]any, opts ValidationOpt
 	if err != nil {
 		return err
 	}
-	tlsCfg, _ := expCfg["tls"].(map[string]any)
-	insecure, _ := tlsCfg["insecure"].(bool)
+	tlsCfg, err := cfgMap(expCfg, "tls", path+".tls", false)
+	if err != nil {
+		return err
+	}
+	if err := checkKeys(path+".tls", tlsCfg, []string{"insecure", "ca_file", "server_name_override", "min_version"}); err != nil {
+		return err
+	}
+	insecure := false
+	if v, ok := tlsCfg["insecure"]; ok {
+		b, isBool := v.(bool)
+		if !isBool {
+			return policyErr(fmt.Sprintf("%s.tls.insecure must be a boolean", path), "set tls.insecure to true or false")
+		}
+		insecure = b
+	}
+	for _, k := range []string{"ca_file", "server_name_override", "min_version"} {
+		if _, err := cfgString(tlsCfg, k, path+".tls."+k, false); err != nil {
+			return err
+		}
+	}
 	if insecure && !parsed.Plaintext {
 		return policyErr(fmt.Sprintf("exporter %q sets tls.insecure for an https:// endpoint", expName), "remove tls.insecure")
 	}
-	for k := range tlsCfg {
-		if !slices.Contains([]string{"insecure", "ca_file", "cert_file", "key_file", "server_name_override", "min_version"}, k) {
-			return policyErr(fmt.Sprintf("exporter %q tls setting %q is not allowed", expName, k), "use only verified TLS settings")
-		}
+	if parsed.Plaintext && !insecure {
+		return policyErr(fmt.Sprintf("exporter %q uses http:// without tls.insecure: true; TLS intent is ambiguous", expName), "set tls.insecure: true for plaintext endpoints")
 	}
-	if rawHdrs, ok := expCfg["headers"]; ok {
-		hdrs, ok := rawHdrs.(map[string]any)
-		if !ok {
-			return policyErr(fmt.Sprintf("exporter %q headers must be a map", expName), "use a header map of ${env:VAR} references")
-		}
-		for hk, hv := range hdrs {
-			s, ok := hv.(string)
-			if !ok || !collectorHeaderValueRegex.MatchString(s) {
-				return policyErr(
-					fmt.Sprintf("exporter %q header %q must reference ${env:VAR} backed by a SecretKeyRef, never a literal token", expName, hk),
-					"set the header value to ${env:VAR_NAME} sourced from valueFrom.secretKeyRef",
-				)
-			}
+	hdrs, err := cfgMap(expCfg, "headers", path+".headers", false)
+	if err != nil {
+		return err
+	}
+	for hk, hv := range hdrs {
+		s, ok := hv.(string)
+		if !ok || !collectorHeaderValueRegex.MatchString(s) || !rfc7230TokenRegex.MatchString(hk) {
+			return policyErr(
+				fmt.Sprintf("exporter %q header %q must reference ${env:VAR} backed by a SecretKeyRef, never a literal token", expName, hk),
+				"set the header value to ${env:VAR_NAME} sourced from valueFrom.secretKeyRef",
+			)
 		}
 	}
 	return nil
+}
+
+// checkNoSubstitution rejects any "$" in keys or string values (collector confmap
+// providers expand ${env:}, ${file:}, ${http(s)://} and ${yaml:} at runtime), except
+// exporters.<otlp|otlphttp>[/name].headers.<name> values that exactly match
+// collectorHeaderValueRegex.
+func checkNoSubstitution(node any, path []string, allowed *int) error {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			if strings.Contains(k, "$") {
+				return policyErr("collector config keys must not contain '$' (config-provider substitution)", "remove substitution syntax from keys")
+			}
+			if err := checkNoSubstitution(val, append(slices.Clone(path), k), allowed); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if err := checkNoSubstitution(item, append(slices.Clone(path), "[]"), allowed); err != nil {
+				return err
+			}
+		}
+	case string:
+		if !strings.Contains(v, "$") {
+			return nil
+		}
+		if len(path) == 4 && path[0] == "exporters" && path[2] == "headers" {
+			typ, _, _ := strings.Cut(path[1], "/")
+			if (typ == "otlp" || typ == "otlphttp") && collectorHeaderValueRegex.MatchString(v) {
+				*allowed += strings.Count(v, "$")
+				return nil
+			}
+		}
+		return policyErr(
+			fmt.Sprintf("collector config value at %s uses '$' substitution; only exporter header ${env:VAR} references are allowed", strings.Join(path, ".")),
+			"inline the audited value instead of ${env:}, ${file:}, or ${https://} providers",
+		)
+	}
+	return nil
+}
+
+func checkKeys(path string, m map[string]any, allowed []string) error {
+	for k := range m {
+		if !slices.Contains(allowed, k) {
+			return policyErr(fmt.Sprintf("collector config key %s.%s is not allowed (allowed: %s)", path, k, strings.Join(allowed, ", ")), "remove unaudited settings")
+		}
+	}
+	return nil
+}
+
+// cfgMap returns parent[key] as a map. A present node of any other type fails closed;
+// a present null is treated as an empty map.
+func cfgMap(parent map[string]any, key, path string, required bool) (map[string]any, error) {
+	raw, ok := parent[key]
+	if !ok || raw == nil {
+		if required {
+			return nil, policyErr(fmt.Sprintf("collector config is missing %s", path), "declare the required section")
+		}
+		return map[string]any{}, nil
+	}
+	m, isMap := raw.(map[string]any)
+	if !isMap {
+		return nil, policyErr(fmt.Sprintf("collector config %s must be a map", path), "fix the node type")
+	}
+	return m, nil
+}
+
+func cfgString(parent map[string]any, key, path string, required bool) (string, error) {
+	raw, ok := parent[key]
+	if !ok {
+		if required {
+			return "", policyErr(fmt.Sprintf("collector config is missing %s", path), "declare the required value")
+		}
+		return "", nil
+	}
+	s, isString := raw.(string)
+	if !isString || (required && s == "") {
+		return "", policyErr(fmt.Sprintf("collector config %s must be a non-empty string", path), "fix the node type")
+	}
+	return s, nil
+}
+
+func cfgStringList(parent map[string]any, key, path string) ([]string, error) {
+	raw, ok := parent[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	list, isList := raw.([]any)
+	if !isList {
+		return nil, policyErr(fmt.Sprintf("collector config %s must be a list", path), "fix the node type")
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		s, isString := item.(string)
+		if !isString || s == "" {
+			return nil, policyErr(fmt.Sprintf("collector config %s entries must be strings", path), "fix the node type")
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func isScalar(v any) bool {
+	switch v.(type) {
+	case string, bool, float64, int, int64, nil:
+		return true
+	}
+	return false
 }
 
 func checkComponentTypes(kind string, components map[string]any, allowed []string) error {

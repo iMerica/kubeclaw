@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/net/publicsuffix"
+
 	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/intent"
 )
@@ -344,19 +346,24 @@ func checkEndpointAddr(addr netip.Addr) error {
 	return nil
 }
 
-// publicTLDs lists common public TLDs. Every two-letter label is treated as a ccTLD.
-// Used to reject operator aliases that would turn public names into "cluster-local" ones.
-var publicTLDs = map[string]struct{}{
-	"com": {}, "net": {}, "org": {}, "edu": {}, "gov": {}, "mil": {}, "int": {}, "arpa": {},
-	"info": {}, "biz": {}, "name": {}, "pro": {}, "dev": {}, "app": {}, "io": {}, "cloud": {},
-	"xyz": {}, "online": {}, "site": {}, "tech": {}, "store": {}, "shop": {}, "top": {}, "page": {},
-	"blog": {}, "live": {}, "news": {}, "global": {}, "systems": {}, "services": {}, "network": {},
-	"local": {}, "localhost": {}, "internal": {}, "home": {}, "corp": {}, "lan": {}, "svc": {},
+// reservedAliasSuffixes are special-use or ambiguous names that are not ICANN TLDs
+// but must never be treated as an in-cluster Service alias.
+var reservedAliasSuffixes = map[string]struct{}{
+	"local": {}, "localhost": {}, "internal": {}, "home": {}, "corp": {}, "lan": {},
+	"svc": {}, "arpa": {}, "example": {}, "invalid": {}, "test": {}, "onion": {},
+}
+
+// isICANNTLD reports whether label is a top-level domain in the ICANN section of the
+// Public Suffix List (golang.org/x/net/publicsuffix), e.g. com, zip, google, xn--p1ai.
+func isICANNTLD(label string) bool {
+	suffix, icann := publicsuffix.PublicSuffix(label)
+	return icann && suffix == label
 }
 
 // ValidateClusterServiceAliases checks operator-supplied short Service aliases.
-// Each alias is "<svc>" or "<svc>.<ns>" (svc RFC 1035, ns RFC 1123) whose last label is
-// not a two-letter ccTLD, a listed public TLD, or numeric.
+// Each alias is "<svc>" or "<svc>.<ns>" (svc RFC 1035, ns RFC 1123). Its last label must
+// not be an ICANN TLD from the Public Suffix List, a two-letter label, a reserved
+// special-use name, or numeric, and the alias itself must not be a public suffix.
 func ValidateClusterServiceAliases(aliases []string) error {
 	for i, a := range aliases {
 		labels := strings.Split(a, ".")
@@ -365,7 +372,10 @@ func ValidateClusterServiceAliases(aliases []string) error {
 			bad = true
 		}
 		last := labels[len(labels)-1]
-		if _, public := publicTLDs[last]; public || len(last) <= 2 || numericHostLabel.MatchString(last) {
+		if _, reserved := reservedAliasSuffixes[last]; reserved || isICANNTLD(last) || len(last) <= 2 || numericHostLabel.MatchString(last) {
+			bad = true
+		}
+		if suffix, _ := publicsuffix.PublicSuffix(a); suffix == a && strings.Contains(a, ".") {
 			bad = true
 		}
 		if bad {

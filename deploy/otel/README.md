@@ -19,7 +19,7 @@ Generate the bundle with `telemetry.BuildCollectorManifests` and set `Forward`. 
 - `https://` endpoints use verified TLS. `insecure_skip_verify` is always rejected. `http://` is accepted only for cluster-local Services, or with `AllowPlaintextNonCluster`.
 - Auth headers are `HeaderSecretRef`s (Secret name and key, plus an optional scheme prefix such as `Bearer `). They are rendered as `${env:KUBECLAW_OTLP_HEADER_<NAME>}` with `valueFrom.secretKeyRef`. Literal tokens are rejected.
 - In-cluster backends need `BackendNamespace` and `BackendPodLabels`. External backends require `BackendCIDRs` for the backend's public addresses. Each CIDR must be /16 or narrower for IPv4 and /32 or narrower for IPv6. Forwarding without `BackendCIDRs` fails closed.
-- In-cluster endpoints must be `<svc>.<ns>.svc` or `<svc>.<ns>.svc.cluster.local`. Short names count only when they are listed in `ClusterServiceAliases`, and an alias must not end in a public TLD.
+- In-cluster endpoints must be `<svc>.<ns>.svc` or `<svc>.<ns>.svc.cluster.local`. Short names count only when they are listed in `ClusterServiceAliases`, and an alias must not end in an ICANN TLD from the Public Suffix List.
 - Only the collector holds backend credentials. OpenClaw workloads export to the collector without authentication.
 
 If you edit these files by hand instead, keep the same rules. The package tests audit this directory.
@@ -27,3 +27,11 @@ If you edit these files by hand instead, keep the same rules. The package tests 
 ## KubeClaw audit events
 
 Pass `telemetry.NewOTLPAuditSink` the Collector's HTTP base URL and attach it to `telemetry.NewEmitter`. It exports sanitized audit events to `/v1/logs`. The default Collector exporter logs counts. Configure forwarding to read individual audit records in an operator backend.
+
+The audit also rejects:
+
+- any `$` substitution in the config (`${env:}`, `${file:}`, `${https://}`), except exporter header values of the form `${env:VAR}`;
+- extra ConfigMap keys;
+- literal container env vars, and Secret env vars that no exporter header references;
+- processors other than `memory_limiter` and `batch`, and any connectors;
+- `service.telemetry` settings other than `logs.level` and `metrics.level` (`none` or `basic`).
