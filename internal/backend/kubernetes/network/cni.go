@@ -937,6 +937,12 @@ func parseDenyCIDRs(field string, items []string) (v4 []string, v6 []string, err
 			p = netip.PrefixFrom(addr, addr.BitLen())
 		}
 		p = p.Masked()
+		// A default-route-equivalent entry (0.0.0.0/0, ::/0, ::ffff:0:0/96, or any
+		// prefix that unmaps to all of IPv4) can never be a strict-subset exception and
+		// would collapse public egress; reject it outright.
+		if p.Bits() == 0 || (p.Addr().Is4In6() && p.Bits() <= 96) || (p.Addr().Is6() && !p.Addr().Is4In6() && p.Contains(netip.MustParseAddr("::ffff:0.0.0.0")) && p.Bits() <= 96) {
+			return nil, nil, c06Err(fmt.Sprintf("config.%s[%d] %q is a default-route-equivalent prefix", field, i, s), "list only specific API server or cluster CIDRs")
+		}
 		if p.Addr().Is4() {
 			v4 = append(v4, p.String())
 		} else if p.Addr().Is4In6() && p.Bits() >= 96 {

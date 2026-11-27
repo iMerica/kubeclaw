@@ -257,18 +257,18 @@ func (e SubstrateEndpoint) Clone() SubstrateEndpoint {
 // Config configures the production Kubernetes NetworkPolicyBackend.
 type Config struct {
 	// EgressClient reconciles ateapi/v1 EgressPolicy resources against Agent Substrate.
-	// Required: New fails closed when nil unless AllowInMemoryClients is set.
+	// Required: New fails closed when nil unless UnsafeAllowInMemoryClients is set.
 	EgressClient EgressPolicyClient
 
 	// CNIApplier persists C-06 Kubernetes networking.k8s.io/v1 NetworkPolicy resources.
-	// Required: New fails closed when nil unless AllowInMemoryClients is set.
+	// Required: New fails closed when nil unless UnsafeAllowInMemoryClients is set.
 	CNIApplier NetworkPolicyApplier
 
-	// AllowInMemoryClients explicitly opts into in-memory FakeEgressPolicyClient /
+	// UnsafeAllowInMemoryClients explicitly opts into in-memory FakeEgressPolicyClient /
 	// MemoryNetworkPolicyApplier defaults when EgressClient / CNIApplier are nil.
 	// TESTS AND CONFORMANCE ONLY: in-memory clients never reach the cluster, so
 	// "verified" status would be meaningless in production.
-	AllowInMemoryClients bool
+	UnsafeAllowInMemoryClients bool
 
 	// UnsafeSkipDNSLookupFamilyProbe disables the mandatory ClusterProbe-based
 	// atenet-egress dns_lookup_family verification. TESTS ONLY: without it,

@@ -65,8 +65,8 @@ func TestRev3_1_NewRequiresLiveClients(t *testing.T) {
 			}
 		})
 	}
-	if _, err := New(Config{AllowInMemoryClients: true, CNIProbe: verifiedCNIProbe()}); err != nil {
-		t.Fatalf("explicit AllowInMemoryClients opt-in must succeed: %v", err)
+	if _, err := New(Config{UnsafeAllowInMemoryClients: true, CNIProbe: verifiedCNIProbe()}); err != nil {
+		t.Fatalf("explicit UnsafeAllowInMemoryClients opt-in must succeed: %v", err)
 	}
 }
 
@@ -117,8 +117,8 @@ func TestRev3_3_ExtraDenyPrefixesAndClusterCIDRs(t *testing.T) {
 		})
 	}
 
-	cluster := []string{"203.0.113.0/24", "2001:db8:42::/56"}
-	for _, cidr := range []string{"203.0.113.5/32", "2001:db8:42::10/128"} {
+	cluster := []string{"44.0.0.0/16", "2001:db8:42::/56"}
+	for _, cidr := range []string{"44.0.0.5/32", "2001:db8:42::10/128"} {
 		if err := ValidateIPBlockNoPrivateOverlap(&networkingv1.IPBlock{CIDR: cidr}, api, cluster, "test"); err == nil {
 			t.Fatalf("expected cluster CIDR %s to be denied", cidr)
 		}
@@ -150,7 +150,7 @@ func TestRev3_3_ExtraDenyPrefixesAndClusterCIDRs(t *testing.T) {
 	}
 
 	for _, bad := range [][]string{{""}, {"not-a-cidr"}} {
-		if _, err := New(Config{ClusterCIDRs: bad, AllowInMemoryClients: true, CNIProbe: verifiedCNIProbe()}); err == nil {
+		if _, err := New(Config{ClusterCIDRs: bad, UnsafeAllowInMemoryClients: true, CNIProbe: verifiedCNIProbe()}); err == nil {
 			t.Fatalf("expected New to reject ClusterCIDRs %q", bad)
 		}
 	}

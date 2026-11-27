@@ -79,6 +79,16 @@ func verifiedClusterProbe() *fakeClusterProbe {
 	}
 }
 
+func withoutCIDR(list []string, drop string) []string {
+	var out []string
+	for _, c := range list {
+		if c != drop {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 type fakeClock struct {
 	mu          sync.Mutex
 	now         time.Time
@@ -847,7 +857,7 @@ func TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown(t *testing.T) {
 			t.Fatalf("IPv4 ipBlock.except missing required exclusion %q (got %v)", req, v4Block.Except)
 		}
 	}
-	for _, req := range []string{"fc00::/7", "fe80::/10", "::1/128", "::ffff:0:0/96", "2001:db8:cafe::1/128"} {
+	for _, req := range []string{"fc00::/7", "fe80::/10", "::/96", "::ffff:0:0/96", "2001::/32", "2001:db8:cafe::1/128"} {
 		found := false
 		for _, ex := range v6Block.Except {
 			if netip.MustParsePrefix(ex) == netip.MustParsePrefix(req) {
@@ -884,7 +894,7 @@ func TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown(t *testing.T) {
 		},
 		{
 			name:    "0.0.0.0/0 exact split exclusion of 10/8 (10.0.0.0/9 + 10.128.0.0/9) succeeds",
-			block:   &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{"0.0.0.0/8", "10.0.0.0/9", "10.128.0.0/9", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "34.120.1.10/32", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"}},
+			block:   &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: append(withoutCIDR(PrivateIPv4CIDRs, "10.0.0.0/8"), "10.0.0.0/9", "10.128.0.0/9", "34.120.1.10/32")},
 			wantErr: false,
 		},
 		{
@@ -934,7 +944,7 @@ func TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown(t *testing.T) {
 		},
 		{
 			name:    "clean public IPv4 block succeeds",
-			block:   &networkingv1.IPBlock{CIDR: "198.51.100.0/24"},
+			block:   &networkingv1.IPBlock{CIDR: "8.8.8.0/24"},
 			wantErr: false,
 		},
 	}

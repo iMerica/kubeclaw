@@ -105,8 +105,12 @@ var PrivateIPv4CIDRs = []string{
 	"169.254.0.0/16",
 	"172.16.0.0/12",
 	"192.0.0.0/24",
+	"192.0.2.0/24",
+	"192.88.99.0/24",
 	"192.168.0.0/16",
 	"198.18.0.0/15",
+	"198.51.100.0/24",
+	"203.0.113.0/24",
 	"224.0.0.0/4",
 	"240.0.0.0/4",
 }
@@ -116,12 +120,15 @@ var PrivateIPv4CIDRs = []string{
 // dual-stack IPv6 egress is enabled (C-06 / NT-04).
 // NAT64 (64:ff9b::/96, 64:ff9b:1::/48) and 6to4 (2002::/16) are denied because
 // they embed arbitrary (including private) IPv4 destinations.
+// Teredo (2001::/32) and IPv4-compatible (::/96) addresses are denied for the same reason.
 var PrivateIPv6CIDRs = []string{
+	"::/96",
 	"::/128",
 	"::1/128",
 	"::ffff:0:0/96",
 	"64:ff9b::/96",
 	"64:ff9b:1::/48",
+	"2001::/32",
 	"2002::/16",
 	"fc00::/7",
 	"fe80::/10",

@@ -190,3 +190,21 @@ Closes the reviewer's non-blocking items after the PASS review, plus the W4-P07 
 - Production wiring (live `EgressPolicyClient`, `NetworkPolicyApplier`, and `ClusterProbe`) must be supplied by W4-P10. Until then, `New` refuses to construct a production backend.
 - `ClusterCIDRs` must be populated by W4-P10 from cluster discovery for any pod/service range outside the built-in private ranges.
 - Cross-package `atenet-egress` selector label mismatch is still deferred to W4-P10.
+
+## Revision 4
+
+| # | Fix | Test |
+|---|-----|------|
+| 1 | New exported `ValidateRefIdentity` (compiler.go) requires the trimmed namespace (empty means `default`) to be an RFC 1123 DNS label and the trimmed name to be an RFC 1123 subdomain. It is called from `CompileEgressPolicy` (and so from `ApplyPolicy`), `DeletePolicy` and `VerifyEnforcement`. `canonicalRefKey` now joins with `\x00`. The exported name helpers return strings and cannot report errors; their hashes already join with `\x00`, and every entry point that creates or tracks state validates the ref first. | `TestRev4_1_RefIdentityCollisionRejected` (payload `{tenant-a, "b/c"}` vs `{tenant-a/b, "c"}`) |
+| 2 | `AllowInMemoryClients` renamed to `UnsafeAllowInMemoryClients`. `New` accepts only two cases: both clients live, or both nil with the opt-in set. A single nil client is always an error. | `TestRev4_2_InMemoryOptInRequiresBothNil`, `TestRev3_1_NewRequiresLiveClients` |
+| 3 | `ruleViews` lowercases `rh.Header` in the effects key, matching the credential backend's `replaceHeaderKey`. | `TestRev4_3_HeaderCaseInsensitiveEffectsKey` |
+| 4 | `parseDenyCIDRs` (used for `APIServerCIDRs` and `ClusterCIDRs` by `New`/`validateCNIConfig`) rejects default-route-equivalent prefixes: `/0`, `::ffff:0:0/96` or any shorter mapped prefix, and any IPv6 prefix of length 96 or less that contains all of IPv4-mapped space (e.g. `::/80`). | `TestRev4_4_DefaultRouteEquivalentCIDRsRejected` |
+| 5 | Deny lists gain `2001::/32`, `::/96`, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `192.88.99.0/24`. Emitted excepts drop entries now covered by `::/96` (`::/128`, `::1/128`). Existing tests that used documentation ranges as "public" were moved to `8.8.8.0/24` / `44.0.0.0/16`. | `TestRev4_5_AdditionalDenyPrefixes`, `TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown` |
+
+### Commands (Revision 4)
+
+- `go build ./internal/backend/kubernetes/network/...`: PASS
+- `go vet ./internal/backend/kubernetes/network/...`: PASS
+- `go test -race -count=1 ./internal/backend/kubernetes/network/...`: PASS
+- `go test ./internal/backend/kubernetes/network/...`: PASS
+- `gofmt -l`: clean; `git diff --check`: clean

@@ -218,7 +218,7 @@ func TestRev2_F2_IPBlockExceptAndAPIServerCIDRs(t *testing.T) {
 		if _, _, err := parseAPIServerCIDRs(raw); err == nil {
 			t.Fatalf("parseAPIServerCIDRs(%q) must fail closed on blank entries", raw)
 		}
-		if _, err := New(Config{APIServerCIDRs: raw, CNIProbe: verifiedCNIProbe(), AllowInMemoryClients: true}); err == nil {
+		if _, err := New(Config{APIServerCIDRs: raw, CNIProbe: verifiedCNIProbe(), UnsafeAllowInMemoryClients: true}); err == nil {
 			t.Fatalf("New must reject blank APIServerCIDRs %q", raw)
 		}
 		if err := ValidateIPBlockNoPrivateOverlap(&networkingv1.IPBlock{CIDR: "198.51.100.0/24"}, raw, nil, "test"); err == nil {
@@ -361,7 +361,7 @@ func TestRev2_F3_SelectorsEndpointsAndGateway(t *testing.T) {
 		{ModelGatewayPort: 70000},
 	} {
 		bad.CNIProbe = verifiedCNIProbe()
-		bad.AllowInMemoryClients = true
+		bad.UnsafeAllowInMemoryClients = true
 		if _, err := New(bad); err == nil {
 			t.Fatalf("expected New to reject config %+v", bad)
 		}
@@ -633,7 +633,7 @@ func TestRev2_Minor_WildcardModelGatewayServiceHostRejected(t *testing.T) {
 		t.Fatal("expected compile rejection of wildcard ModelGatewayServiceHost")
 	}
 	cfg.CNIProbe = verifiedCNIProbe()
-	cfg.AllowInMemoryClients = true
+	cfg.UnsafeAllowInMemoryClients = true
 	if _, err := New(cfg); err == nil {
 		t.Fatal("expected New rejection of wildcard ModelGatewayServiceHost")
 	}

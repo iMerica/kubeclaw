@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/intent"
 	coremodel "github.com/iMerica/kubeclaw/internal/model"
@@ -51,7 +53,7 @@ func CompileEgressPolicy(desired *intent.OpenClawIntent, cfg Config, opts backen
 	}
 
 	ref := backend.WorkloadRefFromIntent(desired)
-	if err := ref.Validate(); err != nil {
+	if err := ValidateRefIdentity(ref); err != nil {
 		return nil, err
 	}
 
@@ -495,7 +497,7 @@ func ruleViews(policy *EgressPolicy) []egressRuleView {
 		effSet := make(map[string]struct{})
 		if eff != nil {
 			for _, rh := range eff.ReplaceHeaders {
-				effSet[rh.Header+"\x00"+rh.Prefix+"\x00"+rh.CredentialURI] = struct{}{}
+				effSet[strings.ToLower(rh.Header)+"\x00"+rh.Prefix+"\x00"+rh.CredentialURI] = struct{}{}
 			}
 		}
 		var nums []int32
@@ -1466,7 +1468,39 @@ func canonicalRefParts(ref backend.WorkloadRef) (string, string) {
 // canonicalRefKey is the canonical tracking key for ref.
 func canonicalRefKey(ref backend.WorkloadRef) string {
 	ns, name := canonicalRefParts(ref)
-	return ns + "/" + name
+	return ns + "\x00" + name
+}
+
+// ValidateRefIdentity fails closed unless ref's trimmed namespace (empty means
+// "default") is an RFC 1123 DNS label and its trimmed name is an RFC 1123
+// subdomain. This keeps tracking keys and resource names injective: refs such as
+// {tenant-a, "b/c"} and {tenant-a/b, "c"} are rejected instead of colliding.
+func ValidateRefIdentity(ref backend.WorkloadRef) error {
+	if err := ref.Validate(); err != nil {
+		return err
+	}
+	ns, name := canonicalRefParts(ref)
+	if errs := k8svalidation.IsDNS1123Label(ns); len(errs) > 0 {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodePolicyViolation,
+			fmt.Sprintf("workload namespace %q is not an RFC 1123 DNS label: %s", ns, strings.Join(errs, "; ")),
+			"use a valid Kubernetes namespace name",
+			intent.ErrValidation,
+		)
+	}
+	if errs := k8svalidation.IsDNS1123Subdomain(name); len(errs) > 0 {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodePolicyViolation,
+			fmt.Sprintf("workload name %q is not an RFC 1123 subdomain: %s", name, strings.Join(errs, "; ")),
+			"use a valid Kubernetes object name",
+			intent.ErrValidation,
+		)
+	}
+	return nil
 }
 
 // refScopedName builds a <=63-char DNS label of prefix + sanitized name + hash of

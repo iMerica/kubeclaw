@@ -88,13 +88,17 @@ func New(cfg Config) (*Backend, error) {
 		waitFn = defaultWait
 	}
 
-	if (norm.EgressClient == nil || norm.CNIApplier == nil) && !norm.AllowInMemoryClients {
+	// Either both clients are live, or (explicit test-only opt-in) both are nil and
+	// become in-memory fakes. A single nil client is never silently replaced.
+	bothLive := norm.EgressClient != nil && norm.CNIApplier != nil
+	bothNil := norm.EgressClient == nil && norm.CNIApplier == nil
+	if !bothLive && !(bothNil && norm.UnsafeAllowInMemoryClients) {
 		return nil, backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentNetworkPolicy,
 			backend.ErrorCodeCapabilityUnsupported,
 			"network backend requires a live EgressClient and CNIApplier (in-memory clients never reach the cluster; refusing to report unverifiable enforcement)",
-			"supply live EgressPolicyClient and NetworkPolicyApplier implementations (set AllowInMemoryClients only in tests)",
+			"supply live EgressPolicyClient and NetworkPolicyApplier implementations (set UnsafeAllowInMemoryClients only in tests)",
 			nil,
 		)
 	}
@@ -394,7 +398,7 @@ func (b *Backend) DeletePolicy(ctx context.Context, ref backend.WorkloadRef, opt
 	if err := ctx.Err(); err != nil {
 		return wrapTransient("delete network policy", err)
 	}
-	if err := ref.Validate(); err != nil {
+	if err := ValidateRefIdentity(ref); err != nil {
 		return err
 	}
 
@@ -473,7 +477,7 @@ func (b *Backend) VerifyEnforcement(ctx context.Context, ref backend.WorkloadRef
 	if err := ctx.Err(); err != nil {
 		return backend.PolicyStatus{Ref: ref}, wrapTransient("verify network policy enforcement", err)
 	}
-	if err := ref.Validate(); err != nil {
+	if err := ValidateRefIdentity(ref); err != nil {
 		return backend.PolicyStatus{Ref: ref}, err
 	}
 
