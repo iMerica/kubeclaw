@@ -51,7 +51,7 @@ func TestRev4Item2TunnelKeepsStdinOpen(t *testing.T) {
 	sock := "UNIX-CONNECT:" + BrowserCDPSocketPath(testNonce)
 	inner := []string{"docker", "exec", "-i", testContainerID, "socat", "STDIO", sock}
 	ok := dockerruntime.CommandSpec{Bin: "sbx", Args: append([]string{"exec", "-i", "--no-input", "kubeclaw-app"}, inner...)}
-	if err := AuditBrowserTunnelSpec(ok, testContainerID, testNonce); err != nil {
+	if err := AuditBrowserTunnelSpec(ok, "sbx", "docker", testContainerID, testNonce); err != nil {
 		t.Fatalf("pinned tunnel rejected: %v", err)
 	}
 	for name, pre := range map[string][]string{
@@ -63,13 +63,13 @@ func TestRev4Item2TunnelKeepsStdinOpen(t *testing.T) {
 		"missing flags": {"exec", "kubeclaw-app"},
 	} {
 		spec := dockerruntime.CommandSpec{Bin: "sbx", Args: append(append([]string{}, pre...), inner...)}
-		if err := AuditBrowserTunnelSpec(spec, testContainerID, testNonce); err == nil {
+		if err := AuditBrowserTunnelSpec(spec, "sbx", "docker", testContainerID, testNonce); err == nil {
 			t.Fatalf("tunnel variant %q accepted", name)
 		}
 	}
 	// Inner docker exec without -i is rejected too.
 	noI := dockerruntime.CommandSpec{Bin: "sbx", Args: []string{"exec", "-i", "--no-input", "kubeclaw-app", "docker", "exec", testContainerID, "socat", "STDIO", sock}}
-	if err := AuditBrowserTunnelSpec(noI, testContainerID, testNonce); err == nil {
+	if err := AuditBrowserTunnelSpec(noI, "sbx", "docker", testContainerID, testNonce); err == nil {
 		t.Fatal("inner docker exec without -i accepted")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -168,6 +169,9 @@ type trackedTools struct {
 	containerID      string
 	nonce            string
 	tokenPlaceholder string
+	// policyFP fingerprints every input initBroker reads; a broker is reused only when it,
+	// containerID and nonce are all unchanged.
+	policyFP string
 }
 
 // Manager wires shell, git, and separate brokered browser sandbox execution according to
@@ -178,6 +182,24 @@ type Manager struct {
 
 	mu      sync.Mutex
 	tracked map[string]*trackedTools
+
+	// keyMu guards keyLocks; each per-workload lock serializes Reconcile/Delete for one key
+	// across the read of the previous state and the final write.
+	keyMu    sync.Mutex
+	keyLocks map[string]*sync.Mutex
+}
+
+// lockKey serializes lifecycle operations for one workload key.
+func (m *Manager) lockKey(key string) func() {
+	m.keyMu.Lock()
+	l := m.keyLocks[key]
+	if l == nil {
+		l = &sync.Mutex{}
+		m.keyLocks[key] = l
+	}
+	m.keyMu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 // NewManager constructs a local tool Manager with fail-closed defaults.
@@ -218,9 +240,10 @@ func NewManager(cfg Config) *Manager {
 		}
 	}
 	return &Manager{
-		cfg:     cfg,
-		runner:  cfg.Runner,
-		tracked: make(map[string]*trackedTools),
+		cfg:      cfg,
+		runner:   cfg.Runner,
+		tracked:  make(map[string]*trackedTools),
+		keyLocks: make(map[string]*sync.Mutex),
 	}
 }
 
@@ -247,6 +270,7 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 	if err != nil {
 		return ToolsStatus{}, err
 	}
+	defer m.lockKey(ref.Key())()
 
 	// Tools disabled in intent => launch NOTHING.
 	if !desired.Tools.Shell && !desired.Tools.Git && !desired.Tools.Browser {
@@ -428,7 +452,8 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 			host = prev.host
 		}
 		token, placeholder = prev.token, prev.tokenPlaceholder
-		if host != nil && prev.broker != nil && prev.containerID == containerID && prev.nonce == nonce {
+		if host != nil && prev.broker != nil && prev.containerID == containerID && prev.nonce == nonce &&
+			prev.policyFP == m.brokerPolicyFingerprint(desired, ref, host.port) {
 			reuse = prev.broker
 		}
 	}
@@ -514,10 +539,31 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		containerID:      containerID,
 		nonce:            nonce,
 		tokenPlaceholder: placeholder,
+		policyFP:         m.brokerPolicyFingerprint(desired, ref, host.port),
 	}
 	m.mu.Unlock()
 
 	return status, nil
+}
+
+// BrowserBrokerSandboxEndpoint returns the per-workload broker URL as seen from inside the
+// sandbox, for openclaw.Config.BrowserBrokerEndpointFunc. It fails closed unless the browser is
+// ready and its listener is alive, so the launcher only ever renders the port this Manager owns.
+func (m *Manager) BrowserBrokerSandboxEndpoint(ref backend.WorkloadRef) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tr := m.tracked[ref.Key()]
+	if tr == nil || !tr.status.BrowserReady || !tr.host.alive() || tr.status.BrowserBrokerSandboxEndpoint == "" {
+		return "", backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentRuntime,
+			backend.ErrorCodeNotFound,
+			fmt.Sprintf("browser broker for workload %q is not ready", ref.Key()),
+			"reconcile tools with the browser enabled before launching OpenClaw",
+			backend.ErrNotFound,
+		)
+	}
+	return tr.status.BrowserBrokerSandboxEndpoint, nil
 }
 
 // trackHost records the listener and token so failBrowser's cleanup closes and unbinds them.
@@ -588,6 +634,7 @@ func (m *Manager) Delete(ctx context.Context, ref backend.WorkloadRef, opts back
 	if err := m.validateBinaries(); err != nil {
 		return err
 	}
+	defer m.lockKey(ref.Key())()
 	err = m.cleanupBrowser(ctx, ref.Key(), sandboxName, browserName, true)
 	m.mu.Lock()
 	delete(m.tracked, ref.Key())
@@ -961,16 +1008,15 @@ func (m *Manager) cleanupBrowser(ctx context.Context, key, sandboxName, browserN
 	return nil
 }
 
-func (m *Manager) initBroker(desired *intent.OpenClawIntent, ref backend.WorkloadRef, sandboxName, containerID, nonce, token string, port int) (*CDPBroker, error) {
-
-	var allowedTargetHosts []string
+// brokerPolicyInputs derives the intent- and config-dependent broker policy inputs. Every value
+// read here must also feed brokerPolicyFingerprint.
+func (m *Manager) brokerPolicyInputs(desired *intent.OpenClawIntent, port int) (allowedTargetHosts, hosts []string) {
 	for _, r := range desired.Network.Allow {
 		if strings.TrimSpace(r.Host) != "" {
 			allowedTargetHosts = append(allowedTargetHosts, r.Host)
 		}
 	}
-
-	hosts := m.cfg.AllowedBrokerHosts
+	hosts = m.cfg.AllowedBrokerHosts
 	if len(hosts) == 0 {
 		hosts = []string{
 			fmt.Sprintf("%s:%d", DefaultHostBindIP, port),
@@ -979,6 +1025,35 @@ func (m *Manager) initBroker(desired *intent.OpenClawIntent, ref backend.Workloa
 			fmt.Sprintf("%s:%d", BrokerHostAlias, port),
 		}
 	}
+	return allowedTargetHosts, hosts
+}
+
+// brokerPolicyFingerprint hashes every policy input initBroker reads (target allowlist and the
+// raw allow rules, Host/Origin allowlists, port, session id, binaries, tunnel mode) so a changed
+// policy always rebuilds and swaps the broker instead of reusing a stale one (fail closed).
+func (m *Manager) brokerPolicyFingerprint(desired *intent.OpenClawIntent, ref backend.WorkloadRef, port int) string {
+	targets, hosts := m.brokerPolicyInputs(desired, port)
+	raw, err := json.Marshal(struct {
+		Allow        any
+		Targets      []string
+		Hosts        []string
+		Origins      []string
+		Port         int
+		Session      string
+		SBX, Docker  string
+		DirectDocker bool
+	}{desired.Network.Allow, targets, hosts, m.cfg.AllowedBrokerOrigins, port, ref.Key(),
+		m.cfg.SBXBinary, m.cfg.DockerBinary, m.cfg.DirectDocker})
+	if err != nil {
+		// An unhashable policy never matches, so the broker is always rebuilt.
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (m *Manager) initBroker(desired *intent.OpenClawIntent, ref backend.WorkloadRef, sandboxName, containerID, nonce, token string, port int) (*CDPBroker, error) {
+	allowedTargetHosts, hosts := m.brokerPolicyInputs(desired, port)
 
 	policy := BrokerPolicy{
 		SessionID:      ref.Key(),
@@ -1006,12 +1081,12 @@ func (m *Manager) initBroker(desired *intent.OpenClawIntent, ref backend.Workloa
 			Args: append([]string{"exec", "-i", "--no-input", sandboxName, m.cfg.DockerBinary}, tunnelArgs...),
 		}
 	}
-	if err := AuditBrowserTunnelSpec(tunnelSpec, containerID, nonce); err != nil {
+	if err := AuditBrowserTunnelSpec(tunnelSpec, m.cfg.SBXBinary, m.cfg.DockerBinary, containerID, nonce); err != nil {
 		return nil, err
 	}
 
 	return NewCDPBroker(BrokerUpstream{
-		Dial:           tunnelDialer(m.cfg.StreamStarter, tunnelSpec, containerID, nonce),
+		Dial:           tunnelDialer(m.cfg.StreamStarter, tunnelSpec, m.cfg.SBXBinary, m.cfg.DockerBinary, containerID, nonce),
 		VerifyIdentity: ExpectBrowserIdentity(),
 	}, policy)
 }

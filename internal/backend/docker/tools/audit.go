@@ -834,7 +834,7 @@ func BuildBrowserTunnelArgs(containerID, nonce string) ([]string, error) {
 
 // AuditBrowserTunnelSpec verifies a tunnel command is exactly
 // `[sbx exec -i --no-input <sandbox>] docker exec -i <containerID> socat STDIO UNIX-CONNECT:<socket>`.
-func AuditBrowserTunnelSpec(spec dockerruntime.CommandSpec, containerID, nonce string) error {
+func AuditBrowserTunnelSpec(spec dockerruntime.CommandSpec, sbxBin, dockerBin, containerID, nonce string) error {
 	want, err := BuildBrowserTunnelArgs(containerID, nonce)
 	if err != nil {
 		return err
@@ -842,9 +842,17 @@ func AuditBrowserTunnelSpec(spec dockerruntime.CommandSpec, containerID, nonce s
 	if len(spec.Env) > 0 || len(spec.Stdin) > 0 {
 		return policyViolation("browser tunnel command must not carry env or stdin (C-01)")
 	}
+	// The configured binaries are themselves base-name allowlisted; the spec must then name them
+	// exactly (no filepath.Base match, so /tmp/evil/sbx never passes for a configured /usr/bin/sbx).
+	if sbxBin == "" || filepath.Base(sbxBin) != DefaultSBXBinary {
+		return policyViolation(fmt.Sprintf("configured sbx binary %q is not allowlisted (C-01)", sbxBin))
+	}
+	if dockerBin == "" || filepath.Base(dockerBin) != DefaultDockerBinary {
+		return policyViolation(fmt.Sprintf("configured docker binary %q is not allowlisted (C-01)", dockerBin))
+	}
 	args := spec.Args
-	switch filepath.Base(spec.Bin) {
-	case DefaultSBXBinary:
+	switch spec.Bin {
+	case sbxBin:
 		// sbx v0.54: --no-input only means "never prompt"; -i/--interactive keeps stdin open,
 		// without which the tunnel would never forward the broker's CDP messages.
 		if len(args) < 5 || args[0] != "exec" || args[1] != "-i" || args[2] != "--no-input" {
@@ -853,13 +861,13 @@ func AuditBrowserTunnelSpec(spec dockerruntime.CommandSpec, containerID, nonce s
 		if err := dockerruntime.ValidateSandboxName(args[3]); err != nil {
 			return err
 		}
-		if !IsAllowedInnerDockerBinary(args[4]) {
-			return policyViolation(fmt.Sprintf("browser tunnel inner binary %q is not allowlisted (C-01)", args[4]))
+		if args[4] != dockerBin || !IsAllowedInnerDockerBinary(args[4]) {
+			return policyViolation(fmt.Sprintf("browser tunnel inner binary %q is not the configured allowlisted docker (C-01)", args[4]))
 		}
 		args = args[5:]
-	case DefaultDockerBinary:
+	case dockerBin:
 	default:
-		return policyViolation(fmt.Sprintf("browser tunnel binary %q is not allowlisted (C-01)", spec.Bin))
+		return policyViolation(fmt.Sprintf("browser tunnel binary %q is not the configured sbx or docker binary (C-01)", spec.Bin))
 	}
 	if len(args) != len(want) {
 		return policyViolation("browser tunnel argv does not match the pinned docker exec form (C-01)")

@@ -269,3 +269,33 @@ Non-blocking, same round:
 - **uid-1000 socket rebind:** the CDP socket lives in the browser container's `/tmp`, owned by uid 1000. Any process running as uid 1000 *inside that container* (for example via `docker exec`) could unlink and rebind it. The agent can do that only with access to the VM's dockerd.
 - **Broker policy is advisory against a hostile agent that controls the VM's dockerd.** Such an agent can `docker exec` into the browser container, read the pipe directly, or start its own Chromium. The broker protects the honest CDP path and the token; the enforcement point for egress is the sbx proxy (outside the VM), and the token never enters the VM in cleartext.
 - One CDP client at a time per workload (409 for a second). Each session is a fresh Chromium.
+
+## Revision 5
+
+Independent re-review returned REVISE with two blocking items. Base `273775d`. Status stays `review`.
+
+### Ordering contract
+
+Tools reconcile before the launcher. The launcher has no static broker URL any more: `openclaw.Config.BrowserBrokerEndpointFunc` supplies the per-workload in-sandbox URL, wired to `(*tools.Manager).BrowserBrokerSandboxEndpoint` (the same value as `ToolsStatus.BrowserBrokerSandboxEndpoint`). The accessor returns an error unless the browser is ready and its listener is alive. When `tools.browser=true` and the source is missing, errors, or returns anything but `http://host.docker.internal:<port>` (port 1..65535, never 9222, no path, query or userinfo), `RenderConfig`/`Launch` fail closed and no openclaw.json is written.
+
+### Item -> fix -> test
+
+| # | Fix | Tests |
+|---|-----|-------|
+| B1 | Removed `Config.BrowserBrokerEndpoint` and `DefaultBrowserBrokerSandboxEndpoint` (static `host.docker.internal:9443`). `RenderConfig` resolves the endpoint per workload through `BrowserBrokerEndpointFunc` and validates it strictly. The ephemeral fallback in `startBrokerHost` stays, because the launcher now always renders the port the broker actually bound. A host process squatting 9443 therefore never receives OpenClaw traffic or the substituted token, and a second workload renders its own port. | `tools.TestRev5B1RenderedPortEqualsStatusPort` (preferred port squatted; two workloads; rendered `browser.brokerEndpoint` port == status port, != squatted port, distinct per workload; render fails before reconcile and after Delete), `openclaw.TestRev5B1BrokerEndpointFailsClosed` (nil source, source error, empty, other host, 127.0.0.1, 9222, no port, port 0, userinfo, path, https, leading-zero port, query all rejected) |
+| B2 | `trackedTools.policyFP` is a SHA-256 over every input `initBroker` reads: raw `Network.Allow` rules, derived target allowlist, `AllowedBrokerHosts` (or the port-derived defaults), `AllowedBrokerOrigins`, port, session id, sbx/docker binaries and `DirectDocker`. A broker is reused only when container ID, nonce and fingerprint all match; otherwise a new broker is built and `host.swap` closes the old one. | `TestRev5B2PolicyChangeSwapsBroker` (reviewer payload: allow `example.com` then `other.org`; new broker has `AllowedTargetHosts == [other.org]`, old broker closed; unchanged policy still reuses; port, ref, rule, hosts and origins each change the fingerprint) |
+| NB1 | Per-key mutex (`Manager.lockKey`) held for all of `Reconcile` (from the read of prev to the final write) and for `Delete`. | `TestRev5ConcurrentReconcileSameKey` (8 concurrent reconciles under `-race`: one endpoint, one `secret set-custom`) |
+| NB2 | `AuditBrowserTunnelSpec(spec, sbxBin, dockerBin, containerID, nonce)` matches `spec.Bin` and the inner docker argv exactly against the configured paths (which must themselves have base `sbx`/`docker`, and the inner one must be allowlisted). `tunnelDialer` re-audits with the same configured paths. | `TestRev5TunnelAuditExactBinary` (`/tmp/evil/sbx`, bare `sbx` vs configured absolute, differing inner docker, other direct docker, configured `/bin/sh` all rejected); existing Rev3/Rev4 audit tests updated to the new signature |
+
+### Commands and results
+
+- `gofmt -l internal/backend/docker/openclaw internal/backend/docker/tools`: clean
+- `go build ./internal/backend/docker/...`: PASS
+- `go vet ./internal/backend/docker/...`: PASS
+- `go test -race -count=1 ./internal/backend/docker/...`: PASS (all 6 packages)
+
+### Residual risks
+
+- The sbx proxy substitutes the token per host (`host.docker.internal`), not per port. OpenClaw now only targets the broker's own port, but an agent inside the sandbox can still send the placeholder to any `host.docker.internal:<port>` on purpose and leak the token to a host process on that port. The token grants only broker access, which the agent already has; port-scoped substitution needs sbx support.
+- The broker port can change when the listener restarts (for example after it stopped underneath a ready workload). The composition must re-run `Launch` after every tools Reconcile so openclaw.json and the gateway pick up the new port (W3-P07 gate).
+- No composer wires the two packages yet; the W3-P07 integration must set `BrowserBrokerEndpointFunc: toolsManager.BrowserBrokerSandboxEndpoint` and keep the tools-then-launcher order.

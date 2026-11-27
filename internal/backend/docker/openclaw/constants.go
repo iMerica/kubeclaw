@@ -36,10 +36,13 @@ const (
 	// OpenClawNodeBinary is the Node.js binary invoked inside the sandbox.
 	OpenClawNodeBinary = "node"
 
-	// DefaultBrowserBrokerSandboxEndpoint is the host CDP broker as reached from inside the sbx
-	// microVM (host.docker.internal via the sbx proxy, W0-P03 §5). The bearer token is never
-	// written here or to openclaw.json; the sandbox only holds a kc-ph-* placeholder.
-	DefaultBrowserBrokerSandboxEndpoint = "http://host.docker.internal:9443"
+	// BrowserBrokerSandboxHost is the host alias OpenClaw inside the sbx microVM uses to reach the
+	// host CDP broker (via the sbx proxy, W0-P03 §5). The port is per workload and always comes
+	// from the tools Reconcile result; the bearer token is never written to openclaw.json.
+	BrowserBrokerSandboxHost = "host.docker.internal"
+
+	// RawCDPPort is Chromium's raw CDP port; the broker endpoint must never name it.
+	RawCDPPort = 9222
 
 	// OpenClawEntrypointScript is the upstream OpenClaw entrypoint inside the image.
 	OpenClawEntrypointScript = "/app/dist/index.js"

@@ -83,9 +83,9 @@ func (c streamConn) SetWriteDeadline(time.Time) error { return nil }
 
 // tunnelDialer returns a broker dial function bound to one browser container ID. Every dial
 // re-audits the exact argv before starting the process.
-func tunnelDialer(starter StreamStarter, spec dockerruntime.CommandSpec, containerID, nonce string) func(ctx context.Context) (net.Conn, error) {
+func tunnelDialer(starter StreamStarter, spec dockerruntime.CommandSpec, sbxBin, dockerBin, containerID, nonce string) func(ctx context.Context) (net.Conn, error) {
 	return func(ctx context.Context) (net.Conn, error) {
-		if err := AuditBrowserTunnelSpec(spec, containerID, nonce); err != nil {
+		if err := AuditBrowserTunnelSpec(spec, sbxBin, dockerBin, containerID, nonce); err != nil {
 			return nil, err
 		}
 		rwc, err := starter.StartStream(ctx, spec)

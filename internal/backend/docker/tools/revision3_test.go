@@ -93,7 +93,7 @@ func TestRev3Item1ForeignUpstreamRefused(t *testing.T) {
 	base := func(args ...string) dockerruntime.CommandSpec {
 		return dockerruntime.CommandSpec{Bin: "sbx", Args: append([]string{"exec", "-i", "--no-input", "kubeclaw-default-tun", "docker"}, args...)}
 	}
-	if err := AuditBrowserTunnelSpec(base("exec", "-i", testContainerID, "socat", "STDIO", sock), testContainerID, testNonce); err != nil {
+	if err := AuditBrowserTunnelSpec(base("exec", "-i", testContainerID, "socat", "STDIO", sock), "sbx", "docker", testContainerID, testNonce); err != nil {
 		t.Fatalf("pinned tunnel rejected: %v", err)
 	}
 	for name, spec := range map[string]dockerruntime.CommandSpec{
@@ -106,7 +106,7 @@ func TestRev3Item1ForeignUpstreamRefused(t *testing.T) {
 		"shell":                 base("exec", "-i", testContainerID, "sh", "-c", "socat"),
 		"bare tcp dial bin":     {Bin: "nc", Args: []string{"127.0.0.1", "9222"}},
 	} {
-		if err := AuditBrowserTunnelSpec(spec, testContainerID, testNonce); err == nil {
+		if err := AuditBrowserTunnelSpec(spec, "sbx", "docker", testContainerID, testNonce); err == nil {
 			t.Fatalf("tunnel variant %q accepted", name)
 		}
 	}

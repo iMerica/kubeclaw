@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,10 +59,14 @@ type Config struct {
 	// ModelGatewayEndpoint configures the local Model Gateway URL passed to openclaw.json.
 	ModelGatewayEndpoint string
 
-	// BrowserBrokerEndpoint is the CDP Broker URL as seen from inside the sandbox, passed when
-	// tools.browser=true. Defaults to DefaultBrowserBrokerSandboxEndpoint: the broker runs on the
-	// host and is reached through the sbx proxy, which also swaps the token placeholder in.
-	BrowserBrokerEndpoint string
+	// BrowserBrokerEndpointFunc returns the per-workload CDP Broker URL as seen from inside the
+	// sandbox (tools.ToolsStatus.BrowserBrokerSandboxEndpoint from the tools Reconcile result, or
+	// (*tools.Manager).BrowserBrokerSandboxEndpoint). Tools MUST reconcile before the launcher so
+	// the URL carries the port the broker actually bound. There is no static default: when
+	// tools.browser=true and this is nil, errors, or returns anything other than
+	// http://host.docker.internal:<port>, rendering fails closed, so openclaw.json never names a
+	// port the broker does not own (the sbx proxy substitutes the token per host, not per port).
+	BrowserBrokerEndpointFunc func(ref backend.WorkloadRef) (string, error)
 
 	// SupervisingKit enables generating/validating a Schema v3 supervising kit (ADR-005).
 	SupervisingKit bool
@@ -154,9 +159,6 @@ func New(cfg Config) *Launcher {
 	if cfg.HostPort == 0 {
 		cfg.HostPort = DefaultGatewayPort
 	}
-	if strings.TrimSpace(cfg.BrowserBrokerEndpoint) == "" {
-		cfg.BrowserBrokerEndpoint = DefaultBrowserBrokerSandboxEndpoint
-	}
 	if cfg.Runner == nil {
 		cfg.Runner = &dockerruntime.ExecCommandRunner{}
 	}
@@ -212,7 +214,11 @@ func (l *Launcher) RenderConfig(desired *intent.OpenClawIntent) (*coreopenclaw.R
 		GatewayPort:          DefaultGatewayPort,
 	}
 	if desired.Tools.Browser {
-		opts.BrowserBrokerEndpoint = l.cfg.BrowserBrokerEndpoint
+		ep, err := l.resolveBrowserBrokerEndpoint(backend.WorkloadRefFromIntent(desired))
+		if err != nil {
+			return nil, err
+		}
+		opts.BrowserBrokerEndpoint = ep
 	}
 
 	rendered, err := coreopenclaw.Render(desired, opts)
@@ -230,6 +236,38 @@ func (l *Launcher) RenderConfig(desired *intent.OpenClawIntent) (*coreopenclaw.R
 		return nil, err
 	}
 	return rendered, nil
+}
+
+// resolveBrowserBrokerEndpoint fetches the per-workload broker URL and fails closed unless it is
+// exactly http://host.docker.internal:<port> for a valid non-raw-CDP port.
+func (l *Launcher) resolveBrowserBrokerEndpoint(ref backend.WorkloadRef) (string, error) {
+	fail := func(msg string) error {
+		return backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentRuntime,
+			backend.ErrorCodePolicyViolation,
+			"browser broker endpoint unavailable: "+msg,
+			"reconcile tools (browser ready) before launching OpenClaw and wire BrowserBrokerEndpointFunc",
+			backend.ErrPolicyViolation,
+		)
+	}
+	if l.cfg.BrowserBrokerEndpointFunc == nil {
+		return "", fail("no per-workload broker endpoint source configured")
+	}
+	raw, err := l.cfg.BrowserBrokerEndpointFunc(ref)
+	if err != nil {
+		return "", fail(RedactSecrets(err.Error()))
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.Hostname() != BrowserBrokerSandboxHost || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return "", fail(fmt.Sprintf("endpoint must be http://%s:<port>", BrowserBrokerSandboxHost))
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port < 1 || port > 65535 || port == RawCDPPort || strconv.Itoa(port) != u.Port() {
+		return "", fail("endpoint port must be a valid broker port (never raw CDP 9222)")
+	}
+	return fmt.Sprintf("http://%s:%d", BrowserBrokerSandboxHost, port), nil
 }
 
 // Launch renders hardened openclaw.json, atomically persists it into the sandbox state mount,
