@@ -761,7 +761,7 @@ func auditCollectorContainer(c corev1.Container, opts ValidationOptions) error {
 				"remove literal env vars; only Secret-backed OTLP header variables are allowed",
 			)
 		}
-		if !envVarNameRegex.MatchString(env.Name) {
+		if !collectorHeaderEnvNameRegex.MatchString(env.Name) {
 			return policyErr(fmt.Sprintf("container %q env name %q is invalid", c.Name, env.Name), "use KUBECLAW_OTLP_HEADER_* names")
 		}
 	}

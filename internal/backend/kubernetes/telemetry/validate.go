@@ -77,9 +77,13 @@ var (
 	numericHostLabel  = regexp.MustCompile(`^(?:0x[0-9a-f]*|[0-9]+)$`)
 	rfc7230TokenRegex = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
 	envVarNameRegex   = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
-	sha256HexRegex    = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	k8sNameRegex      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$`)
-	secretKeyRegex    = regexp.MustCompile(`^[-._a-zA-Z0-9]{1,253}$`)
+	// collectorHeaderEnvNameRegex restricts collector env to KubeClaw header variables so that
+	// process-affecting names (HTTPS_PROXY, GODEBUG, SSL_CERT_FILE, GRPC_*) cannot be set even
+	// when Secret-backed and referenced by a header.
+	collectorHeaderEnvNameRegex = regexp.MustCompile(`^KUBECLAW_OTLP_HEADER_[A-Z0-9_]+$`)
+	sha256HexRegex              = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	k8sNameRegex                = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$`)
+	secretKeyRegex              = regexp.MustCompile(`^[-._a-zA-Z0-9]{1,253}$`)
 
 	// allowedHeaderPrefixes is the closed set of auth-scheme prefixes. A free-form prefix
 	// could smuggle a literal credential next to the Secret reference.

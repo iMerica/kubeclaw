@@ -2,7 +2,7 @@
 id: "W4-P09"
 wave: 4
 title: "Production OpenTelemetry backend"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W4-P02"
@@ -206,3 +206,14 @@ Response to the focused re-review verdict REVISE (base `f7a8933`). Status stays 
 - `go build ./internal/backend/kubernetes/telemetry/...`: OK.
 - `go vet ./internal/backend/kubernetes/telemetry/...`: OK.
 - `go test -race -count=1 ./internal/backend/kubernetes/telemetry/...`: `ok` (290 passing tests and subtests).
+
+## Orchestrator acceptance (2026-11-26)
+
+Revision 3 focused re-review (`4dd3c6b`) returned REVISE on one item: Secret-backed process-affecting env (`HTTPS_PROXY`, `GODEBUG`, `SSL_CERT_FILE`, `GRPC_*`) referenced by a dummy header passed the audit. Orchestrator applied the reviewer's exact prescribed fix: collector env names must match `^KUBECLAW_OTLP_HEADER_[A-Z0-9_]+$` (`collectorHeaderEnvNameRegex`), with negative tests for each payload plus a passing control (`TestRevision4ProcessEnvViaDummyHeaderRejected`). All other findings were verified fixed. Status set to `complete`.
+
+Carried forward (non-blocking):
+- The raw `$` count check can be offset by a comment `$`; do not treat it as an independent control.
+- TLD coverage depends on the `x/net/publicsuffix` vintage; consider reserving never-delegated names (`mail`, `intranet`, `private`).
+- `extensions.health_check.endpoint` and receiver endpoints are free-form beyond the port suffix (bounded by ingress NetworkPolicy).
+- Ingress trust in the `kubeclaw.ai/managed-by` namespace label allows audit-event forgery from labeled namespaces (W4-P06/W7-P04).
+- W4-P10: wire producers to `NewEmitter`.
