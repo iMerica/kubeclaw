@@ -2,6 +2,9 @@ package tools
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +18,8 @@ import (
 	dockerstorage "github.com/iMerica/kubeclaw/internal/backend/docker/storage"
 	"github.com/iMerica/kubeclaw/internal/intent"
 )
+
+var placeholderRegex = regexp.MustCompile(`kc-ph-[A-Za-z0-9_-]{4,64}`)
 
 var toolSecretRedactPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bsk-ant-[a-z0-9_-]{8,}`),
@@ -121,6 +126,13 @@ type Config struct {
 	// Runner executes external binaries strictly via argv slices (zero sh -c).
 	Runner dockerruntime.CommandRunner
 
+	// StreamStarter opens the container-bound CDP tunnel (defaults to ExecStreamStarter).
+	StreamStarter StreamStarter
+
+	// BrowserProxyServer is the egress proxy Chromium must use for every request
+	// (defaults to DefaultBrowserProxyServer, the sbx proxy inside the microVM).
+	BrowserProxyServer string
+
 	// EnsureDir creates host directories before writing seccomp-chromium.json.
 	EnsureDir func(path string) error
 }
@@ -128,17 +140,24 @@ type Config struct {
 // ToolsStatus reports backend-neutral tool enablement and browser isolation status.
 // Public fields intentionally exclude Docker/sbx-specific identifiers.
 type ToolsStatus struct {
-	Ref                    backend.WorkloadRef
-	ShellEnabled           bool
-	GitEnabled             bool
-	BrowserEnabled         bool
-	BrowserReady           bool
-	BrowserBrokerEndpoint  string
-	BrowserSandboxVerified bool
-	NoSandboxForbidden     bool
-	ObservedGeneration     int64
-	Message                string
-	Warnings               []string
+	Ref                   backend.WorkloadRef
+	ShellEnabled          bool
+	GitEnabled            bool
+	BrowserEnabled        bool
+	BrowserReady          bool
+	BrowserBrokerEndpoint string
+	// BrowserBrokerSandboxEndpoint is the broker URL as seen from inside the workload sandbox.
+	BrowserBrokerSandboxEndpoint string
+	// BrowserBrokerTokenEnv names the sandbox env var holding the token placeholder.
+	BrowserBrokerTokenEnv string
+	// BrowserBrokerTokenPlaceholder is the non-secret kc-ph-* placeholder; the proxy swaps it for
+	// the real bearer token on requests to the broker host only.
+	BrowserBrokerTokenPlaceholder string
+	BrowserSandboxVerified        bool
+	NoSandboxForbidden            bool
+	ObservedGeneration            int64
+	Message                       string
+	Warnings                      []string
 }
 
 type trackedTools struct {
@@ -146,6 +165,9 @@ type trackedTools struct {
 	sandboxName      string
 	browserContainer string
 	broker           *CDPBroker
+	containerID      string
+	nonce            string
+	tokenPlaceholder string
 }
 
 // Manager wires shell, git, and separate brokered browser sandbox execution according to
@@ -183,6 +205,12 @@ func NewManager(cfg Config) *Manager {
 	}
 	if cfg.Runner == nil {
 		cfg.Runner = &dockerruntime.ExecCommandRunner{}
+	}
+	if cfg.StreamStarter == nil {
+		cfg.StreamStarter = ExecStreamStarter{}
+	}
+	if strings.TrimSpace(cfg.BrowserProxyServer) == "" {
+		cfg.BrowserProxyServer = DefaultBrowserProxyServer
 	}
 	if cfg.EnsureDir == nil {
 		cfg.EnsureDir = func(p string) error {
@@ -294,8 +322,22 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 	if err != nil {
 		return ToolsStatus{}, err
 	}
+	netName, err := browserNetworkName(sandboxName)
+	if err != nil {
+		return ToolsStatus{}, err
+	}
 
-	launchSpec, err := m.buildBrowserCommandSpec(sandboxName, browserName, seccompContainerPath)
+	// Reuse the tracked identity when the same container is still running; otherwise mint a new
+	// per-launch nonce that names the launcher's CDP socket (the broker tunnel's binding).
+	prevID, prevNonce := m.trackedBrowserIdentity(ref.Key())
+	nonce := prevNonce
+	if nonce == "" {
+		if nonce, err = newIdentityNonce(); err != nil {
+			return ToolsStatus{}, err
+		}
+	}
+
+	launchSpec, err := m.buildBrowserCommandSpec(sandboxName, browserName, seccompContainerPath, netName, nonce)
 	if err != nil {
 		return ToolsStatus{}, err
 	}
@@ -304,51 +346,42 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		return ToolsStatus{}, err
 	}
 
-	brokerEndpoint := fmt.Sprintf("http://%s:%d", DefaultHostBindIP, m.cfg.BrokerPort)
-	status.BrowserReady = true
-	status.BrowserSandboxVerified = true
-	status.BrowserBrokerEndpoint = brokerEndpoint
-	status.Message = buildToolsMessage(status)
+	status.BrowserBrokerEndpoint = fmt.Sprintf("http://%s:%d", DefaultHostBindIP, m.cfg.BrokerPort)
+	status.BrowserBrokerSandboxEndpoint = fmt.Sprintf("http://%s:%d", BrokerHostAlias, m.cfg.BrokerPort)
+	status.BrowserBrokerTokenEnv = BrokerTokenEnv
 
 	if opts.DryRun {
+		// Nothing launched, nothing verified.
+		status.Message = "dry-run: browser launch plan passed static audit; sandbox not launched or verified"
 		return status, nil
 	}
 
-	seccompBytes, err := EmbeddedSeccompProfile()
-	if err != nil {
+	if err := m.stageSeccompProfile(ctx, sandboxName, seccompHostPath, seccompContainerPath); err != nil {
 		return ToolsStatus{}, err
 	}
-	seccompDir := filepath.Dir(seccompHostPath)
-	if err := m.cfg.EnsureDir(seccompDir); err != nil {
-		return ToolsStatus{}, backend.NewError(
-			intent.TargetLocal,
-			backend.ComponentRuntime,
-			backend.ErrorCodeTransient,
-			fmt.Sprintf("failed to create seccomp directory %q: %s", seccompDir, RedactToolSecrets(err.Error())),
-			"verify host directory permissions",
-			sanitizeToolError(err),
-		)
-	}
-	// Validate host path post-MkdirAll via storage.ValidateHostPath to prevent symlink escapes.
-	if _, err := dockerstorage.ValidateHostPath("seccompHostPath", seccompHostPath, dockerstorage.PathValidationOptions{}); err != nil {
+	if err := m.ensureBrowserNetwork(ctx, sandboxName, netName); err != nil {
 		return ToolsStatus{}, err
-	}
-	if err := dockerstorage.AtomicWriteFile(seccompHostPath, seccompBytes, 0o600); err != nil {
-		return ToolsStatus{}, backend.NewError(
-			intent.TargetLocal,
-			backend.ComponentRuntime,
-			backend.ErrorCodeTransient,
-			fmt.Sprintf("failed to write %q: %s", seccompHostPath, RedactToolSecrets(err.Error())),
-			"verify host filesystem permissions",
-			sanitizeToolError(err),
-		)
 	}
 
-	running, err := m.isBrowserRunning(ctx, sandboxName, browserName)
-	if err != nil {
-		return ToolsStatus{}, err
+	containerID := ""
+	if prevID != "" {
+		if info, ierr := m.inspectBrowser(ctx, sandboxName, prevID); ierr == nil && info.running && info.id == prevID && info.image == m.cfg.BrowserImage {
+			containerID = prevID
+		}
 	}
-	if !running {
+	if containerID == "" {
+		// A stale or foreign container with our name is removed; it can never be trusted.
+		if nonce == prevNonce && prevNonce != "" {
+			if nonce, err = newIdentityNonce(); err != nil {
+				return ToolsStatus{}, err
+			}
+			if launchSpec, err = m.buildBrowserCommandSpec(sandboxName, browserName, seccompContainerPath, netName, nonce); err != nil {
+				return ToolsStatus{}, err
+			}
+			if err := AuditBrowserCommandSpec(launchSpec); err != nil {
+				return ToolsStatus{}, err
+			}
+		}
 		_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
 		res, runErr := m.runner.Run(ctx, launchSpec)
 		if runErr != nil {
@@ -361,15 +394,52 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 				sanitizeToolError(runErr),
 			)
 		}
+		containerID = strings.TrimSpace(string(res.Stdout))
+		if !containerIDRegex.MatchString(containerID) {
+			_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
+			return ToolsStatus{}, policyViolation("docker run did not return a full 64-hex browser container id; refusing to bind the broker")
+		}
+		info, ierr := m.inspectBrowser(ctx, sandboxName, containerID)
+		if ierr != nil {
+			_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
+			return ToolsStatus{}, ierr
+		}
+		if !info.running || info.id != containerID || info.image != m.cfg.BrowserImage {
+			_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
+			return ToolsStatus{}, policyViolation(fmt.Sprintf("browser container identity mismatch after launch (running=%v image=%q)", info.running, info.image))
+		}
 	}
 
-	broker, actualEndpoint, err := m.initBroker(ctx, desired, ref)
+	broker, actualEndpoint, token, err := m.initBroker(ctx, desired, ref, sandboxName, containerID, nonce)
 	if err != nil {
+		_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
+		return ToolsStatus{}, err
+	}
+	// Identity check through the container-bound tunnel before anything is reported ready.
+	if err := broker.VerifyUpstream(ctx); err != nil {
+		_ = broker.Close()
+		_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
+		return ToolsStatus{}, backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentRuntime,
+			backend.ErrorCodePolicyViolation,
+			fmt.Sprintf("browser upstream identity verification failed: %s", RedactToolSecrets(err.Error())),
+			"the broker only fronts the managed headless-shell container; check the container and tunnel",
+			backend.ErrPolicyViolation,
+		)
+	}
+	placeholder, err := m.bindBrokerToken(ctx, ref.Key(), sandboxName, token)
+	if err != nil {
+		_ = broker.Close()
 		return ToolsStatus{}, err
 	}
 	if actualEndpoint != "" {
 		status.BrowserBrokerEndpoint = actualEndpoint
 	}
+	status.BrowserBrokerTokenPlaceholder = placeholder
+	status.BrowserReady = true
+	status.BrowserSandboxVerified = true
+	status.Message = buildToolsMessage(status)
 
 	m.mu.Lock()
 	if prev := m.tracked[ref.Key()]; prev != nil && prev.broker != nil && prev.broker != broker {
@@ -380,6 +450,9 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		sandboxName:      sandboxName,
 		browserContainer: browserName,
 		broker:           broker,
+		containerID:      containerID,
+		nonce:            nonce,
+		tokenPlaceholder: placeholder,
 	}
 	m.mu.Unlock()
 
@@ -477,7 +550,7 @@ func (m *Manager) wireGit(ctx context.Context, sandboxName, wsDir string) error 
 	return nil
 }
 
-func (m *Manager) buildBrowserCommandSpec(sandboxName, browserName, seccompContainerPath string) (dockerruntime.CommandSpec, error) {
+func (m *Manager) buildBrowserCommandSpec(sandboxName, browserName, seccompContainerPath, netName, nonce string) (dockerruntime.CommandSpec, error) {
 	dockerArgs := []string{
 		"run",
 		"-d",
@@ -489,15 +562,18 @@ func (m *Manager) buildBrowserCommandSpec(sandboxName, browserName, seccompConta
 		"--read-only",
 		"--tmpfs", DefaultBrowserTmpfsMount,
 		"--shm-size=" + DefaultBrowserShmSize,
+		"--pids-limit=" + DefaultBrowserPidsLimit,
+		"--memory=" + DefaultBrowserMemory,
+		"--memory-swap=" + DefaultBrowserMemory,
+		"--network=" + netName,
 		"-e", "HOME=/tmp",
 		"-e", "XDG_CACHE_HOME=/tmp",
+		"--init",
 		"--entrypoint", DefaultBrowserEntrypoint,
 		m.cfg.BrowserImage,
-		"--disable-gpu",
-		fmt.Sprintf("--remote-debugging-address=%s", DefaultHostBindIP),
-		fmt.Sprintf("--remote-debugging-port=%d", m.cfg.RawCDPPort),
-		fmt.Sprintf("--user-data-dir=%s", DefaultBrowserUserDataDir),
 	}
+	// socat launcher: unix socket -> Chromium --remote-debugging-pipe (no TCP DevTools listener).
+	dockerArgs = append(dockerArgs, BuildBrowserLauncherArgs(nonce, m.cfg.BrowserProxyServer)...)
 
 	if m.cfg.DirectDocker {
 		return dockerruntime.CommandSpec{
@@ -508,27 +584,188 @@ func (m *Manager) buildBrowserCommandSpec(sandboxName, browserName, seccompConta
 	return m.sandboxExecSpec(sandboxName, append([]string{m.cfg.DockerBinary}, dockerArgs...)...), nil
 }
 
-func (m *Manager) isBrowserRunning(ctx context.Context, sandboxName, browserName string) (bool, error) {
-	spec := m.dockerCommandSpec(sandboxName, "inspect", "-f", "{{.State.Running}}", browserName)
+type browserInspect struct {
+	id      string
+	running bool
+	image   string
+}
+
+// inspectBrowser reads the immutable id, running state and configured image of a container.
+func (m *Manager) inspectBrowser(ctx context.Context, sandboxName, ref string) (browserInspect, error) {
+	spec := m.dockerCommandSpec(sandboxName, "inspect", "-f", "{{.Id}}|{{.State.Running}}|{{.Config.Image}}", ref)
 	res, err := m.runner.Run(ctx, spec)
 	if err != nil {
-		combined := strings.ToLower(combineResult(res, err))
-		if strings.Contains(combined, "no such") || strings.Contains(combined, "not found") {
-			return false, nil
-		}
-		if res.ExitCode > 0 {
-			return false, nil
-		}
-		return false, backend.NewError(
+		return browserInspect{}, backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodeTransient,
-			fmt.Sprintf("failed to inspect browser container %q: %s", browserName, combineResult(res, err)),
+			fmt.Sprintf("failed to inspect browser container: %s", combineResult(res, err)),
 			"verify microVM docker daemon readiness",
 			sanitizeToolError(err),
 		)
 	}
-	return strings.EqualFold(strings.TrimSpace(string(res.Stdout)), "true"), nil
+	parts := strings.Split(strings.TrimSpace(string(res.Stdout)), "|")
+	if len(parts) != 3 {
+		return browserInspect{}, policyViolation("unexpected docker inspect output for browser container")
+	}
+	return browserInspect{id: parts[0], running: parts[1] == "true", image: parts[2]}, nil
+}
+
+func (m *Manager) trackedBrowserIdentity(key string) (string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if tr := m.tracked[key]; tr != nil {
+		return tr.containerID, tr.nonce
+	}
+	return "", ""
+}
+
+func newIdentityNonce() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate browser identity nonce: %w", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func browserNetworkName(sandboxName string) (string, error) {
+	name := sandboxName + "-bnet"
+	if len(name) > 63 {
+		name = strings.TrimRight(sandboxName[:58], "-") + "-bnet"
+	}
+	if !browserNetRegex.MatchString(name) {
+		return "", policyViolation(fmt.Sprintf("invalid browser network name %q", name))
+	}
+	return name, nil
+}
+
+// ensureBrowserNetwork creates the dedicated per-workload bridge (inter-container traffic
+// disabled) the browser container joins instead of the default bridge.
+func (m *Manager) ensureBrowserNetwork(ctx context.Context, sandboxName, netName string) error {
+	if _, err := m.runner.Run(ctx, m.dockerCommandSpec(sandboxName, "network", "inspect", netName)); err == nil {
+		return nil
+	}
+	res, err := m.runner.Run(ctx, m.dockerCommandSpec(sandboxName,
+		"network", "create", "--driver", "bridge",
+		"--opt", "com.docker.network.bridge.enable_icc=false",
+		netName))
+	if err != nil && !strings.Contains(strings.ToLower(combineResult(res, err)), "already exists") {
+		return backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentRuntime,
+			backend.ErrorCodeTransient,
+			fmt.Sprintf("failed to create browser network %q: %s", netName, combineResult(res, err)),
+			"verify microVM docker daemon readiness",
+			sanitizeToolError(err),
+		)
+	}
+	return nil
+}
+
+// stageSeccompProfile writes the host copy and proves the profile the Docker CLI will read is
+// byte-identical to the embedded W0-P08 profile and not writable by the agent uid.
+func (m *Manager) stageSeccompProfile(ctx context.Context, sandboxName, hostPath, cliPath string) error {
+	seccompBytes, err := EmbeddedSeccompProfile()
+	if err != nil {
+		return err
+	}
+	seccompDir := filepath.Dir(hostPath)
+	if err := m.cfg.EnsureDir(seccompDir); err != nil {
+		return backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentRuntime,
+			backend.ErrorCodeTransient,
+			fmt.Sprintf("failed to create seccomp directory %q: %s", seccompDir, RedactToolSecrets(err.Error())),
+			"verify host directory permissions",
+			sanitizeToolError(err),
+		)
+	}
+	if _, err := dockerstorage.ValidateHostPath("seccompHostPath", hostPath, dockerstorage.PathValidationOptions{}); err != nil {
+		return err
+	}
+	if err := dockerstorage.AtomicWriteFile(hostPath, seccompBytes, 0o600); err != nil {
+		return backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentRuntime,
+			backend.ErrorCodeTransient,
+			fmt.Sprintf("failed to write %q: %s", hostPath, RedactToolSecrets(err.Error())),
+			"verify host filesystem permissions",
+			sanitizeToolError(err),
+		)
+	}
+	sum := sha256.Sum256(seccompBytes)
+	want := hex.EncodeToString(sum[:])
+	if m.cfg.DirectDocker {
+		// The Docker CLI runs on the host and reads hostPath directly.
+		return nil
+	}
+	// In sbx mode the Docker CLI runs inside the microVM and reads cliPath there. It must be the
+	// read-only mount of the host tools dir (runtime phase) and match byte-for-byte.
+	res, err := m.runner.Run(ctx, m.sandboxExecSpec(sandboxName, "sha256sum", cliPath))
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(res.Stdout)), want+" ") {
+		return policyViolation(fmt.Sprintf("seccomp profile %q inside the sandbox is missing or does not match the embedded W0-P08 profile; mount %s read-only at %s", cliPath, seccompDir, SeccompVMDir))
+	}
+	for _, p := range []string{cliPath, filepath.Dir(cliPath)} {
+		// `test -w` exits 0 when the agent uid could modify it: that must fail.
+		if _, werr := m.runner.Run(ctx, m.sandboxExecSpec(sandboxName, "test", "-w", p)); werr == nil {
+			return policyViolation(fmt.Sprintf("seccomp path %q is writable by the sandbox user; it must be a read-only mount (NT-10)", p))
+		}
+	}
+	return nil
+}
+
+// bindBrokerToken hands the bearer token to the sbx credential proxy through stdin only. The
+// sandbox sees a kc-ph-* placeholder in BrokerTokenEnv; the proxy substitutes the real token in
+// request headers sent to BrokerHostAlias and nowhere else (W0-P03 §5.1, C-04).
+func (m *Manager) bindBrokerToken(ctx context.Context, key, sandboxName, token string) (string, error) {
+	spec := dockerruntime.CommandSpec{
+		Bin: m.cfg.SBXBinary,
+		Args: []string{
+			"secret", "set-custom", "--no-input",
+			"--sandbox", sandboxName,
+			"--host", BrokerHostAlias,
+			"--env", BrokerTokenEnv,
+			"--placeholder", "kc-ph-{rand}",
+			"--value-stdin",
+		},
+		Stdin: []byte(token),
+	}
+	res, err := m.runner.Run(ctx, spec)
+	if err != nil {
+		return "", backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentCredentials,
+			backend.ErrorCodeTransient,
+			fmt.Sprintf("failed to bind CDP broker token: %s", combineResult(res, err)),
+			"verify sbx secret set-custom support (sbx >= v0.54.0)",
+			sanitizeToolError(err),
+		)
+	}
+	ph := placeholderRegex.FindString(string(res.Stdout))
+	if ph == "" {
+		return "", policyViolation("sbx secret set-custom did not return a kc-ph-* placeholder for the broker token")
+	}
+	m.mu.Lock()
+	prev := ""
+	if tr := m.tracked[key]; tr != nil {
+		prev = tr.tokenPlaceholder
+	}
+	m.mu.Unlock()
+	if prev != "" && prev != ph {
+		_ = m.unbindBrokerToken(ctx, sandboxName, prev)
+	}
+	return ph, nil
+}
+
+func (m *Manager) unbindBrokerToken(ctx context.Context, sandboxName, placeholder string) error {
+	if !placeholderRegex.MatchString(placeholder) {
+		return nil
+	}
+	_, err := m.runner.Run(ctx, dockerruntime.CommandSpec{
+		Bin:  m.cfg.SBXBinary,
+		Args: []string{"secret", "rm", "-f", "--no-input", "--sandbox", sandboxName, "--placeholder", placeholder},
+	})
+	return sanitizeToolError(err)
 }
 
 func (m *Manager) removeBrowserContainer(ctx context.Context, sandboxName, browserName string) error {
@@ -559,22 +796,36 @@ func (m *Manager) hasTrackedBrowser(key string) bool {
 }
 
 func (m *Manager) cleanupBrowser(ctx context.Context, key, sandboxName, browserName string, removeContainer bool) error {
+	placeholder := ""
 	m.mu.Lock()
-	if tr := m.tracked[key]; tr != nil && tr.broker != nil {
-		_ = tr.broker.Close()
-		tr.broker = nil
+	if tr := m.tracked[key]; tr != nil {
+		if tr.broker != nil {
+			_ = tr.broker.Close()
+			tr.broker = nil
+		}
+		placeholder = tr.tokenPlaceholder
+		tr.tokenPlaceholder, tr.containerID, tr.nonce = "", "", ""
 	}
 	m.mu.Unlock()
+	if placeholder != "" {
+		_ = m.unbindBrokerToken(ctx, sandboxName, placeholder)
+	}
 	if !removeContainer {
 		return nil
 	}
-	return m.removeBrowserContainer(ctx, sandboxName, browserName)
+	if err := m.removeBrowserContainer(ctx, sandboxName, browserName); err != nil {
+		return err
+	}
+	if netName, err := browserNetworkName(sandboxName); err == nil {
+		_, _ = m.runner.Run(ctx, m.dockerCommandSpec(sandboxName, "network", "rm", netName))
+	}
+	return nil
 }
 
-func (m *Manager) initBroker(ctx context.Context, desired *intent.OpenClawIntent, ref backend.WorkloadRef) (*CDPBroker, string, error) {
+func (m *Manager) initBroker(ctx context.Context, desired *intent.OpenClawIntent, ref backend.WorkloadRef, sandboxName, containerID, nonce string) (*CDPBroker, string, string, error) {
 	token, err := NewBrokerToken()
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 
 	var allowedTargetHosts []string
@@ -585,41 +836,56 @@ func (m *Manager) initBroker(ctx context.Context, desired *intent.OpenClawIntent
 	}
 
 	hosts := m.cfg.AllowedBrokerHosts
-	if len(hosts) == 0 && m.cfg.BrokerPort > 0 {
+	if len(hosts) == 0 {
 		hosts = []string{
 			fmt.Sprintf("%s:%d", DefaultHostBindIP, m.cfg.BrokerPort),
 			fmt.Sprintf("localhost:%d", m.cfg.BrokerPort),
+			// Requests from the sandbox arrive through the sbx proxy with this Host.
+			fmt.Sprintf("%s:%d", BrokerHostAlias, m.cfg.BrokerPort),
 		}
 	}
 
-	resolver := m.cfg.Resolver
-	if resolver == nil {
-		resolver = NetHostResolver{}
-	}
-
 	policy := BrokerPolicy{
-		SessionID:               ref.Key(),
-		BearerToken:             token,
-		AllowedHosts:            hosts,
-		AllowedOrigins:          m.cfg.AllowedBrokerOrigins,
+		SessionID:      ref.Key(),
+		BearerToken:    token,
+		AllowedHosts:   hosts,
+		AllowedOrigins: m.cfg.AllowedBrokerOrigins,
+		// The real BrowserContext id is minted by Chromium on first browser connection;
+		// all context-scoped commands fail closed until then.
+		ProvisionBrowserContext: true,
 		AllowedTargetHosts:      allowedTargetHosts,
-		SessionBrowserContextID: ref.Key(),
-		Resolver:                resolver,
+		Resolver:                m.cfg.Resolver,
 	}
 
-	upstream := fmt.Sprintf("%s:%d", DefaultHostBindIP, m.cfg.RawCDPPort)
-	broker, err := NewCDPBroker(upstream, policy)
+	tunnelArgs, err := BuildBrowserTunnelArgs(containerID, nonce)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
+	}
+	var tunnelSpec dockerruntime.CommandSpec
+	if m.cfg.DirectDocker {
+		tunnelSpec = dockerruntime.CommandSpec{Bin: m.cfg.DockerBinary, Args: tunnelArgs}
+	} else {
+		tunnelSpec = m.sandboxExecSpec(sandboxName, append([]string{m.cfg.DockerBinary}, tunnelArgs...)...)
+	}
+	if err := AuditBrowserTunnelSpec(tunnelSpec, containerID, nonce); err != nil {
+		return nil, "", "", err
+	}
+
+	broker, err := NewCDPBroker(BrokerUpstream{
+		Dial:           tunnelDialer(m.cfg.StreamStarter, tunnelSpec, containerID, nonce),
+		VerifyIdentity: ExpectBrowserIdentity(),
+	}, policy)
+	if err != nil {
+		return nil, "", "", err
 	}
 
 	if !m.cfg.StartBrokerServer {
-		return broker, "", nil
+		return broker, "", token, nil
 	}
 
 	endpoint, err := broker.Start(ctx, m.cfg.BrokerPort)
 	if err != nil {
-		return nil, "", backend.NewError(
+		return nil, "", "", backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodeTransient,
@@ -628,7 +894,7 @@ func (m *Manager) initBroker(ctx context.Context, desired *intent.OpenClawIntent
 			sanitizeToolError(err),
 		)
 	}
-	return broker, endpoint, nil
+	return broker, endpoint, token, nil
 }
 
 func (m *Manager) dockerCommandSpec(sandboxName string, dockerArgs ...string) dockerruntime.CommandSpec {
@@ -681,6 +947,9 @@ func (m *Manager) validateBinaries() error {
 	}
 	if err := validateAllowedBinary("dockerBinary", m.cfg.DockerBinary, DefaultDockerBinary); err != nil {
 		return err
+	}
+	if !m.cfg.DirectDocker && !IsAllowedInnerDockerBinary(m.cfg.DockerBinary) {
+		return policyViolation(fmt.Sprintf("dockerBinary %q inside the sbx microVM must be one of docker, /usr/bin/docker, /usr/local/bin/docker (C-01)", m.cfg.DockerBinary))
 	}
 	return nil
 }
@@ -759,7 +1028,14 @@ func (m *Manager) resolveSeccompPaths(sandboxName string) (hostPath, containerPa
 
 	containerPath = strings.TrimSpace(m.cfg.SeccompContainerPath)
 	if containerPath == "" {
-		containerPath = hostPath
+		if m.cfg.DirectDocker {
+			containerPath = hostPath // Docker CLI runs on the host
+		} else {
+			containerPath = SeccompVMDir + "/" + SeccompProfileFileName // read-only mount in the microVM
+		}
+	}
+	if err := validateSeccompProfilePath(containerPath, !m.cfg.DirectDocker); err != nil {
+		return "", "", err
 	}
 	return hostPath, containerPath, nil
 }

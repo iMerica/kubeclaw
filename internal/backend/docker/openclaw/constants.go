@@ -36,6 +36,11 @@ const (
 	// OpenClawNodeBinary is the Node.js binary invoked inside the sandbox.
 	OpenClawNodeBinary = "node"
 
+	// DefaultBrowserBrokerSandboxEndpoint is the host CDP broker as reached from inside the sbx
+	// microVM (host.docker.internal via the sbx proxy, W0-P03 §5). The bearer token is never
+	// written here or to openclaw.json; the sandbox only holds a kc-ph-* placeholder.
+	DefaultBrowserBrokerSandboxEndpoint = "http://host.docker.internal:9443"
+
 	// OpenClawEntrypointScript is the upstream OpenClaw entrypoint inside the image.
 	OpenClawEntrypointScript = "/app/dist/index.js"
 )
@@ -106,7 +111,7 @@ func validateSBXBinary(raw string) (string, error) {
 	if bin == "" {
 		bin = DefaultSBXBinary
 	}
-	if strings.HasPrefix(bin, "-") || strings.ContainsAny(bin, "\x00\n\r") {
+	if strings.TrimSpace(raw) != raw || strings.HasPrefix(bin, "-") || strings.ContainsAny(bin, "\x00\n\r\t ") {
 		return "", backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
@@ -116,14 +121,13 @@ func validateSBXBinary(raw string) (string, error) {
 			intent.ErrValidation,
 		)
 	}
-	base := strings.ToLower(filepath.Base(bin))
-	switch base {
-	case "sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "csh", "tcsh", "cmd", "cmd.exe", "powershell", "pwsh":
+	// Allowlist, not a shell denylist: only a binary named exactly "sbx" may be executed.
+	if base := filepath.Base(bin); base != DefaultSBXBinary {
 		return "", backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodePolicyViolation,
-			fmt.Sprintf("shell execution (%q) is forbidden (C-01)", base),
+			fmt.Sprintf("sbx binary base name %q must be %q; shells and arbitrary binaries are forbidden (C-01)", base, DefaultSBXBinary),
 			"invoke sbx directly via argv slices",
 			backend.ErrPolicyViolation,
 		)

@@ -109,8 +109,127 @@ go test ./internal/backend/docker/...
   - `openclaw` package renders `openclaw.json` exclusively via `internal/openclaw.Render` (`protocol: 4`, `device-ed25519`, no `dangerouslyDisableDeviceAuth`, no wildcard origins) and persists it atomically via `dockerstorage.AtomicWriteFile` into the validated `/home/node/.openclaw` host mount (`ADR-011`).
   - Launches and supervises `node /app/dist/index.js gateway` strictly via argv-only `CommandRunner`/`ProcessStarter` commands (zero `sh -c`, `C-01`), supports Schema `v3` supervising kit generation/validation/packing (`sbx kit validate`/`pack`), auto-recovers across `sbx stop`/`start` via `EnsureRunning`, enforces `127.0.0.1:18789`-only bindings, and exposes structured secret-free health via pluggable `HealthProber` (`ExecHealthProber` + `RedactSecrets` + `ScanZeroSecrets`).
   - `tools` package wires `shell`/`git` strictly per `intent.ToolsIntent` (`tools` all disabled => zero commands launched) and isolates `browser` in a separate digest-pinned `chromedp/headless-shell@sha256:...` container invoked via `--entrypoint /headless-shell/headless-shell` (`--user 1000:1000`, `--cap-drop=ALL`, `--security-opt no-new-privileges`, `--security-opt seccomp=seccomp-chromium.json`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=256m`, `--shm-size=512m`, zero `--no-sandbox`, zero `/workspace`/`/home/node/.openclaw`/`docker.sock`/secret mounts, raw `:9222` never published), verified before execution by `AuditBrowserCommandSpec` (`NT-10`).
-  - Implemented `:9443` `CDPBroker` + pure Go `BrokerEvaluator` (`NT-11`): fail-closed constant-time bearer auth, strict `Host`/`Origin` allowlisting, `http`/`https` scheme allowlist (blocking `file`/`chrome`/`devtools`/`view-source`/`javascript`/`data`/`about`), SSRF IP/CIDR blocklist (loopback, unspecified, metadata/link-local, RFC 1918, CGNAT, ULA, IPv4-mapped IPv6, NAT64, non-canonical numeric host obfuscations, internal hostnames, and pluggable DNS resolution), and CDP JSON-RPC method denylist (`DOM.setFileInputFiles`, `Browser.setDownloadBehavior`, `Page.setDownloadBehavior`, `Security.setIgnoreCertificateErrors`, `Security.setOverrideCertificateErrors`, non-`http(s)` `Target.createTarget`/`Page.navigate`, cross-session `browserContextId`).
+  - Implemented `:9443` `CDPBroker` + pure Go `BrokerEvaluator` (`NT-11`): fail-closed constant-time bearer auth, strict `Host`/`Origin` allowlisting, `http`/`https` scheme allowlist (blocking `file`/`chrome`/`devtools`/`view-source`/`javascript`/`data`/`about`), SSRF IP/CIDR blocklist (loopback, unspecified, metadata/link-local, RFC 1918, CGNAT, ULA, IPv4-mapped IPv6, NAT64, non-canonical numeric host obfuscations, internal hostnames, and pluggable DNS resolution), and a default-deny CDP JSON-RPC method allowlist with per-session BrowserContext scoping (superseded details in Revision 2).
 - **Unresolved risks**:
   - Live `sbx` daemon and microVM `dockerd` + headless Chromium integration execution is deferred to `W3-P07` on a host with `sandboxd`, Docker login, and hardware virtualization (sandboxed unit tests use fake command runners and in-memory `net.Pipe` HTTP/WebSocket pairs).
 - **Follow-up phase IDs**:
   - `W3-P06`, `W3-P07`
+
+## Revision 2
+
+Addresses every item in `docs/roadmap/evidence/W3-W4-open-review-findings.md`, section "Board #65 from `rev-w3-p05`". The previous worker stopped mid-fix; this revision reconciled the broken state (`MaterializeSupervisingKit` keeps the safer `ensureDir func(string) error` signature, so the test now passes a closure; the half-rewritten `audit.go` is finished as an allowlist).
+
+### Checklist
+
+- [x] Findings 1-7 (blocking) fixed, each with negative tests using the reviewer's payloads.
+- [x] Findings 8-10 (non-blocking) fixed with tests.
+- [x] `seccomp-chromium.json` unchanged (byte-identical to `W0-P08`).
+- [x] `go build`, `go vet`, `go test -race -count=1` pass on `./internal/backend/docker/...`.
+
+### Finding -> fix -> test
+
+| # | Fix | Tests |
+|---|-----|-------|
+| 1 | WS upgrades accept only `GET /devtools/{browser,page}/<id>` where `<id>` is one `isSafeTargetID` segment (no trimming). Whitespace, control bytes, `..`, `\`, any `%` in the raw path, and any query are rejected. `Sec-WebSocket-Key` must be a 16-byte base64 value. Only the canonical path and validated key are written to the upstream handshake. | `TestRev2Finding1WebSocketCRLFSmugglingLive` (reviewer's `%0d%0a` payload through the live broker; upstream sees zero requests), `TestSecurityReviewRegressionsBroker/ws_*` |
+| 2 | WebSocket is detected across all `Upgrade` header values and comma tokens. Plain HTTP to `/devtools/*` and any `Upgrade` header on HTTP routes are rejected. `Director` strips `Authorization`, `Proxy-Authorization`, `Cookie`, `Upgrade`, `Connection`, `Sec-WebSocket-*`. The request body is never forwarded. | `TestRev2Finding2NoReverseProxyTunnelLive` (`Upgrade: foo, websocket` and duplicate `Upgrade` headers land in the filtering relay; Director strip check), `TestSecurityReviewRegressionsBroker` |
+| 3 | `/json/new` is PUT only. The raw query is unescaped once with Chromium semantics (`PathUnescape`, no `+` to space), the decoded string is validated as the whole URL, and only a fully percent-encoded copy of that exact string is forwarded. In session-scoped mode `/json/new` is denied outright, because it opens targets in the shared default context. Queries on other routes are rejected. | `TestRev2Finding3JSONNewCanonicalForwarding` (reviewer's `?http://169.254.169.254/...&url=https://example.com` and `?javascript:...&url=...`, double-encoded authority tricks, GET/POST rejection, live upstream request line check) |
+| 4 | Token-level decoder rejects case-insensitive duplicate keys at every level (including `\u`-escaped keys), trailing data, non-object payloads, and unknown top-level keys. `id` must be an integer. Inspected methods have exact params key allowlists. Only canonical re-marshaled JSON is forwarded. | `TestRev2Finding4StrictJSONCanonical` (both reviewer payloads), `TestSecurityReviewRegressionsBroker` |
+| 5 | Default-deny CDP method allowlist (exact case); `Target.sendMessageToTarget`, `Target.attach*`, `Target.getTargets`, `Target.setAutoAttach`, `Target.*BrowserContext`, file chooser, Fetch/Network interception, Extensions, Browser permissions, IO, SystemInfo, Tracing, cookie dumps are all unlisted. With `ProvisionBrowserContext` (set by `Manager`), the broker creates a dedicated BrowserContext upstream on the first browser connection; `Target.createTarget` gets that `browserContextId` injected when omitted, a foreign or non-string value is rejected, and every context-scoped command fails closed until provisioning succeeds. Targets created via `Target.createTarget` are recorded as owned from the upstream response; foreign `targetId`/`sessionId`, `/json`, `/json/list`, and unowned `/json/{activate,close}/*` and `/devtools/page/*` are rejected. | `TestRev2Finding5AllowlistAndContextIsolation` (live provisioning, injection, ownership), `TestSecurityReviewRegressionsBroker` |
+| 6 | `Manager` defaults `Resolver` to `NetHostResolver{}`; DNS failure, empty answers, or any private answer fail closed. Leading-zero octets with `8`/`9`, `::ffff:0:0:0/96`, `2001::/32`, `fec0::/10` are blocked. URLs are not trimmed; whitespace, control, backslash and non-ASCII bytes and `%`/`@` in the raw authority are rejected (closes `net/url` vs GURL host differentials). | `TestRev2Finding6SSRFHardening`, `TestNT11BrokerEvaluatorFailClosedPolicy` |
+| 7 | Host binary allowlisted to `docker`/`sbx`; inside `sbx exec` only `docker`, `/usr/bin/docker`, `/usr/local/bin/docker` (agent-writable paths like `/workspace/docker` rejected, also in `Manager.validateBinaries`). Pre-image flags parsed via allowlist with `=`/space forms, duplicates rejected (no last-wins), attached short flags and every unlisted flag rejected; image must be the first positional and digest-pinned. Post-image Chromium args are an allowlist (`--disable-gpu`, `--headless`, `--no-first-run`, exact `--remote-debugging-address=127.0.0.1`, `--remote-debugging-port=9222`, `--user-data-dir=/tmp/...`); positional args, Docker flags after the image, and all sandbox-weakening forms are rejected. `--tmpfs` options allowlisted. | `TestNT10BrowserStaticArgvAuditNegativeCases`, `TestSecurityReviewRegressionsAuditAndManager` (every reviewer bypass form), `TestRev2Finding7StaticAuditExtra` |
+| 8 | `parsePortString` parses `[::]:p->p`, `p->p`, `:p->p` (implicit host = `0.0.0.0`) instead of dropping them; unparseable entries fail the whole inspect parse. | `TestRev2Finding8PortParsingFailClosed`, `TestSecurityReviewRegressionsOpenClaw` |
+| 9 | All wrapped errors in `launcher.go`, `kit.go`, `probe.go`, `tools/manager.go` go through `RedactSecrets`/`sanitizeError`; bare `kc-cdp-<hex>` tokens are redacted. `SBXBinary` is an allowlist (base name exactly `sbx`, no whitespace/control bytes) in launcher, probe and kit. | `TestRev2Finding9BinaryAllowlistAndRedaction`, `TestSecurityReviewRegressionsOpenClaw`, `TestSecurityReviewRegressionsAuditAndManager` |
+| 10 | `Render` uses container port 18789; the spawned gateway handle is stopped on startup timeout; `docker rm -f` runs only when a browser was tracked; `seccomp-chromium.json` is staged under `<BaseDir>/<sandbox>/tools/` (outside agent-writable `/home/node/.openclaw`) and checked with `ValidateHostPath`. | `TestRev2Finding10StartupTimeoutStopsHandle`, `TestSecurityReviewRegressionsOpenClaw`, `TestSecurityReviewRegressionsAuditAndManager` |
+
+### Commands and results
+
+- `go build ./internal/backend/docker/...`: PASS
+- `go vet ./internal/backend/docker/...`: PASS
+- `go test -race -count=1 ./internal/backend/docker/...`: PASS (`credential`, `network`, `openclaw`, `runtime`, `storage`, `tools`)
+
+### Residual risks (documented, not closed here)
+
+- **DNS rebinding / redirect TOCTOU**: superseded and corrected in Revision 3 (the earlier text understated page-JS reach).
+- **Context provisioning is untested against real Chromium**: `Target.createBrowserContext` provisioning, injection and `targetId` ownership tracking are verified against a fake upstream only. If Chromium restarts, the provisioned context id goes stale and context-scoped commands fail (closed) until the broker is recreated.
+- **Clients must use the broker path**: superseded by Revision 3; the broker answers `/json/version` itself with `webSocketDebuggerUrl = ws://<broker host>/devtools/browser/kubeclaw`.
+- Live `sbx` + microVM `dockerd` + headless Chromium execution remains deferred to `W3-P07`.
+
+## November 26 resumption
+
+The broker now returns its authenticated listener in Chromium's version discovery response. The Docker tools race tests passed. A live offline kit check against sbx v0.54.0 rejected the YAML produced by the W3-P01 renderer. The validator rejected schema, baseKit, image, entrypoint, ports, mounts and policies as top-level fields. A representative browser workflow and authenticated transport between the OpenClaw Gateway and the isolated Chromium container still require live proof. W3-P06 and W3-P07 remain pending.
+
+## Revision 3
+
+Coordinator follow-up after a PASS security review: nine non-blocking items that broke "Representative OpenClaw workflow succeeds" or made status dishonest. Status stays `review`.
+
+### Topology (items 1, 2, 9)
+
+```
+OpenClaw (sbx microVM)
+  -> HTTP proxy gateway.docker.internal:3128 (sbx; swaps kc-ph-* placeholder for the real token, header only, host.docker.internal only)
+  -> host 127.0.0.1:9443 CDP broker (policy filter, Host allowlist includes host.docker.internal:9443)
+  -> `sbx exec --no-input <sb> docker exec -i <64-hex container id> socat STDIO UNIX-CONNECT:/tmp/kubeclaw-<nonce>.sock`
+  -> in-container socat launcher -> fresh Chromium with `--remote-debugging-pipe` (fds 3/4); no TCP DevTools listener exists
+```
+
+The broker no longer dials anything on the host, and there is nothing to dial: Chromium has no TCP DevTools port (see "Addendum: pipe transport" below). `NewCDPBroker` requires a `BrokerUpstream{Dial, VerifyIdentity}` with no default. The tunnel is bound to the container by its immutable ID and to the launch by a 32-hex nonce in the socket name; on every new pipe the broker checks `Browser.getVersion` reports `HeadlessChrome/*` before relaying or provisioning. The Manager also checks `docker run` returned a full container id and that `docker inspect` shows that id running the pinned image.
+
+### Item -> fix -> test
+
+| # | Fix | Tests |
+|---|-----|-------|
+| 1 | Container-id-bound `docker exec -i <id> socat STDIO UNIX-CONNECT:<nonce socket>` tunnel (`stream.go`, `BuildBrowserTunnelArgs`, `AuditBrowserTunnelSpec` re-run on every dial); `Browser.getVersion` identity check on every pipe before relay/provision; container id and image re-inspected after launch; identity failure removes the container. | `TestRev3Item1ForeignUpstreamRefused` (desktop Chrome, empty and look-alike products get 502 with zero relayed frames and no context; Manager tunnel argv pinned; Manager foreign upstream fails closed; TCP, wrong-socket, wrong-nonce and shell tunnel variants rejected) |
+| 2 | Token delivered with `sbx secret set-custom --sandbox <sb> --host host.docker.internal --env KUBECLAW_BROWSER_BROKER_TOKEN --placeholder kc-ph-{rand} --value-stdin`, token on stdin only (C-04 / ADR-009, same path as `credential`). The sandbox and `ToolsStatus` see only the placeholder; the sbx proxy injects the real token into request headers bound for the broker host (W0-P03 §5.1). Rotated per reconcile, previous placeholder removed, removed on disable/Delete. The launcher's default `BrowserBrokerEndpoint` is `http://host.docker.internal:9443`. Not in `openclaw.json`: that file lives on the persisted `/home/node/.openclaw` mount (backups, snapshots, agent-readable), and the placeholder approach means no cleartext token ever enters the VM. | `TestRev3Item2TokenDeliveredViaCredentialProxy`, `TestRev3BrokerEndpointAndNoTokenInConfig` |
+| 3 | `BrowserReady`/`BrowserSandboxVerified` set only after launch, inspect, identity verification and token binding. Dry-run reports neither and runs zero commands. | `TestRev3Item3StatusHonesty` |
+| 4 | Seccomp path must be absolute, clean, named `seccomp-chromium.json`, outside agent-writable trees; in sbx mode exactly `/opt/kubeclaw/seccomp-chromium.json`. Before launch the Manager runs `sha256sum` in the sandbox (must equal the embedded W0-P08 hash) and `test -w` on file and dir (must fail, since `sbx exec` runs as the agent uid 1000). Relative overrides rejected. | `TestRev3StaticAuditAdditions` (seccomp cases, hash mismatch, writable, relative override) |
+| 5 | `--user` requires `uid:gid`, both non-zero numerics. | `TestRev3StaticAuditAdditions` (`1000`, `1000:0`, `node:node`) |
+| 6 | Host syntax check: RFC 1123 labels, 253/63 limits, and WHATWG IPv4 semantics (numeric last label must be a canonical dotted quad). | `TestRev3Item6NumericHosts` (resolver returns a public IP so only syntax can reject) |
+| 7 | `--pids-limit=512 --memory=1g --memory-swap=1g` added and required exactly by the audit. | `TestRev3StaticAuditAdditions` |
+| 8 | Flat sessions supported: `Target.attachToTarget` only with `flatten:true` on an owned target; the returned `sessionId` is registered as owned from the upstream response; `Target.detachFromTarget` only on owned sessions; any other `sessionId` rejected. | `TestRev3Item8FlatSessions` (unit + live create/attach/command/detach) |
+| 9 | Browser joins a dedicated per-workload bridge `<sb>-bnet` (ICC disabled) instead of the default bridge; host/container/bridge networks rejected by audit. Chromium is forced through the egress proxy for every request: `--proxy-server=http://gateway.docker.internal:3128`, `--proxy-bypass-list=<-loopback>` (removes the implicit loopback bypass, so page JS to `127.0.0.1:9222` or a bridge/VM address goes to the policy-enforcing proxy instead of directly), `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`. All are required by the audit. | `TestRev3StaticAuditAdditions` (network and proxy cases) |
+
+### Commands and results
+
+- `go build ./internal/backend/docker/...`: PASS
+- `go vet ./internal/backend/docker/...`: PASS
+- `go test -race -count=1 ./internal/backend/docker/...`: PASS (all 6 packages)
+
+### Residual risks and W3-P07 live checks (corrected)
+
+- **Page JS is attacker-controllable.** `Runtime.evaluate`, `Runtime.callFunctionOn` and `Page.reload{scriptToEvaluateOnLoad}` run arbitrary script, which can navigate or `fetch` anywhere the browser network stack reaches; a 302 does the same. The W4-P05 reviewer proved live on Chromium 159 that this reaches a loopback `127.0.0.1:9222` DevTools listener and yields full browser-wide CDP (`Target.createTarget file:///etc/passwd` returned the file); Chromium accepts a DevTools WS whose Origin equals Host, so `--remote-allow-origins` does not help. That escape is now closed structurally: no TCP DevTools listener exists (pipe transport, addendum below). What remains reachable from page JS is intra-VM addresses such as the bridge gateway (an OpenClaw Gateway on `0.0.0.0:18789`); the forced proxy plus dedicated bridge mitigate that, and it is only as strong as Chromium honoring `<-loopback>` for every request type and the proxy denying loopback and private targets.
+- **Not closed in this phase:** the browser container can still route directly to the VM bridge gateway if Chromium bypasses the proxy (a bug or an unproxied protocol); blocking that needs iptables in the VM or an `--internal` network plus an in-network proxy (runtime/network phases).
+- **Proxy CA:** forced-proxy HTTPS needs Chromium to trust the Docker Sandboxes Proxy CA; headless-shell with a read-only rootfs and `HOME=/tmp` does not trust it yet. Until W3-P07 provisions it, HTTPS browsing fails closed.
+- **DNS rebinding / 3xx TOCTOU** at the broker remains a time-of-check control; connect-time enforcement is the proxy.
+- **Seccomp mount:** the Manager fails closed unless `/opt/kubeclaw/seccomp-chromium.json` in the VM matches and is not writable by uid 1000. Providing that read-only mount of `<BaseDir>/<sb>/tools/` is a runtime/storage change (outside ownership); until then a live launch refuses to start the browser.
+- **Unverified assumptions for W3-P07:** see the addendum list below; also the sbx proxy forwards WebSocket upgrades to `host.docker.internal:9443` and substitutes the placeholder on them; `gateway.docker.internal` resolves inside the nested container; `sbx exec` passes stdin to `sha256sum`/`test`.
+- **Composition (W3-P06):** `credential.Backend.BindCredentials` prunes sandbox-scoped custom secrets not in its plan, which would drop the broker token; tools must reconcile after credentials or the credential backend must preserve `KUBECLAW_BROWSER_BROKER_TOKEN`. A network allow rule for `host.docker.internal:9443` is required. OpenClaw must send `Authorization: Bearer $KUBECLAW_BROWSER_BROKER_TOKEN` on broker requests; `internal/openclaw` (not owned here) has no field for that yet.
+- **Client support:** raw CDP clients that use `Target.createTarget` plus flat `Target.attachToTarget` work. `puppeteer.connect` and Playwright `connectOverCDP` are not supported: they need `Target.setDiscoverTargets`, `Target.setAutoAttach` and `Target.getTargets`/`getBrowserContexts`, which enumerate foreign contexts unless upstream events are filtered per context (follow-up).
+- **Session lifetime:** every broker WebSocket gets a fresh pipe, and the launcher starts a fresh Chromium for it (`fork,max-children=1`), so context, owned targets and owned sessions reset per connection. Only one CDP client is served at a time (a second gets 409).
+
+### Addendum: pipe transport (mandatory item 9 follow-up)
+
+The coordinator's addendum made "no TCP DevTools listener" mandatory after the W4-P05 reviewer's live proof. I reconsidered and implemented the pipe approach using only the pinned image (my earlier "not feasible" note was wrong: the image's own socat can own Chromium's fds 3/4 without a shell).
+
+- **Launcher:** `--entrypoint socat` (plus `--init`) with exactly two arguments:
+  - `UNIX-LISTEN:/tmp/kubeclaw-<nonce>.sock,fork,max-children=1,mode=600,unlink-early`
+  - `EXEC:/headless-shell/headless-shell --remote-debugging-pipe --disable-gpu --no-first-run --user-data-dir=/tmp/chrome-session --proxy-server=http\://gateway.docker.internal\:3128 --proxy-bypass-list=<-loopback> --force-webrtc-ip-handling-policy=disable_non_proxied_udp,fdin=3,fdout=4`
+
+  socat `EXEC` uses execvp (no shell). Each connection starts a fresh Chromium wired to the connection through fds 3/4. The socket is `0600`, owned by uid 1000 on the container's private `/tmp` tmpfs, and reachable only through `docker exec -i <id>`.
+- **Broker:** speaks Chromium's NUL-delimited pipe framing upstream. It only ever forwards canonical JSON, which escapes NUL, so a client cannot inject frames. No HTTP reaches Chromium at all: the broker answers `/json/version` itself and returns 403 for every other `/json*` route and for `/devtools/page/*` (use flat sessions).
+- **Audit:**
+  - Forbids `--remote-debugging-port`, `--remote-debugging-address`, `--remote-allow-origins` and `--remote-debugging-socket-name`, in any case or dash form.
+  - Requires exactly one `--remote-debugging-pipe` and exactly `--proxy-bypass-list=<-loopback>`.
+  - Pins the launcher shape: UNIX-LISTEN only (no TCP-LISTEN), socket mode, `max-children=1`, `EXEC` (not `SYSTEM`), `fdin=3,fdout=4`, and no extra socat options.
+  - Accepts only a conservative character set in the EXEC string, with `:`/`,` backslash-escaped.
+- **Tests:**
+  - `TestRev3PipeNoTCPDevToolsListener`: every TCP DevTools flag form, launcher-shape bypasses, `<-loopback>` dropped or weakened, plus a check that the Manager's real launch argv contains the pipe flag and `<-loopback>` and no `9222`/`TCP`/`remote-debugging-port|address`/`remote-allow-origins`.
+  - `TestRev3PipeBrokerBehavior`: no HTTP or page request dials the pipe, a second client gets 409, and NUL injection stays escaped.
+  - `TestRev3Item1ForeignUpstreamRefused`: updated for the pipe tunnel.
+- **Commands:** `go build`, `go vet`, `go test -race -count=1 ./internal/backend/docker/...` all PASS (6 packages).
+
+**W3-P07 blocking gate (must pass live before W3-P05 can be marked complete):**
+1. **Launcher works:** the pinned headless-shell image's socat accepts the launcher address syntax (backslash-escaped `:`/`,` in `EXEC`, `fdin=3,fdout=4`, `max-children`), and Chromium starts with the pipe under `seccomp-chromium.json`, `--read-only` and uid 1000.
+2. **No listener:** `ss -ltn` / `/proc/net/tcp` inside the browser container show no listener at all.
+3. **Reviewer's attack reproduced and failing:** through the broker, `Runtime.evaluate` `location.href='http://127.0.0.1:9222/json/version'`, `fetch('http://127.0.0.1:9222/json/version')`, `new WebSocket(<any 127.0.0.1:9222 debugger URL>)` and a 302 to `127.0.0.1:9222` must all fail. A `Target.createTarget` with `file:///etc/passwd` must be denied by the broker.
+4. **Proxy denies loopback and intra-VM:** with `<-loopback>`, page `fetch` to `127.0.0.1:<any>`, the bridge gateway and `:18789` are sent to the sbx proxy and denied.
+5. **Tunnel works:** `docker exec -i <id> socat STDIO UNIX-CONNECT:<socket>` yields a working CDP pipe session.

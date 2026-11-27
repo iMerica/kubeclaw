@@ -78,9 +78,9 @@ func MaterializeSupervisingKit(
 				intent.TargetLocal,
 				backend.ComponentRuntime,
 				backend.ErrorCodeTransient,
-				fmt.Sprintf("failed to create kit directory %q: %v", cleanKitDir, err),
+				fmt.Sprintf("failed to create kit directory %q: %s", cleanKitDir, RedactSecrets(err.Error())),
 				"verify host directory permissions",
-				err,
+				sanitizeError(err),
 			)
 		}
 	}
@@ -91,9 +91,9 @@ func MaterializeSupervisingKit(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodeTransient,
-			fmt.Sprintf("failed to write kit manifest %q: %v", specPath, err),
+			fmt.Sprintf("failed to write kit manifest %q: %s", specPath, RedactSecrets(err.Error())),
 			"verify host filesystem permissions",
-			err,
+			sanitizeError(err),
 		)
 	}
 

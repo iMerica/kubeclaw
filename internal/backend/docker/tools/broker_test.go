@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -289,67 +288,8 @@ func TestNT11BrokerEvaluatorFailClosedPolicy(t *testing.T) {
 }
 
 func TestNT11LiveCDPBrokerHTTPAndWebSocketFiltering(t *testing.T) {
-	var (
-		mu             sync.Mutex
-		upstreamHTTP   []string
-		upstreamFrames []string
-	)
-
-	// Mock raw Chromium 127.0.0.1:9222 HTTP + WebSocket endpoint over in-memory net.Pipe.
-	upstreamLn := newPipeListener("127.0.0.1:9222")
-	upstreamSrv := &http.Server{
-		ReadHeaderTimeout: 5 * time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			upstreamHTTP = append(upstreamHTTP, r.Method+" "+r.URL.RequestURI())
-			mu.Unlock()
-
-			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-				hj, ok := w.(http.Hijacker)
-				if !ok {
-					http.Error(w, "no hijack", http.StatusInternalServerError)
-					return
-				}
-				conn, rw, err := hj.Hijack()
-				if err != nil {
-					return
-				}
-				defer func() { _ = conn.Close() }()
-				key := r.Header.Get("Sec-WebSocket-Key")
-				resp := "HTTP/1.1 101 Switching Protocols\r\n" +
-					"Upgrade: websocket\r\n" +
-					"Connection: Upgrade\r\n" +
-					"Sec-WebSocket-Accept: " + computeWSAccept(key) + "\r\n\r\n"
-				_, _ = conn.Write([]byte(resp))
-
-				for {
-					frame, err := readWSFrame(rw.Reader, MaxCDPMessageBytes)
-					if err != nil || frame.opcode == 0x8 {
-						return
-					}
-					if frame.opcode == 0x1 {
-						mu.Lock()
-						upstreamFrames = append(upstreamFrames, string(frame.payload))
-						mu.Unlock()
-						id := extractJSONID(frame.payload)
-						ack, _ := json.Marshal(map[string]any{
-							"id":     id,
-							"result": map[string]any{"ok": true},
-						})
-						_ = writeWSFrame(conn, nil, 0x1, false, ack)
-					}
-				}
-			}
-
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"Browser":"HeadlessChrome/159.0"}`))
-		}),
-	}
-	go func() { _ = upstreamSrv.Serve(upstreamLn) }()
-	defer func() {
-		_ = upstreamLn.Close()
-		_ = upstreamSrv.Close()
-	}()
+	// Fake Chromium on a --remote-debugging-pipe stream (no TCP DevTools listener exists).
+	up := newRev2Upstream(t)
 
 	token := "kc-cdp-live-test-token"
 	broker, err := newCDPBrokerWithDialer("127.0.0.1:9222", BrokerPolicy{
@@ -358,7 +298,7 @@ func TestNT11LiveCDPBrokerHTTPAndWebSocketFiltering(t *testing.T) {
 		AllowedHosts:   []string{"127.0.0.1:9443"},
 		AllowedOrigins: []string{"http://127.0.0.1:18789"},
 	}, func(_ context.Context, _, _ string) (net.Conn, error) {
-		return upstreamLn.Dial()
+		return up.Dial()
 	})
 	if err != nil {
 		t.Fatalf("NewCDPBroker failed: %v", err)
@@ -433,7 +373,7 @@ func TestNT11LiveCDPBrokerHTTPAndWebSocketFiltering(t *testing.T) {
 	}
 	bodyOK, _ := io.ReadAll(respOK.Body)
 	_ = respOK.Body.Close()
-	if respOK.StatusCode != http.StatusOK || !strings.Contains(string(bodyOK), "HeadlessChrome") {
+	if respOK.StatusCode != http.StatusOK || !strings.Contains(string(bodyOK), "ws://127.0.0.1:9443"+brokerBrowserPath) {
 		t.Fatalf("valid request failed: status=%d body=%s", respOK.StatusCode, bodyOK)
 	}
 
@@ -498,13 +438,11 @@ func TestNT11LiveCDPBrokerHTTPAndWebSocketFiltering(t *testing.T) {
 	}
 	_ = writeWSFrame(conn, nil, 0x8, true, nil)
 
-	mu.Lock()
-	gotHTTP := append([]string(nil), upstreamHTTP...)
-	gotFrames := append([]string(nil), upstreamFrames...)
-	mu.Unlock()
+	gotHTTP, gotFrames := up.snapshot()
 
-	if len(gotHTTP) != 2 { // GET /json/version and GET /devtools/browser/test only
-		t.Fatalf("unexpected upstream HTTP calls (blocked requests leaked?): %v", gotHTTP)
+	// The broker answered /json/version itself; only the WebSocket session dialed the pipe.
+	if len(gotHTTP) != 0 || up.dialCount() != 1 {
+		t.Fatalf("unexpected upstream activity: http=%v dials=%d", gotHTTP, up.dialCount())
 	}
 	if len(gotFrames) != 1 || !strings.Contains(gotFrames[0], "https://example.com") {
 		t.Fatalf("expected only the allowed frame to reach upstream, got: %v", gotFrames)
@@ -654,8 +592,6 @@ func TestSecurityReviewRegressionsBroker(t *testing.T) {
 		`{"id":18,"method":"Target.setAutoAttach","params":{"autoAttach":true}}`,
 		`{"id":19,"method":"Target.createBrowserContext","params":{}}`,
 		`{"id":20,"method":"Target.disposeBrowserContext","params":{"browserContextId":"other"}}`,
-		// Omitting browserContextId on Target.createTarget must fail closed in session-scoped mode.
-		`{"id":21,"method":"Target.createTarget","params":{"url":"https://example.com"}}`,
 		// Foreign sessionId must fail closed.
 		`{"id":22,"method":"Page.enable","sessionId":"foreign-sid"}`,
 		// Foreign targetId on Target.closeTarget must fail closed.
@@ -687,30 +623,16 @@ func TestSecurityReviewRegressionsBroker(t *testing.T) {
 		t.Fatalf("expected owned sessionId to succeed, got %v", err)
 	}
 
-	// Verify live ReverseProxy strips Authorization & Upgrade headers and multi-token Upgrade: foo, websocket routes to WS filter!
-	var sawUpstreamAuth string
-	upstreamLn := newPipeListener("127.0.0.1:9222")
-	upstreamSrv := &http.Server{
-		ReadHeaderTimeout: 5 * time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			sawUpstreamAuth = r.Header.Get("Authorization")
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"Browser":"HeadlessChrome/159.0"}`))
-		}),
-	}
-	go func() { _ = upstreamSrv.Serve(upstreamLn) }()
-	defer func() {
-		_ = upstreamLn.Close()
-		_ = upstreamSrv.Close()
-	}()
-
+	// Live: HTTP never reaches Chromium (no reverse proxy) and multi-token Upgrade without a
+	// valid key is rejected by the WS validator.
+	up := newRev2Upstream(t)
 	broker, err := newCDPBrokerWithDialer("127.0.0.1:9222", BrokerPolicy{
 		SessionID:      "s1",
 		BearerToken:    "kc-cdp-secret-bearer-token-9999",
 		AllowedHosts:   []string{"127.0.0.1:9443"},
 		AllowedOrigins: []string{"http://127.0.0.1:18789"},
 	}, func(_ context.Context, _, _ string) (net.Conn, error) {
-		return upstreamLn.Dial()
+		return up.Dial()
 	})
 	if err != nil {
 		t.Fatalf("newCDPBrokerWithDialer failed: %v", err)
@@ -739,8 +661,8 @@ func TestSecurityReviewRegressionsBroker(t *testing.T) {
 		t.Fatalf("GET /json/version failed: %v", err)
 	}
 	_ = respVer.Body.Close()
-	if sawUpstreamAuth != "" {
-		t.Fatalf("ReverseProxy leaked Authorization header to upstream Chromium: %q", sawUpstreamAuth)
+	if respVer.StatusCode != http.StatusOK || up.dialCount() != 0 {
+		t.Fatalf("/json/version: status %d, upstream dials %d (want 200, 0)", respVer.StatusCode, up.dialCount())
 	}
 
 	// Multi-token Upgrade header (`Upgrade: foo, websocket`) on non-WS path or bad key must NOT fall through to ReverseProxy!

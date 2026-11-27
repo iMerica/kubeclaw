@@ -22,8 +22,13 @@ const (
 	// DefaultBrowserImage is the immutable digest-pinned headless-shell Chromium image (ADR-012 / COMPATIBILITY.md).
 	DefaultBrowserImage = "chromedp/headless-shell@sha256:381353d3530ab9d579d2fe8b9c0f4519c995617f5a71daf6bb649e2d12005bd9"
 
-	// DefaultBrowserEntrypoint invokes Chromium headless-shell directly (bypassing run.sh which hardcodes --no-sandbox + socat).
-	DefaultBrowserEntrypoint = "/headless-shell/headless-shell"
+	// DefaultBrowserEntrypoint is the in-container launcher: the image's own socat, which serves
+	// Chromium's --remote-debugging-pipe on a unix socket (bypassing run.sh, which hardcodes
+	// --no-sandbox and a TCP socat forwarder).
+	DefaultBrowserEntrypoint = "socat"
+
+	// ChromiumBinary is the headless-shell binary the launcher execs.
+	ChromiumBinary = "/headless-shell/headless-shell"
 
 	// ForbiddenBrowserEntrypoint is the upstream wrapper script that injects --no-sandbox and socat (W0-P08 / NT-10).
 	ForbiddenBrowserEntrypoint = "/headless-shell/run.sh"
@@ -51,6 +56,39 @@ const (
 
 	// SeccompProfileFileName is the filename of the least-privilege Chromium seccomp profile (W0-P08).
 	SeccompProfileFileName = "seccomp-chromium.json"
+
+	// SeccompVMDir is the only directory inside the sbx microVM from which the Docker CLI may read
+	// the browser seccomp profile. It must be a read-only mount the agent uid cannot write; the
+	// Manager verifies content hash and non-writability before every launch.
+	SeccompVMDir = "/opt/kubeclaw"
+
+	// DefaultBrowserPidsLimit caps processes in the browser container.
+	DefaultBrowserPidsLimit = "512"
+
+	// DefaultBrowserMemory caps browser container memory (swap capped to the same value).
+	DefaultBrowserMemory = "1g"
+
+	// DefaultBrowserProxyServer is the sbx egress proxy inside the microVM (W0-P03). All browser
+	// traffic, including loopback and bridge addresses, is forced through it so network policy
+	// applies to page JavaScript too.
+	DefaultBrowserProxyServer = "http://gateway.docker.internal:3128"
+
+	// BrowserProxyBypassList removes Chromium's implicit loopback proxy bypass.
+	BrowserProxyBypassList = "<-loopback>"
+
+	// BrowserWebRTCPolicy stops WebRTC UDP from bypassing the proxy.
+	BrowserWebRTCPolicy = "disable_non_proxied_udp"
+
+	// BrokerHostAlias is the name OpenClaw inside the microVM uses to reach the host broker
+	// through the sbx proxy, which also substitutes the broker token placeholder (W0-P03 §5).
+	BrokerHostAlias = "host.docker.internal"
+
+	// BrokerTokenEnv is the sandbox env var holding the broker token placeholder (never the token).
+	BrokerTokenEnv = "KUBECLAW_BROWSER_BROKER_TOKEN"
+
+	// BrowserTunnelBinary is the forwarder run via `docker exec -i <containerID>` inside the
+	// browser container's network namespace (shipped in chromedp/headless-shell, W0-P08).
+	BrowserTunnelBinary = "socat"
 )
 
 //go:embed seccomp-chromium.json

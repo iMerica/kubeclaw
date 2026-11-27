@@ -58,7 +58,9 @@ type Config struct {
 	// ModelGatewayEndpoint configures the local Model Gateway URL passed to openclaw.json.
 	ModelGatewayEndpoint string
 
-	// BrowserBrokerEndpoint configures the local :9443 CDP Broker URL passed when tools.browser=true.
+	// BrowserBrokerEndpoint is the CDP Broker URL as seen from inside the sandbox, passed when
+	// tools.browser=true. Defaults to DefaultBrowserBrokerSandboxEndpoint: the broker runs on the
+	// host and is reached through the sbx proxy, which also swaps the token placeholder in.
 	BrowserBrokerEndpoint string
 
 	// SupervisingKit enables generating/validating a Schema v3 supervising kit (ADR-005).
@@ -152,6 +154,9 @@ func New(cfg Config) *Launcher {
 	if cfg.HostPort == 0 {
 		cfg.HostPort = DefaultGatewayPort
 	}
+	if strings.TrimSpace(cfg.BrowserBrokerEndpoint) == "" {
+		cfg.BrowserBrokerEndpoint = DefaultBrowserBrokerSandboxEndpoint
+	}
 	if cfg.Runner == nil {
 		cfg.Runner = &dockerruntime.ExecCommandRunner{}
 	}
@@ -216,9 +221,9 @@ func (l *Launcher) RenderConfig(desired *intent.OpenClawIntent) (*coreopenclaw.R
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodePolicyViolation,
-			fmt.Sprintf("failed to render hardened openclaw config: %v", err),
+			fmt.Sprintf("failed to render hardened openclaw config: %s", RedactSecrets(err.Error())),
 			"fix invalid origins, endpoints, or embedded secrets in OpenClaw config",
-			err,
+			sanitizeError(err),
 		)
 	}
 	if err := validateNoSecretOutput("rendered openclaw.json", string(rendered.JSON)); err != nil {
@@ -285,9 +290,9 @@ func (l *Launcher) Launch(ctx context.Context, desired *intent.OpenClawIntent, o
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodeTransient,
-			fmt.Sprintf("failed to create OpenClaw state directory %q: %v", stateDir, err),
+			fmt.Sprintf("failed to create OpenClaw state directory %q: %s", stateDir, RedactSecrets(err.Error())),
 			"verify host directory permissions",
-			err,
+			sanitizeError(err),
 		)
 	}
 	if _, err := dockerstorage.ValidateHostPath("stateDir", stateDir, dockerstorage.PathValidationOptions{}); err != nil {
@@ -298,9 +303,9 @@ func (l *Launcher) Launch(ctx context.Context, desired *intent.OpenClawIntent, o
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodeTransient,
-			fmt.Sprintf("failed to write %q atomically: %v", configPath, err),
+			fmt.Sprintf("failed to write %q atomically: %s", configPath, RedactSecrets(err.Error())),
 			"verify host filesystem permissions",
-			err,
+			sanitizeError(err),
 		)
 	}
 
@@ -820,9 +825,9 @@ func (l *Launcher) inspectSandbox(ctx context.Context, sandboxName string) (sand
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodeTransient,
-			fmt.Sprintf("failed to parse sbx inspect output: %v", parseErr),
+			fmt.Sprintf("failed to parse sbx inspect output: %s", RedactSecrets(parseErr.Error())),
 			"verify sbx CLI version compatibility (>= v0.54.0)",
-			parseErr,
+			sanitizeError(parseErr),
 		)
 	}
 	return info, nil

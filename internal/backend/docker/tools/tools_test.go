@@ -21,11 +21,22 @@ type toolCall struct {
 }
 
 type fakeToolsRunner struct {
-	mu             sync.Mutex
-	calls          []toolCall
-	browserRunning bool
-	failGit        bool
-	failDockerRun  bool
+	mu              sync.Mutex
+	calls           []toolCall
+	browserRunning  bool
+	failGit         bool
+	failDockerRun   bool
+	userAgent       string
+	stdins          []string
+	seccompSHA      string // overrides sha256sum output when set
+	seccompWritable bool
+	runImage        string // overrides inspected image when set
+}
+
+func (f *fakeToolsRunner) lastUserAgent() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.userAgent
 }
 
 func (f *fakeToolsRunner) Run(_ context.Context, spec dockerruntime.CommandSpec) (dockerruntime.CommandResult, error) {
@@ -34,7 +45,17 @@ func (f *fakeToolsRunner) Run(_ context.Context, spec dockerruntime.CommandSpec)
 		Bin:  spec.Bin,
 		Args: slices.Clone(spec.Args),
 	})
+	if len(spec.Stdin) > 0 {
+		f.stdins = append(f.stdins, string(spec.Stdin))
+	}
 	f.mu.Unlock()
+
+	if base := filepath.Base(spec.Bin); base == "sbx" && len(spec.Args) > 1 && spec.Args[0] == "secret" {
+		if spec.Args[1] == "set-custom" {
+			return dockerruntime.CommandResult{Stdout: []byte("kc-ph-BrokerTok3n\n")}, nil
+		}
+		return dockerruntime.CommandResult{}, nil
+	}
 
 	base := strings.ToLower(filepath.Base(spec.Bin))
 	if base == "sh" || base == "bash" || slices.Contains(spec.Args, "-c") {
@@ -58,6 +79,22 @@ func (f *fakeToolsRunner) Run(_ context.Context, spec dockerruntime.CommandSpec)
 	}
 
 	switch cmdArgs[0] {
+	case "sha256sum":
+		f.mu.Lock()
+		sum := f.seccompSHA
+		f.mu.Unlock()
+		if sum == "" {
+			sum = embeddedSeccompSHA()
+		}
+		return dockerruntime.CommandResult{Stdout: []byte(sum + "  " + cmdArgs[1] + "\n")}, nil
+	case "test":
+		f.mu.Lock()
+		w := f.seccompWritable
+		f.mu.Unlock()
+		if w {
+			return dockerruntime.CommandResult{}, nil
+		}
+		return dockerruntime.CommandResult{ExitCode: 1}, errors.New("exit status 1")
 	case "git":
 		if f.failGit {
 			return dockerruntime.CommandResult{ExitCode: 1, Stderr: []byte("git error")}, errors.New("git error")
@@ -79,15 +116,28 @@ func (f *fakeToolsRunner) Run(_ context.Context, spec dockerruntime.CommandSpec)
 			if !running {
 				return dockerruntime.CommandResult{ExitCode: 1, Stderr: []byte("No such object")}, errors.New("exit status 1")
 			}
-			return dockerruntime.CommandResult{Stdout: []byte("true\n")}, nil
+			f.mu.Lock()
+			img := f.runImage
+			f.mu.Unlock()
+			if img == "" {
+				img = DefaultBrowserImage
+			}
+			return dockerruntime.CommandResult{Stdout: []byte(testContainerID + "|true|" + img + "\n")}, nil
+		case "network":
+			return dockerruntime.CommandResult{}, nil
 		case "run":
 			if f.failDockerRun {
 				return dockerruntime.CommandResult{ExitCode: 1, Stderr: []byte("docker run failed")}, errors.New("docker run failed")
 			}
 			f.mu.Lock()
 			f.browserRunning = true
+			for _, a := range cmdArgs {
+				if strings.HasPrefix(a, "--user-agent=") {
+					f.userAgent = strings.TrimPrefix(a, "--user-agent=")
+				}
+			}
 			f.mu.Unlock()
-			return dockerruntime.CommandResult{Stdout: []byte("browser-container-id\n")}, nil
+			return dockerruntime.CommandResult{Stdout: []byte(testContainerID + "\n")}, nil
 		case "rm":
 			f.mu.Lock()
 			f.browserRunning = false
@@ -175,8 +225,9 @@ func TestToolsEnablementMatchesIntentMatrix(t *testing.T) {
 			tmp := t.TempDir()
 			runner := &fakeToolsRunner{}
 			m := NewManager(Config{
-				BaseDir: tmp,
-				Runner:  runner,
+				BaseDir:       tmp,
+				Runner:        runner,
+				StreamStarter: &fakeBrowserStreams{runner: runner},
 			})
 			defer m.Close()
 
@@ -222,8 +273,9 @@ func TestToolsRepresentativeWorkflowAndNoDockerPublicFields(t *testing.T) {
 	tmp := t.TempDir()
 	runner := &fakeToolsRunner{}
 	m := NewManager(Config{
-		BaseDir: tmp,
-		Runner:  runner,
+		BaseDir:       tmp,
+		Runner:        runner,
+		StreamStarter: &fakeBrowserStreams{runner: runner},
 	})
 	defer m.Close()
 
@@ -281,26 +333,7 @@ func TestToolsRepresentativeWorkflowAndNoDockerPublicFields(t *testing.T) {
 }
 
 func TestNT10BrowserStaticArgvAuditNegativeCases(t *testing.T) {
-	validArgs := []string{
-		"run",
-		"-d",
-		"--name", "kubeclaw-default-app-browser",
-		"--user", "1000:1000",
-		"--cap-drop=ALL",
-		"--security-opt", "no-new-privileges",
-		"--security-opt", "seccomp=/home/node/.openclaw/seccomp-chromium.json",
-		"--read-only",
-		"--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
-		"--shm-size=512m",
-		"-e", "HOME=/tmp",
-		"-e", "XDG_CACHE_HOME=/tmp",
-		"--entrypoint", "/headless-shell/headless-shell",
-		DefaultBrowserImage,
-		"--disable-gpu",
-		"--remote-debugging-address=127.0.0.1",
-		"--remote-debugging-port=9222",
-		"--user-data-dir=/tmp/chrome-session",
-	}
+	validArgs := validBrowserArgs()
 
 	if err := AuditBrowserContainerArgs(validArgs); err != nil {
 		t.Fatalf("valid browser args rejected: %v", err)
@@ -345,19 +378,19 @@ func TestNT10BrowserStaticArgvAuditNegativeCases(t *testing.T) {
 		},
 		{
 			name: "no-sandbox flag forbidden",
-			spec: dockerruntime.CommandSpec{Bin: "docker", Args: append(slices.Clone(validArgs), "--no-sandbox")},
+			spec: dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--no-sandbox")},
 		},
 		{
 			name: "disable-setuid-sandbox forbidden",
-			spec: dockerruntime.CommandSpec{Bin: "docker", Args: append(slices.Clone(validArgs), "--disable-setuid-sandbox")},
+			spec: dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--disable-setuid-sandbox")},
 		},
 		{
 			name: "run.sh entrypoint forbidden",
-			spec: dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("/headless-shell/headless-shell", "/headless-shell/run.sh")},
+			spec: dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("socat", "/headless-shell/run.sh")},
 		},
 		{
 			name: "seccomp unconfined forbidden",
-			spec: dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("seccomp=/home/node/.openclaw/seccomp-chromium.json", "seccomp=unconfined")},
+			spec: dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("seccomp=/opt/kubeclaw/seccomp-chromium.json", "seccomp=unconfined")},
 		},
 		{
 			name: "privileged flag forbidden",
@@ -397,7 +430,7 @@ func TestNT10BrowserStaticArgvAuditNegativeCases(t *testing.T) {
 		},
 		{
 			name: "0.0.0.0 debugging address forbidden",
-			spec: dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("--remote-debugging-address=127.0.0.1", "--remote-debugging-address=0.0.0.0")},
+			spec: dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--remote-debugging-address=0.0.0.0")},
 		},
 		{
 			name: "raw port 9222 published forbidden",
@@ -450,26 +483,7 @@ func TestNT10BrowserStaticArgvAuditNegativeCases(t *testing.T) {
 }
 
 func TestSecurityReviewRegressionsAuditAndManager(t *testing.T) {
-	validArgs := []string{
-		"run",
-		"-d",
-		"--name", "kubeclaw-default-app-browser",
-		"--user", "1000:1000",
-		"--cap-drop=ALL",
-		"--security-opt", "no-new-privileges",
-		"--security-opt", "seccomp=/tmp/kubeclaw/tools/seccomp-chromium.json",
-		"--read-only",
-		"--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
-		"--shm-size=512m",
-		"-e", "HOME=/tmp",
-		"-e", "XDG_CACHE_HOME=/tmp",
-		"--entrypoint", "/headless-shell/headless-shell",
-		DefaultBrowserImage,
-		"--disable-gpu",
-		"--remote-debugging-address=127.0.0.1",
-		"--remote-debugging-port=9222",
-		"--user-data-dir=/tmp/chrome-session",
-	}
+	validArgs := validBrowserArgs()
 
 	replaceArg := func(oldVal, newVal string) []string {
 		cp := slices.Clone(validArgs)
@@ -500,7 +514,7 @@ func TestSecurityReviewRegressionsAuditAndManager(t *testing.T) {
 		{"sbx with extra -u root flag before docker", dockerruntime.CommandSpec{Bin: "sbx", Args: append([]string{"exec", "-u", "root", "kubeclaw-app", "docker"}, validArgs...)}},
 		{"untrusted image followed by pinned image", dockerruntime.CommandSpec{Bin: "docker", Args: insertBeforeImage("alpine:latest")}},
 		{"docker flags placed after image", dockerruntime.CommandSpec{Bin: "docker", Args: []string{"run", DefaultBrowserImage, "--cap-drop=ALL", "--read-only", "--shm-size=512m", "--user", "1000:1000", "--security-opt", "no-new-privileges", "--security-opt", "seccomp=/x/seccomp-chromium.json", "--entrypoint", "/headless-shell/headless-shell", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222"}}},
-		{"leading whitespace on --user=0:0", dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("1000:1000", "1000:1000")}},
+		{"leading whitespace on --user value", dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("1000:1000", " 0:0")}},
 		{"leading whitespace --user=0:0 flag", dockerruntime.CommandSpec{Bin: "docker", Args: insertBeforeImage("  --user=0:0")}},
 		{"leading whitespace --security-opt=seccomp=unconfined", dockerruntime.CommandSpec{Bin: "docker", Args: insertBeforeImage(" --security-opt=seccomp=unconfined")}},
 		{"space-separated --network host", dockerruntime.CommandSpec{Bin: "docker", Args: insertBeforeImage("--network", "host")}},
@@ -523,19 +537,16 @@ func TestSecurityReviewRegressionsAuditAndManager(t *testing.T) {
 		{"non-root user 1000:0 bypass", dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("1000:1000", "1000:0")}},
 		{"non-root user 1000:root bypass", dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("1000:1000", "1000:root")}},
 		{"duplicate --user last-wins root", dockerruntime.CommandSpec{Bin: "docker", Args: insertBeforeImage("--user", "0:0")}},
-		{"single-dash -no-sandbox", dockerruntime.CommandSpec{Bin: "docker", Args: append(slices.Clone(validArgs), "-no-sandbox")}},
-		{"--disable-setuid-sandbox=true", dockerruntime.CommandSpec{Bin: "docker", Args: append(slices.Clone(validArgs), "--disable-setuid-sandbox=true")}},
-		{"--disable-seccomp-filter-sandbox", dockerruntime.CommandSpec{Bin: "docker", Args: append(slices.Clone(validArgs), "--disable-seccomp-filter-sandbox")}},
-		{"--disable-namespace-sandbox", dockerruntime.CommandSpec{Bin: "docker", Args: append(slices.Clone(validArgs), "--disable-namespace-sandbox")}},
-		{"--no-zygote", dockerruntime.CommandSpec{Bin: "docker", Args: append(slices.Clone(validArgs), "--no-zygote")}},
-		{"--single-process", dockerruntime.CommandSpec{Bin: "docker", Args: append(slices.Clone(validArgs), "--single-process")}},
-		{"--remote-debugging-address=::", dockerruntime.CommandSpec{Bin: "docker", Args: replaceArg("--remote-debugging-address=127.0.0.1", "--remote-debugging-address=::")}},
-		{"space-separated --remote-debugging-address 0.0.0.0", dockerruntime.CommandSpec{Bin: "docker", Args: append(slices.Clone(validArgs), "--remote-debugging-address", "0.0.0.0")}},
+		{"single-dash -no-sandbox", dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("-no-sandbox")}},
+		{"--disable-setuid-sandbox=true", dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--disable-setuid-sandbox=true")}},
+		{"--disable-seccomp-filter-sandbox", dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--disable-seccomp-filter-sandbox")}},
+		{"--disable-namespace-sandbox", dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--disable-namespace-sandbox")}},
+		{"--no-zygote", dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--no-zygote")}},
+		{"--single-process", dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--single-process")}},
+		{"--remote-debugging-address=::", dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--remote-debugging-address=::")}},
+		{"space-separated --remote-debugging-address 0.0.0.0", dockerruntime.CommandSpec{Bin: "docker", Args: withChromiumFlags("--remote-debugging-address", "0.0.0.0")}},
 	}
 	for _, tc := range bypassCases {
-		if tc.name == "leading whitespace on --user=0:0" {
-			continue
-		}
 		t.Run(tc.name, func(t *testing.T) {
 			if err := AuditBrowserCommandSpec(tc.spec); err == nil {
 				t.Fatalf("expected AuditBrowserCommandSpec to reject %s", tc.name)

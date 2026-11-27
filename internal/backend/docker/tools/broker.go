@@ -2,7 +2,6 @@ package tools
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
@@ -15,8 +14,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +22,21 @@ import (
 	"github.com/iMerica/kubeclaw/internal/intent"
 )
 
-const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+const (
+	wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+	// versionMsgID and provisionContextMsgID are reserved CDP ids for the broker's own calls on
+	// a fresh pipe; both complete before any client message is relayed.
+	versionMsgID          = 2147480000
+	provisionContextMsgID = 2147480001
+
+	// maxProvisionFrames bounds how many upstream messages are skipped while waiting for a
+	// broker-internal response.
+	maxProvisionFrames = 256
+
+	// brokerBrowserPath is the only WebSocket path the broker serves in pipe mode.
+	brokerBrowserPath = "/devtools/browser/kubeclaw"
+)
 
 // NewBrokerToken generates a cryptographically random per-session bearer token
 // for the :9443 CDP Broker.
@@ -37,105 +48,77 @@ func NewBrokerToken() (string, error) {
 	return "kc-cdp-" + hex.EncodeToString(raw[:]), nil
 }
 
-// CDPBroker implements an authenticated, policy-filtering HTTP and WebSocket proxy
-// in front of Chromium's loopback-only raw CDP endpoint (127.0.0.1:9222) (ADR-012 / C-08).
+// BrowserVersionInfo is the subset of Browser.getVersion used for upstream identity checks.
+type BrowserVersionInfo struct {
+	Browser         string `json:"product"`
+	UserAgent       string `json:"userAgent"`
+	ProtocolVersion string `json:"protocolVersion"`
+}
+
+// BrokerUpstream describes how the broker reaches the managed Chromium. There is no default:
+// Chromium runs with --remote-debugging-pipe and has no TCP DevTools listener at all, and Dial
+// must open a stream to the pipe of the container the Manager launched (a NUL-delimited CDP
+// message stream, Chromium's pipe framing).
+type BrokerUpstream struct {
+	// Dial opens one stream to a fresh Chromium pipe session. The Manager binds it to
+	// `docker exec -i <containerID> socat STDIO UNIX-CONNECT:/tmp/kubeclaw-<nonce>.sock`.
+	Dial func(ctx context.Context) (net.Conn, error)
+
+	// VerifyIdentity checks Browser.getVersion on every new pipe before anything is relayed.
+	VerifyIdentity func(BrowserVersionInfo) error
+}
+
+// ExpectBrowserIdentity accepts only the pinned headless-shell. The stronger binding is the
+// transport itself: a unix socket named by the launch nonce inside the container addressed by
+// its immutable ID.
+func ExpectBrowserIdentity() func(BrowserVersionInfo) error {
+	return func(v BrowserVersionInfo) error {
+		if !strings.HasPrefix(v.Browser, "HeadlessChrome/") {
+			return fmt.Errorf("%w: upstream is %q, not the managed headless-shell", ErrBrokerUpstreamIdentity, v.Browser)
+		}
+		return nil
+	}
+}
+
+// ErrBrokerUpstreamIdentity is returned when the upstream is not the managed Chromium.
+var ErrBrokerUpstreamIdentity = errors.New("cdp broker upstream identity mismatch")
+
+// CDPBroker is an authenticated, policy-filtering WebSocket front for the managed Chromium's
+// CDP pipe (ADR-012 / C-08). Each client WebSocket gets its own pipe, which the in-container
+// launcher maps to a fresh Chromium process; only one client is served at a time.
 type CDPBroker struct {
-	upstreamAddr string
 	evaluator    *BrokerEvaluator
-	reverseProxy *httputil.ReverseProxy
-	dialContext  func(ctx context.Context, network, addr string) (net.Conn, error)
+	dialUpstream func(ctx context.Context) (net.Conn, error)
+	verifyFn     func(BrowserVersionInfo) error
 
 	mu       sync.Mutex
 	listener net.Listener
 	server   *http.Server
+
+	clientMu sync.Mutex
 }
 
-// NewCDPBroker constructs a fail-closed CDPBroker targeting upstreamAddr (e.g. "127.0.0.1:9222").
-func NewCDPBroker(upstreamAddr string, policy BrokerPolicy) (*CDPBroker, error) {
-	return newCDPBrokerWithDialer(upstreamAddr, policy, nil)
-}
-
-func newCDPBrokerWithDialer(
-	upstreamAddr string,
-	policy BrokerPolicy,
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
-) (*CDPBroker, error) {
-	addr := strings.TrimSpace(upstreamAddr)
-	if addr == "" {
-		addr = fmt.Sprintf("%s:%d", DefaultHostBindIP, DefaultCDPRawPort)
-	}
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || (host != DefaultHostBindIP && host != "localhost") || port == "" {
+// NewCDPBroker constructs a fail-closed CDPBroker. Both upstream.Dial and
+// upstream.VerifyIdentity are required.
+func NewCDPBroker(upstream BrokerUpstream, policy BrokerPolicy) (*CDPBroker, error) {
+	if upstream.Dial == nil || upstream.VerifyIdentity == nil {
 		return nil, backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodePolicyViolation,
-			fmt.Sprintf("cdp broker upstream %q must be loopback (127.0.0.1:<port>)", addr),
-			"bind raw Chromium CDP strictly to 127.0.0.1:9222",
+			"cdp broker requires a container-bound pipe dialer and verifier (there is no TCP DevTools upstream)",
+			"construct the broker through tools.Manager so it is bound to the managed browser container",
 			backend.ErrPolicyViolation,
 		)
 	}
-
 	eval, err := NewBrokerEvaluator(policy)
 	if err != nil {
 		return nil, err
 	}
-
-	if dialFn == nil {
-		dialer := &net.Dialer{Timeout: 5 * time.Second}
-		dialFn = dialer.DialContext
-	}
-
-	targetURL := &url.URL{Scheme: "http", Host: addr}
-	proxy := httputil.NewSingleHostReverseProxy(targetURL)
-	proxy.Transport = &http.Transport{
-		DialContext: dialFn,
-	}
-	origDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		origDirector(req)
-		// Rewrite Host only after BrokerEvaluator has validated client Host/Origin/Bearer auth.
-		req.Host = addr
-		// Strip hop-by-hop upgrade and credential headers so ReverseProxy can NEVER tunnel
-		// WebSockets or leak the broker bearer token to upstream Chromium :9222.
-		req.Header.Del("Authorization")
-		req.Header.Del("Proxy-Authorization")
-		req.Header.Del("Cookie")
-		req.Header.Del("Upgrade")
-		req.Header.Del("Connection")
-		req.Header.Del("Sec-WebSocket-Key")
-		req.Header.Del("Sec-WebSocket-Version")
-		req.Header.Del("Sec-WebSocket-Extensions")
-		req.Header.Del("Sec-WebSocket-Protocol")
-	}
-	proxy.ModifyResponse = func(resp *http.Response) error {
-		// When /json/new succeeds, record the created target ID as owned by this session.
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 && resp.Request != nil && resp.Request.URL.Path == "/json/new" {
-			body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			if err != nil {
-				return err
-			}
-			var created struct {
-				ID string `json:"id"`
-			}
-			if json.Unmarshal(body, &created) == nil && created.ID != "" {
-				eval.RegisterOwnedTarget(created.ID)
-			}
-			resp.Body = io.NopCloser(bytes.NewReader(body))
-			resp.ContentLength = int64(len(body))
-		}
-		return nil
-	}
-	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, proxyErr error) {
-		writeBrokerError(w, http.StatusBadGateway, fmt.Sprintf("upstream CDP unavailable: %v", proxyErr))
-	}
-
 	return &CDPBroker{
-		upstreamAddr: addr,
 		evaluator:    eval,
-		reverseProxy: proxy,
-		dialContext:  dialFn,
+		dialUpstream: upstream.Dial,
+		verifyFn:     upstream.VerifyIdentity,
 	}, nil
 }
 
@@ -193,7 +176,9 @@ func (b *CDPBroker) Close() error {
 	return srv.Shutdown(ctx)
 }
 
-// ServeHTTP enforces auth, Host/Origin validation, URL/scheme/SSRF checks, and WebSocket CDP filtering.
+// ServeHTTP enforces auth, Host/Origin validation and policy, then serves the broker's own
+// /json/version or a filtered WebSocket over the Chromium pipe. No HTTP request is ever
+// forwarded to Chromium: in pipe mode Chromium has no HTTP endpoint.
 func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upgradeValues := r.Header.Values("Upgrade")
 	reqInfo := HTTPRequestInfo{
@@ -228,7 +213,11 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writePolicyStatus(w, err)
 			return
 		}
-		b.handleWebSocket(w, r, canonicalPath, reqInfo.WebSocketKey)
+		if !strings.HasPrefix(canonicalPath, "/devtools/browser/") {
+			writeBrokerError(w, http.StatusForbidden, "per-page DevTools endpoints do not exist in pipe mode; use Target.attachToTarget with flatten=true")
+			return
+		}
+		b.handleWebSocket(w, r, reqInfo.WebSocketKey)
 		return
 	}
 
@@ -237,96 +226,208 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writePolicyStatus(w, err)
 		return
 	}
-
-	// Clone request with strictly canonical validated Path and RawQuery (eliminates /json/new differential).
-	outReq := r.Clone(r.Context())
-	outReq.URL.Path = norm.CanonicalPath
-	outReq.URL.RawPath = ""
-	outReq.URL.RawQuery = norm.CanonicalQuery
-	b.reverseProxy.ServeHTTP(w, outReq)
+	if norm.CanonicalPath != "/json/version" {
+		writeBrokerError(w, http.StatusForbidden, "only /json/version is served; Chromium has no HTTP DevTools endpoint in pipe mode")
+		return
+	}
+	body, _ := json.Marshal(map[string]string{
+		"Browser":              "HeadlessChrome (KubeClaw CDP broker)",
+		"Protocol-Version":     "1.3",
+		"webSocketDebuggerUrl": "ws://" + reqInfo.Host + brokerBrowserPath,
+	})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
-func (b *CDPBroker) handleWebSocket(w http.ResponseWriter, r *http.Request, canonicalPath, clientKey string) {
-	upstreamConn, err := b.dialContext(r.Context(), "tcp", b.upstreamAddr)
+func (b *CDPBroker) handleWebSocket(w http.ResponseWriter, r *http.Request, clientKey string) {
+	if !b.clientMu.TryLock() {
+		writeBrokerError(w, http.StatusConflict, "another CDP client is connected; the broker serves one session at a time")
+		return
+	}
+	defer b.clientMu.Unlock()
+
+	upstreamConn, upReader, err := b.openVerifiedPipe(r.Context())
 	if err != nil {
-		writeBrokerError(w, http.StatusBadGateway, fmt.Sprintf("failed to connect to upstream CDP: %v", err))
+		writeBrokerError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	defer func() { _ = upstreamConn.Close() }()
 
-	// Only validated canonicalPath (/devtools/{browser|page}/<safeID>) and validated 16-byte base64 key
-	// are written to the upstream handshake (zero CRLF injection or query smuggling possible).
-	var upReq strings.Builder
-	fmt.Fprintf(&upReq, "GET %s HTTP/1.1\r\n", canonicalPath)
-	fmt.Fprintf(&upReq, "Host: %s\r\n", b.upstreamAddr)
-	upReq.WriteString("Upgrade: websocket\r\n")
-	upReq.WriteString("Connection: Upgrade\r\n")
-	fmt.Fprintf(&upReq, "Sec-WebSocket-Key: %s\r\n", clientKey)
-	upReq.WriteString("Sec-WebSocket-Version: 13\r\n\r\n")
-
-	if _, err := io.WriteString(upstreamConn, upReq.String()); err != nil {
-		_ = upstreamConn.Close()
-		writeBrokerError(w, http.StatusBadGateway, "failed to write upstream WebSocket handshake")
-		return
-	}
-
-	upReader := bufio.NewReader(upstreamConn)
-	upResp, err := http.ReadResponse(upReader, r)
-	if err != nil || upResp.StatusCode != http.StatusSwitchingProtocols {
-		_ = upstreamConn.Close()
-		writeBrokerError(w, http.StatusBadGateway, "upstream CDP rejected WebSocket upgrade")
+	if err := b.provisionBrowserContext(upReader, upstreamConn); err != nil {
+		writeBrokerError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		_ = upstreamConn.Close()
 		writeBrokerError(w, http.StatusInternalServerError, "HTTP server does not support WebSocket hijacking")
 		return
 	}
 	clientConn, clientRW, err := hj.Hijack()
 	if err != nil {
-		_ = upstreamConn.Close()
 		return
 	}
+	defer func() { _ = clientConn.Close() }()
 
-	accept := computeWSAccept(clientKey)
 	respHeaders := "HTTP/1.1 101 Switching Protocols\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
-		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
+		"Sec-WebSocket-Accept: " + computeWSAccept(clientKey) + "\r\n\r\n"
 	if _, err := clientConn.Write([]byte(respHeaders)); err != nil {
-		_ = clientConn.Close()
-		_ = upstreamConn.Close()
 		return
 	}
 
-	defer func() {
-		_ = clientConn.Close()
-		_ = upstreamConn.Close()
-	}()
-
-	var clientWriteMu sync.Mutex
+	var clientWriteMu, upstreamWriteMu sync.Mutex
 	errCh := make(chan error, 2)
-
-	// Upstream -> Client relay (unmasked frames from upstream).
+	pending := newPendingCreates()
 	go func() {
-		errCh <- relayUpstreamFrames(upReader, clientConn, &clientWriteMu)
+		errCh <- b.relayUpstreamMessages(upReader, clientConn, &clientWriteMu, pending)
 	}()
-
-	// Client -> Upstream relay with strict canonical CDP JSON-RPC inspection.
 	go func() {
-		errCh <- b.relayAndFilterClientFrames(r.Context(), clientRW.Reader, upstreamConn, clientConn, &clientWriteMu)
+		errCh <- b.relayAndFilterClientFrames(r.Context(), clientRW.Reader, upstreamConn, &upstreamWriteMu, clientConn, &clientWriteMu, pending)
 	}()
-
 	<-errCh
+}
+
+// openVerifiedPipe dials a fresh Chromium pipe, resets per-browser session state (the launcher
+// starts a new Chromium for every connection) and verifies identity before returning.
+func (b *CDPBroker) openVerifiedPipe(ctx context.Context) (net.Conn, *bufio.Reader, error) {
+	conn, err := b.dialUpstream(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrBrokerUpstreamIdentity, err)
+	}
+	reader := bufio.NewReader(conn)
+	b.evaluator.resetForNewBrowser()
+	raw, err := callPipe(conn, reader, versionMsgID, "Browser.getVersion", nil)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, fmt.Errorf("%w: %v", ErrBrokerUpstreamIdentity, err)
+	}
+	var info BrowserVersionInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		_ = conn.Close()
+		return nil, nil, fmt.Errorf("%w: invalid Browser.getVersion result", ErrBrokerUpstreamIdentity)
+	}
+	if err := b.verifyFn(info); err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return conn, reader, nil
+}
+
+// VerifyUpstream opens a pipe session, checks identity and closes it. The Manager calls it
+// after launch so readiness is only reported for a reachable, verified browser.
+func (b *CDPBroker) VerifyUpstream(ctx context.Context) error {
+	if !b.clientMu.TryLock() {
+		return nil // a verified client session is active right now
+	}
+	defer b.clientMu.Unlock()
+	conn, _, err := b.openVerifiedPipe(ctx)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
+// provisionBrowserContext creates the session's dedicated BrowserContext on a fresh pipe when
+// ProvisionBrowserContext is set.
+func (b *CDPBroker) provisionBrowserContext(reader *bufio.Reader, conn net.Conn) error {
+	if !b.evaluator.NeedsBrowserContextProvisioning() {
+		return nil
+	}
+	raw, err := callPipe(conn, reader, provisionContextMsgID, "Target.createBrowserContext", map[string]any{"disposeOnDetach": false})
+	if err != nil {
+		return fmt.Errorf("provision session browser context: %w", err)
+	}
+	var res struct {
+		BrowserContextID string `json:"browserContextId"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return errors.New("provision session browser context: invalid response")
+	}
+	return b.evaluator.SetProvisionedBrowserContext(res.BrowserContextID)
+}
+
+// callPipe sends one broker-internal CDP call and waits (bounded) for its response.
+func callPipe(conn net.Conn, reader *bufio.Reader, id int64, method string, params map[string]any) (json.RawMessage, error) {
+	// Stream conns (docker exec) may not support deadlines; close the conn on timeout instead.
+	timer := time.AfterFunc(10*time.Second, func() { _ = conn.Close() })
+	defer timer.Stop()
+
+	msg := map[string]any{"id": id, "method": method}
+	if params != nil {
+		msg["params"] = params
+	}
+	payload, _ := json.Marshal(msg)
+	if err := writePipeMessage(conn, nil, payload); err != nil {
+		return nil, err
+	}
+	for i := 0; i < maxProvisionFrames; i++ {
+		raw, err := readPipeMessage(reader, MaxCDPMessageBytes)
+		if err != nil {
+			return nil, err
+		}
+		var resp struct {
+			ID     *int64          `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &resp) != nil || resp.ID == nil || *resp.ID != id {
+			continue
+		}
+		if resp.Error != nil {
+			return nil, fmt.Errorf("upstream refused %s", method)
+		}
+		return resp.Result, nil
+	}
+	return nil, fmt.Errorf("no response to %s", method)
+}
+
+// readPipeMessage reads one NUL-terminated CDP message (Chromium --remote-debugging-pipe framing).
+func readPipeMessage(r *bufio.Reader, maxLen int) ([]byte, error) {
+	var out []byte
+	for {
+		chunk, err := r.ReadSlice(0)
+		if len(out)+len(chunk) > maxLen+1 {
+			return nil, fmt.Errorf("pipe CDP message exceeds %d bytes", maxLen)
+		}
+		out = append(out, chunk...)
+		switch {
+		case err == nil:
+			return out[:len(out)-1], nil
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		default:
+			return nil, err
+		}
+	}
+}
+
+// writePipeMessage writes payload plus the NUL terminator. Payloads are broker-generated
+// canonical JSON, which encodes any NUL as \u0000, so a client cannot inject framing.
+func writePipeMessage(w io.Writer, mu *sync.Mutex, payload []byte) error {
+	if mu != nil {
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	buf := make([]byte, 0, len(payload)+1)
+	buf = append(buf, payload...)
+	buf = append(buf, 0)
+	_, err := w.Write(buf)
+	return err
 }
 
 func (b *CDPBroker) relayAndFilterClientFrames(
 	ctx context.Context,
 	clientReader *bufio.Reader,
 	upstreamConn net.Conn,
+	upstreamWriteMu *sync.Mutex,
 	clientConn net.Conn,
 	clientWriteMu *sync.Mutex,
+	pending *pendingCreates,
 ) error {
 	var msgBuf []byte
 	var msgOpcode byte
@@ -338,17 +439,14 @@ func (b *CDPBroker) relayAndFilterClientFrames(
 		}
 
 		switch frame.opcode {
-		case 0x8: // Close
-			_ = writeWSFrame(upstreamConn, nil, 0x8, true, frame.payload)
+		case 0x8: // Close: end the session; closing the pipe stops this Chromium.
+			_ = writeWSFrame(clientConn, clientWriteMu, 0x8, false, nil)
 			return io.EOF
-		case 0x9: // Ping -> forward to upstream
-			if err := writeWSFrame(upstreamConn, nil, 0x9, true, frame.payload); err != nil {
+		case 0x9: // Ping: answered by the broker (the pipe has no control frames).
+			if err := writeWSFrame(clientConn, clientWriteMu, 0xA, false, frame.payload); err != nil {
 				return err
 			}
-		case 0xA: // Pong -> forward to upstream
-			if err := writeWSFrame(upstreamConn, nil, 0xA, true, frame.payload); err != nil {
-				return err
-			}
+		case 0xA: // Pong: ignored.
 		case 0x1, 0x2, 0x0: // Text, Binary, Continuation
 			if frame.opcode != 0x0 {
 				msgOpcode = frame.opcode
@@ -381,8 +479,9 @@ func (b *CDPBroker) relayAndFilterClientFrames(
 				continue
 			}
 
+			pending.trackIfCreateTarget(canonicalJSON)
 			// Forward ONLY canonical re-marshaled JSON (never raw client bytes).
-			if err := writeWSFrame(upstreamConn, nil, 0x1, true, canonicalJSON); err != nil {
+			if err := writePipeMessage(upstreamConn, upstreamWriteMu, canonicalJSON); err != nil {
 				return err
 			}
 			msgBuf = msgBuf[:0]
@@ -390,17 +489,22 @@ func (b *CDPBroker) relayAndFilterClientFrames(
 	}
 }
 
-func relayUpstreamFrames(upReader *bufio.Reader, clientConn net.Conn, clientWriteMu *sync.Mutex) error {
+func (b *CDPBroker) relayUpstreamMessages(upReader *bufio.Reader, clientConn net.Conn, clientWriteMu *sync.Mutex, pending *pendingCreates) error {
 	for {
-		frame, err := readWSFrame(upReader, MaxCDPMessageBytes)
+		msg, err := readPipeMessage(upReader, MaxCDPMessageBytes)
 		if err != nil {
 			return err
 		}
-		if err := writeWSFrame(clientConn, clientWriteMu, frame.opcode, false, frame.payload); err != nil {
-			return err
+		switch method, id := pending.resolve(msg); method {
+		case "Target.createTarget":
+			// Created inside this session's BrowserContext: Target.* on it is allowed.
+			b.evaluator.RegisterOwnedTarget(id)
+		case "Target.attachToTarget":
+			// Flat session on an owned target: commands carrying this sessionId are allowed.
+			b.evaluator.RegisterOwnedSession(id)
 		}
-		if frame.opcode == 0x8 {
-			return io.EOF
+		if err := writeWSFrame(clientConn, clientWriteMu, 0x1, false, msg); err != nil {
+			return err
 		}
 	}
 }
@@ -554,4 +658,74 @@ func writeBrokerError(w http.ResponseWriter, statusCode int, message string) {
 	w.WriteHeader(statusCode)
 	b, _ := json.Marshal(map[string]string{"error": message})
 	_, _ = w.Write(b)
+}
+
+// pendingCreates tracks in-flight Target.createTarget / Target.attachToTarget request ids on
+// one WebSocket so the matching upstream responses register the created target or flat
+// session as owned by this session.
+type pendingCreates struct {
+	mu  sync.Mutex
+	ids map[int64]string
+}
+
+func newPendingCreates() *pendingCreates {
+	return &pendingCreates{ids: make(map[int64]string)}
+}
+
+func (p *pendingCreates) trackIfCreateTarget(canonical []byte) {
+	var msg struct {
+		ID     int64  `json:"id"`
+		Method string `json:"method"`
+	}
+	// canonical is broker-generated JSON with unique exact-case keys.
+	if json.Unmarshal(canonical, &msg) != nil {
+		return
+	}
+	if msg.Method != "Target.createTarget" && msg.Method != "Target.attachToTarget" {
+		return
+	}
+	p.mu.Lock()
+	p.ids[msg.ID] = msg.Method
+	p.mu.Unlock()
+}
+
+// resolve returns the method and owned id (targetId or sessionId) carried by a matching response.
+func (p *pendingCreates) resolve(payload []byte) (string, string) {
+	p.mu.Lock()
+	empty := len(p.ids) == 0
+	p.mu.Unlock()
+	if empty {
+		return "", ""
+	}
+	var resp struct {
+		ID        *int64 `json:"id"`
+		SessionID string `json:"sessionId"`
+		Result    struct {
+			TargetID  string `json:"targetId"`
+			SessionID string `json:"sessionId"`
+		} `json:"result"`
+	}
+	// Responses on a flat child session carry a top-level sessionId; ids are per session, so
+	// only browser-level responses (no top-level sessionId) are matched.
+	if json.Unmarshal(payload, &resp) != nil || resp.ID == nil || resp.SessionID != "" {
+		return "", ""
+	}
+	p.mu.Lock()
+	method, ok := p.ids[*resp.ID]
+	delete(p.ids, *resp.ID)
+	p.mu.Unlock()
+	if !ok {
+		return "", ""
+	}
+	switch method {
+	case "Target.createTarget":
+		if isSafeTargetID(resp.Result.TargetID) {
+			return method, resp.Result.TargetID
+		}
+	case "Target.attachToTarget":
+		if isSafeTargetID(resp.Result.SessionID) {
+			return method, resp.Result.SessionID
+		}
+	}
+	return "", ""
 }

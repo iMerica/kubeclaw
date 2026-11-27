@@ -14,8 +14,13 @@ import (
 )
 
 var (
-	nonRootUIDGIDRegex = regexp.MustCompile(`^[1-9][0-9]*(?::[1-9][0-9]*)?$`)
+	nonRootUIDGIDRegex = regexp.MustCompile(`^[1-9][0-9]{0,9}:[1-9][0-9]{0,9}$`)
+	browserNetRegex    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,57}-bnet$`)
+	identityNonceRegex = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	proxyServerRegex   = regexp.MustCompile(`^http://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?:[1-9][0-9]{0,4}$`)
+	containerIDRegex   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	loopbackPortRegex  = regexp.MustCompile(`^127\.0\.0\.1:([1-9][0-9]*):([1-9][0-9]*)(?:/tcp4?)?$`)
+	tmpfsSizeRegex     = regexp.MustCompile(`^[1-9][0-9]{0,5}[kmg]?$`)
 )
 
 // ValidateBrowserIsolationIntent verifies fail-closed that desired BrowserIsolationIntent
@@ -102,11 +107,12 @@ func AuditBrowserCommandSpec(spec dockerruntime.CommandSpec) error {
 			return err
 		}
 	}
-	return AuditBrowserContainerArgs(dockerArgs)
+	return auditContainerArgs(dockerArgs, base == DefaultSBXBinary)
 }
 
 // unwrapSBXDockerRunArgs strictly enforces:
-//   sbx exec [--no-input] <valid-sandbox-name> docker run <args...>
+//
+//	sbx exec [--no-input] <valid-sandbox-name> docker run <args...>
 func unwrapSBXDockerRunArgs(args []string) ([]string, error) {
 	if len(args) < 4 || args[0] != "exec" {
 		return nil, policyViolation("sbx browser launch must invoke 'sbx exec [--no-input] <sandbox> docker run ...' (C-01)")
@@ -123,15 +129,34 @@ func unwrapSBXDockerRunArgs(args []string) ([]string, error) {
 		return nil, policyViolation(fmt.Sprintf("invalid sbx sandbox name %q before docker run: %v (C-01)", sandboxName, err))
 	}
 	idx++
-	if filepath.Base(args[idx]) != DefaultDockerBinary || strings.HasPrefix(args[idx], "-") {
+	if !IsAllowedInnerDockerBinary(args[idx]) {
 		return nil, policyViolation(fmt.Sprintf("unexpected executable %q inside sbx exec; must invoke %q directly without shells (C-01)", args[idx], DefaultDockerBinary))
 	}
 	return args[idx+1:], nil
 }
 
+// allowedInnerDockerBinaries lists the only Docker CLI spellings accepted inside the sbx
+// microVM. Arbitrary paths ending in "docker" (for example /workspace/docker) are rejected
+// because the agent can write them.
+var allowedInnerDockerBinaries = map[string]bool{
+	DefaultDockerBinary:     true,
+	"/usr/bin/docker":       true,
+	"/usr/local/bin/docker": true,
+}
+
+// IsAllowedInnerDockerBinary reports whether bin is an allowlisted Docker CLI invocation.
+func IsAllowedInnerDockerBinary(bin string) bool {
+	return allowedInnerDockerBinaries[bin]
+}
+
 // AuditBrowserContainerArgs statically audits `docker run [options...] <image> [chromium-args...]`
 // with strict pre-image vs post-image boundary enforcement and allowlisted Docker options (NT-10 / C-08).
 func AuditBrowserContainerArgs(args []string) error {
+	return auditContainerArgs(args, false)
+}
+
+// auditContainerArgs audits docker run argv; inVM additionally pins the seccomp profile to SeccompVMDir.
+func auditContainerArgs(args []string, inVM bool) error {
 	if len(args) == 0 || args[0] != "run" {
 		return policyViolation("browser container args must begin with docker 'run'")
 	}
@@ -151,6 +176,10 @@ func AuditBrowserContainerArgs(args []string) error {
 		hasNonRootUser    bool
 		hasEntrypoint     bool
 		hasName           bool
+		hasPidsLimit      bool
+		hasMemory         bool
+		hasMemorySwap     bool
+		hasNetwork        bool
 	)
 
 	// Phase 1: Parse pre-image Docker `run` flags strictly via allowlist.
@@ -229,7 +258,7 @@ func AuditBrowserContainerArgs(args []string) error {
 			if err != nil {
 				return err
 			}
-			if err := classifySecurityOpt(val, &hasNoNewPrivs, &hasSeccompProfile); err != nil {
+			if err := classifySecurityOpt(val, inVM, &hasNoNewPrivs, &hasSeccompProfile); err != nil {
 				return err
 			}
 			i = nextIdx
@@ -280,6 +309,33 @@ func AuditBrowserContainerArgs(args []string) error {
 				return policyViolation(fmt.Sprintf("browser --entrypoint must be %q, got %q (NT-10)", DefaultBrowserEntrypoint, val))
 			}
 			hasEntrypoint = true
+			i = nextIdx
+
+		case "--pids-limit", "--memory", "--memory-swap", "--network", "--net":
+			val, nextIdx, err := requireFlagValue(args, i, flagName, inlineVal, hasInline)
+			if err != nil {
+				return err
+			}
+			var seen *bool
+			var ok bool
+			switch flagName {
+			case "--pids-limit":
+				seen, ok = &hasPidsLimit, val == DefaultBrowserPidsLimit
+			case "--memory":
+				seen, ok = &hasMemory, val == DefaultBrowserMemory
+			case "--memory-swap":
+				seen, ok = &hasMemorySwap, val == DefaultBrowserMemory
+			default:
+				// Only the dedicated per-workload browser bridge; host, container:*, default bridge rejected.
+				seen, ok = &hasNetwork, browserNetRegex.MatchString(val)
+			}
+			if *seen {
+				return policyViolation(fmt.Sprintf("duplicate %s flag is forbidden (NT-10)", flagName))
+			}
+			if !ok {
+				return policyViolation(fmt.Sprintf("forbidden %s value %q on browser container (NT-10)", flagName, val))
+			}
+			*seen = true
 			i = nextIdx
 
 		case "-p", "--publish":
@@ -336,22 +392,158 @@ func AuditBrowserContainerArgs(args []string) error {
 	if !hasNonRootUser {
 		return policyViolation("browser container must run as non-root (--user 1000:1000) before image (NT-10)")
 	}
+	if !hasPidsLimit || !hasMemory || !hasMemorySwap {
+		return policyViolation(fmt.Sprintf("browser container must set --pids-limit=%s --memory=%s --memory-swap=%s before image (NT-10)", DefaultBrowserPidsLimit, DefaultBrowserMemory, DefaultBrowserMemory))
+	}
+	if !hasNetwork {
+		return policyViolation("browser container must join its dedicated <name>-bnet network before image (NT-10)")
+	}
 
-	// Phase 3: Audit post-image Chromium headless-shell arguments strictly.
-	return auditChromiumArgs(args[imageIdx+1:])
+	// Phase 3: Audit post-image launcher arguments (socat UNIX-LISTEN + EXEC Chromium pipe).
+	return auditLauncherArgs(args[imageIdx+1:])
+}
+
+// allowedChromiumFlags is the Chromium argv allowlist (inside the launcher EXEC string).
+// Anything else, including positional arguments (initial URLs) and every sandbox-weakening
+// switch, is rejected (default deny). There is deliberately no TCP DevTools flag here.
+var allowedChromiumFlags = map[string]bool{
+	"disable-gpu":                     true,
+	"headless":                        true,
+	"no-first-run":                    true,
+	"remote-debugging-pipe":           true,
+	"user-data-dir":                   true,
+	"proxy-server":                    true,
+	"proxy-bypass-list":               true,
+	"force-webrtc-ip-handling-policy": true,
+}
+
+// forbiddenDevToolsFlags would open a TCP DevTools listener or relax its origin check. Page
+// JavaScript can reach any loopback listener (proven live on Chromium 159), so none may appear.
+var forbiddenDevToolsFlags = map[string]bool{
+	"remote-debugging-port":        true,
+	"remote-debugging-address":     true,
+	"remote-allow-origins":         true,
+	"remote-debugging-socket-name": true,
+}
+
+// BrowserCDPSocketPath is the unix socket the in-container launcher serves the CDP pipe on.
+// The per-launch nonce in the name binds the broker tunnel to this exact launch.
+func BrowserCDPSocketPath(nonce string) string {
+	return "/tmp/kubeclaw-" + nonce + ".sock"
+}
+
+// BuildBrowserLauncherArgs returns the post-image argv for the pinned image's socat acting as
+// the launcher. socat listens on a unix socket (one client at a time) and for each connection
+// starts Chromium with --remote-debugging-pipe, wiring the connection to Chromium's fds 3/4.
+// No shell is involved (socat EXEC uses execvp) and Chromium opens no TCP DevTools port.
+func BuildBrowserLauncherArgs(nonce, proxyServer string) []string {
+	chromium := []string{
+		ChromiumBinary,
+		"--remote-debugging-pipe",
+		"--disable-gpu",
+		"--no-first-run",
+		"--user-data-dir=" + DefaultBrowserUserDataDir,
+		"--proxy-server=" + proxyServer,
+		"--proxy-bypass-list=" + BrowserProxyBypassList,
+		"--force-webrtc-ip-handling-policy=" + BrowserWebRTCPolicy,
+	}
+	escaped := make([]string, len(chromium))
+	for i, a := range chromium {
+		escaped[i] = socatEscape(a)
+	}
+	return []string{
+		"UNIX-LISTEN:" + BrowserCDPSocketPath(nonce) + ",fork,max-children=1,mode=600,unlink-early",
+		"EXEC:" + strings.Join(escaped, " ") + ",fdin=3,fdout=4",
+	}
+}
+
+func socatEscape(s string) string {
+	return strings.NewReplacer(":", "\\:", ",", "\\,").Replace(s)
+}
+
+// auditLauncherArgs requires exactly the two socat launcher arguments and audits the Chromium
+// command line embedded in the EXEC address.
+func auditLauncherArgs(args []string) error {
+	if len(args) != 2 {
+		return policyViolation("browser launcher must take exactly UNIX-LISTEN:<socket>,... and EXEC:<chromium>,fdin=3,fdout=4 (NT-10)")
+	}
+	listen, ok := strings.CutPrefix(args[0], "UNIX-LISTEN:/tmp/kubeclaw-")
+	if !ok {
+		return policyViolation(fmt.Sprintf("browser launcher listen address %q is not the pinned unix socket (NT-10)", args[0]))
+	}
+	nonce, rest, ok := strings.Cut(listen, ".sock")
+	if !ok || !identityNonceRegex.MatchString(nonce) || rest != ",fork,max-children=1,mode=600,unlink-early" {
+		return policyViolation(fmt.Sprintf("browser launcher listen address %q is not the pinned unix socket (NT-10)", args[0]))
+	}
+	inner, ok := strings.CutPrefix(args[1], "EXEC:")
+	if !ok {
+		return policyViolation("browser launcher must use socat EXEC (SYSTEM and other address types run a shell or open sockets, NT-10)")
+	}
+	inner, ok = strings.CutSuffix(inner, ",fdin=3,fdout=4")
+	if !ok {
+		return policyViolation("browser launcher EXEC must wire the connection to Chromium fds 3/4 only (fdin=3,fdout=4, NT-10)")
+	}
+	tokens, err := socatSplitCommand(inner)
+	if err != nil {
+		return err
+	}
+	if len(tokens) == 0 || tokens[0] != ChromiumBinary {
+		return policyViolation(fmt.Sprintf("browser launcher must exec %s directly (NT-10)", ChromiumBinary))
+	}
+	return auditChromiumArgs(tokens[1:])
+}
+
+// socatSplitCommand unescapes a socat EXEC command line. Only a conservative character set is
+// accepted; ':' and ',' must be backslash-escaped, and nothing else may be escaped or quoted.
+func socatSplitCommand(inner string) ([]string, error) {
+	var (
+		tokens []string
+		cur    strings.Builder
+	)
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		switch {
+		case c == '\\':
+			if i+1 >= len(inner) || (inner[i+1] != ':' && inner[i+1] != ',') {
+				return nil, policyViolation("browser launcher EXEC contains an unsupported escape (NT-10)")
+			}
+			cur.WriteByte(inner[i+1])
+			i++
+		case c == ' ':
+			if cur.Len() == 0 {
+				return nil, policyViolation("browser launcher EXEC contains empty arguments (NT-10)")
+			}
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '/' || c == '.' || c == '_' || c == '=' || c == '-' || c == '<' || c == '>':
+			cur.WriteByte(c)
+		default:
+			// Unescaped ':' or ',' would end the address or start socat options; quotes, '!',
+			// '$', '%' and other bytes are refused outright.
+			return nil, policyViolation(fmt.Sprintf("browser launcher EXEC contains forbidden byte %q (NT-10)", c))
+		}
+	}
+	if cur.Len() == 0 {
+		return nil, policyViolation("browser launcher EXEC is empty or ends with a space (NT-10)")
+	}
+	return append(tokens, cur.String()), nil
 }
 
 func auditChromiumArgs(args []string) error {
 	var (
-		hasLoopbackCDPAddr bool
-		hasLoopbackCDPPort bool
+		hasPipe        bool
+		hasUserDataDir bool
+		seenValued     = map[string]bool{}
 	)
 
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
+	for _, arg := range args {
 		lower := strings.ToLower(arg)
-
-		// Reject any sandbox-disabling flag (single-dash or double-dash, with or without =value).
+		if strings.Contains(lower, "run.sh") || arg == ForbiddenBrowserEntrypoint {
+			return policyViolation(fmt.Sprintf("forbidden browser wrapper %q detected (NT-10)", arg))
+		}
+		// Chromium accepts both "-flag" and "--flag"; normalize for the deny checks and then
+		// require the canonical double-dash form for the allowlist.
 		stripped := strings.TrimLeft(lower, "-")
 		key := stripped
 		if eq := strings.IndexByte(stripped, '='); eq >= 0 {
@@ -367,35 +559,52 @@ func auditChromiumArgs(args []string) error {
 			"single-process":
 			return policyViolation(fmt.Sprintf("forbidden Chromium sandbox-weakening flag %q detected (NT-10 / C-08)", arg))
 		}
-		if strings.Contains(lower, "run.sh") || arg == ForbiddenBrowserEntrypoint {
-			return policyViolation(fmt.Sprintf("forbidden browser wrapper %q detected (NT-10)", arg))
+		if forbiddenDevToolsFlags[key] {
+			return policyViolation(fmt.Sprintf("forbidden %q: the browser must not expose a TCP DevTools listener; use --remote-debugging-pipe (NT-10)", arg))
+		}
+		if !strings.HasPrefix(arg, "--") || strings.HasPrefix(arg, "---") {
+			return policyViolation(fmt.Sprintf("Chromium argument %q is not an allowlisted --flag (positional args and single-dash flags forbidden, NT-10)", arg))
+		}
+		name, val, hasVal := splitFlag(arg[2:])
+		if !allowedChromiumFlags[name] {
+			return policyViolation(fmt.Sprintf("Chromium flag %q is not allowlisted (NT-10)", arg))
 		}
 
-		// Strictly validate remote debugging address & port (reject space-separated, non-loopback, or duplicates).
-		if key == "remote-debugging-address" {
-			if arg != "--remote-debugging-address=127.0.0.1" {
-				return policyViolation(fmt.Sprintf("forbidden %q (must be exact --remote-debugging-address=127.0.0.1, NT-10)", arg))
+		switch name {
+		case "remote-debugging-pipe":
+			if hasVal || hasPipe {
+				return policyViolation("--remote-debugging-pipe must appear once without a value (NT-10)")
 			}
-			if hasLoopbackCDPAddr {
-				return policyViolation("duplicate --remote-debugging-address flag is forbidden (NT-10)")
+			hasPipe = true
+		case "user-data-dir":
+			if !hasVal || !strings.HasPrefix(val, "/tmp/") || filepath.Clean(val) != val {
+				return policyViolation(fmt.Sprintf("forbidden %q (user data dir must be a clean path under /tmp, NT-10)", arg))
 			}
-			hasLoopbackCDPAddr = true
-			continue
-		}
-		if key == "remote-debugging-port" {
-			if arg != "--remote-debugging-port=9222" {
-				return policyViolation(fmt.Sprintf("forbidden %q (must be exact --remote-debugging-port=9222, NT-10)", arg))
+			if hasUserDataDir {
+				return policyViolation("duplicate --user-data-dir flag is forbidden (NT-10)")
 			}
-			if hasLoopbackCDPPort {
-				return policyViolation("duplicate --remote-debugging-port flag is forbidden (NT-10)")
+			hasUserDataDir = true
+		case "proxy-server", "proxy-bypass-list", "force-webrtc-ip-handling-policy":
+			if seenValued[name] {
+				return policyViolation(fmt.Sprintf("duplicate --%s flag is forbidden (NT-10)", name))
 			}
-			hasLoopbackCDPPort = true
-			continue
+			seenValued[name] = true
+			if err := validateValuedChromiumFlag(name, val, hasVal); err != nil {
+				return err
+			}
+		default:
+			if hasVal {
+				return policyViolation(fmt.Sprintf("boolean Chromium flag %q must not carry a value (NT-10)", arg))
+			}
 		}
 	}
-
-	if !hasLoopbackCDPAddr || !hasLoopbackCDPPort {
-		return policyViolation("browser container must bind CDP strictly to --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 (NT-10)")
+	for _, required := range []string{"proxy-server", "proxy-bypass-list", "force-webrtc-ip-handling-policy"} {
+		if !seenValued[required] {
+			return policyViolation(fmt.Sprintf("browser container must set --%s (forced egress proxy, NT-10)", required))
+		}
+	}
+	if !hasPipe {
+		return policyViolation("browser must use --remote-debugging-pipe (no TCP DevTools listener, NT-10)")
 	}
 	return nil
 }
@@ -437,7 +646,7 @@ func requireFlagValue(args []string, i int, flagName, inlineVal string, hasInlin
 	return args[i+1], i + 1, nil
 }
 
-func classifySecurityOpt(val string, hasNoNewPrivs, hasSeccomp *bool) error {
+func classifySecurityOpt(val string, inVM bool, hasNoNewPrivs, hasSeccomp *bool) error {
 	trimmed := strings.TrimSpace(val)
 	if trimmed != val || trimmed == "" {
 		return policyViolation(fmt.Sprintf("invalid --security-opt value %q", val))
@@ -455,13 +664,8 @@ func classifySecurityOpt(val string, hasNoNewPrivs, hasSeccomp *bool) error {
 		if prof == "" || strings.EqualFold(prof, "unconfined") {
 			return policyViolation("seccomp=unconfined is forbidden on browser container (NT-10)")
 		}
-		if filepath.Base(prof) != SeccompProfileFileName {
-			return policyViolation(fmt.Sprintf("browser seccomp profile must reference %s, got %q (NT-10)", SeccompProfileFileName, prof))
-		}
-		for _, seg := range strings.Split(prof, "/") {
-			if seg == ".." {
-				return policyViolation(fmt.Sprintf("browser seccomp profile path %q must not contain '..'", prof))
-			}
+		if err := validateSeccompProfilePath(prof, inVM); err != nil {
+			return err
 		}
 		*hasSeccomp = true
 		return nil
@@ -492,13 +696,16 @@ func validateBrowserTmpfs(val string) error {
 	opts := strings.Split(val[len("/tmp:"):], ",")
 	var hasNoExec, hasNoSuid bool
 	for _, o := range opts {
-		switch strings.TrimSpace(strings.ToLower(o)) {
-		case "noexec":
+		switch {
+		case o == "noexec":
 			hasNoExec = true
-		case "nosuid":
+		case o == "nosuid":
 			hasNoSuid = true
-		case "exec", "suid", "dev":
-			return policyViolation(fmt.Sprintf("browser --tmpfs %q contains forbidden option %q", val, o))
+		case o == "rw" || o == "nodev":
+		case strings.HasPrefix(o, "size=") && tmpfsSizeRegex.MatchString(o[len("size="):]):
+		default:
+			// Allowlist only: exec, suid, dev and every unknown option are rejected.
+			return policyViolation(fmt.Sprintf("browser --tmpfs %q contains forbidden option %q (NT-10)", val, o))
 		}
 	}
 	if !hasNoExec || !hasNoSuid {
@@ -552,4 +759,113 @@ func policyViolation(msg string) *backend.BackendError {
 		"enforce ADR-012 / C-08 / NT-10 browser sandbox isolation invariants",
 		backend.ErrPolicyViolation,
 	)
+}
+
+// agentWritableRoots are path prefixes the agent (or anyone) can write in the microVM or that
+// map to agent-writable host mounts. The seccomp profile must never live under them.
+var agentWritableRoots = []string{"/workspace", "/home", "/tmp", "/var/tmp", "/dev/shm", "/run/user", "/root"}
+
+func validateSeccompProfilePath(prof string, inVM bool) error {
+	if !filepath.IsAbs(prof) || filepath.Clean(prof) != prof {
+		return policyViolation(fmt.Sprintf("browser seccomp profile path %q must be absolute and clean (NT-10)", prof))
+	}
+	if filepath.Base(prof) != SeccompProfileFileName {
+		return policyViolation(fmt.Sprintf("browser seccomp profile must reference %s, got %q (NT-10)", SeccompProfileFileName, prof))
+	}
+	for _, seg := range strings.Split(prof, "/") {
+		switch seg {
+		case "..", ".openclaw", "openclaw-state", "workspace":
+			return policyViolation(fmt.Sprintf("browser seccomp profile path %q is inside an agent-writable tree (NT-10)", prof))
+		}
+	}
+	if inVM {
+		if filepath.Dir(prof) != SeccompVMDir {
+			return policyViolation(fmt.Sprintf("in-VM browser seccomp profile must be %s/%s, got %q (NT-10)", SeccompVMDir, SeccompProfileFileName, prof))
+		}
+		return nil
+	}
+	for _, root := range agentWritableRoots {
+		if prof == root || strings.HasPrefix(prof, root+"/") {
+			// Host-side DirectDocker paths under the user's home are allowed only outside agent mounts,
+			// which the segment check above enforces; /home is a VM-side concern only.
+			if root == "/home" {
+				continue
+			}
+			return policyViolation(fmt.Sprintf("browser seccomp profile path %q is under agent-writable %s (NT-10)", prof, root))
+		}
+	}
+	return nil
+}
+
+func validateValuedChromiumFlag(name, val string, hasVal bool) error {
+	if !hasVal || val == "" {
+		return policyViolation(fmt.Sprintf("--%s requires an inline value (NT-10)", name))
+	}
+	switch name {
+	case "proxy-server":
+		if !proxyServerRegex.MatchString(val) {
+			return policyViolation(fmt.Sprintf("--proxy-server %q must be http://<host>:<port> (NT-10)", val))
+		}
+	case "proxy-bypass-list":
+		if val != BrowserProxyBypassList {
+			return policyViolation(fmt.Sprintf("--proxy-bypass-list must be exactly %s (NT-10)", BrowserProxyBypassList))
+		}
+	case "force-webrtc-ip-handling-policy":
+		if val != BrowserWebRTCPolicy {
+			return policyViolation(fmt.Sprintf("--force-webrtc-ip-handling-policy must be %s (NT-10)", BrowserWebRTCPolicy))
+		}
+	}
+	return nil
+}
+
+// BuildBrowserTunnelArgs returns the argv (after the docker binary) that opens a byte stream to
+// the launcher's CDP pipe socket inside the browser container. The container is addressed by
+// its full immutable ID and the socket by the launch nonce, so no other browser (for example a
+// user's Chrome on host port 9222) is reachable by construction.
+func BuildBrowserTunnelArgs(containerID, nonce string) ([]string, error) {
+	if !containerIDRegex.MatchString(containerID) {
+		return nil, policyViolation(fmt.Sprintf("browser tunnel requires a full 64-hex container id, got %q", containerID))
+	}
+	if !identityNonceRegex.MatchString(nonce) {
+		return nil, policyViolation("browser tunnel requires the 32-hex launch nonce")
+	}
+	return []string{"exec", "-i", containerID, BrowserTunnelBinary, "STDIO", "UNIX-CONNECT:" + BrowserCDPSocketPath(nonce)}, nil
+}
+
+// AuditBrowserTunnelSpec verifies a tunnel command is exactly
+// `[sbx exec --no-input <sandbox>] docker exec -i <containerID> socat STDIO UNIX-CONNECT:<socket>`.
+func AuditBrowserTunnelSpec(spec dockerruntime.CommandSpec, containerID, nonce string) error {
+	want, err := BuildBrowserTunnelArgs(containerID, nonce)
+	if err != nil {
+		return err
+	}
+	if len(spec.Env) > 0 || len(spec.Stdin) > 0 {
+		return policyViolation("browser tunnel command must not carry env or stdin (C-01)")
+	}
+	args := spec.Args
+	switch filepath.Base(spec.Bin) {
+	case DefaultSBXBinary:
+		if len(args) < 4 || args[0] != "exec" || args[1] != "--no-input" {
+			return policyViolation("browser tunnel must be 'sbx exec --no-input <sandbox> docker ...' (C-01)")
+		}
+		if err := dockerruntime.ValidateSandboxName(args[2]); err != nil {
+			return err
+		}
+		if !IsAllowedInnerDockerBinary(args[3]) {
+			return policyViolation(fmt.Sprintf("browser tunnel inner binary %q is not allowlisted (C-01)", args[3]))
+		}
+		args = args[4:]
+	case DefaultDockerBinary:
+	default:
+		return policyViolation(fmt.Sprintf("browser tunnel binary %q is not allowlisted (C-01)", spec.Bin))
+	}
+	if len(args) != len(want) {
+		return policyViolation("browser tunnel argv does not match the pinned docker exec form (C-01)")
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			return policyViolation(fmt.Sprintf("browser tunnel argv[%d] = %q, want %q (C-01)", i, args[i], want[i]))
+		}
+	}
+	return nil
 }

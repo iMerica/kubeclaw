@@ -71,56 +71,60 @@ var blockedCDPSchemes = map[string]struct{}{
 // Network.getAllCookies, Storage.getCookies, Extensions.loadUnpacked, Page.setDocumentContent,
 // Page.navigateToHistoryEntry, IO.read, SystemInfo.*, Tracing.*, and Target.attach*/getTargets/*BrowserContext.
 var allowedCDPMethods = map[string]struct{}{
-	"Page.enable":                         {},
-	"Page.disable":                        {},
-	"Page.navigate":                       {},
-	"Page.reload":                         {},
-	"Page.stopLoading":                    {},
-	"Page.captureScreenshot":              {},
-	"Page.getLayoutMetrics":               {},
-	"Page.getFrameTree":                   {},
-	"Page.printToPDF":                     {},
-	"Page.bringToFront":                   {},
-	"Runtime.enable":                      {},
-	"Runtime.disable":                     {},
-	"Runtime.evaluate":                    {},
-	"Runtime.callFunctionOn":              {},
-	"Runtime.getProperties":               {},
-	"Runtime.releaseObject":               {},
-	"DOM.enable":                          {},
-	"DOM.disable":                         {},
-	"DOM.getDocument":                     {},
-	"DOM.querySelector":                   {},
-	"DOM.querySelectorAll":                {},
-	"DOM.getOuterHTML":                    {},
-	"DOM.getAttributes":                   {},
-	"DOM.getBoxModel":                     {},
-	"DOM.describeNode":                    {},
-	"DOM.focus":                           {},
-	"DOM.scrollIntoViewIfNeeded":          {},
-	"Input.dispatchMouseEvent":            {},
-	"Input.dispatchKeyEvent":              {},
-	"Input.insertText":                    {},
-	"Input.dispatchTouchEvent":            {},
-	"Emulation.setDeviceMetricsOverride":  {},
+	"Page.enable":                          {},
+	"Page.disable":                         {},
+	"Page.navigate":                        {},
+	"Page.reload":                          {},
+	"Page.stopLoading":                     {},
+	"Page.captureScreenshot":               {},
+	"Page.getLayoutMetrics":                {},
+	"Page.getFrameTree":                    {},
+	"Page.printToPDF":                      {},
+	"Page.bringToFront":                    {},
+	"Runtime.enable":                       {},
+	"Runtime.disable":                      {},
+	"Runtime.evaluate":                     {},
+	"Runtime.callFunctionOn":               {},
+	"Runtime.getProperties":                {},
+	"Runtime.releaseObject":                {},
+	"DOM.enable":                           {},
+	"DOM.disable":                          {},
+	"DOM.getDocument":                      {},
+	"DOM.querySelector":                    {},
+	"DOM.querySelectorAll":                 {},
+	"DOM.getOuterHTML":                     {},
+	"DOM.getAttributes":                    {},
+	"DOM.getBoxModel":                      {},
+	"DOM.describeNode":                     {},
+	"DOM.focus":                            {},
+	"DOM.scrollIntoViewIfNeeded":           {},
+	"Input.dispatchMouseEvent":             {},
+	"Input.dispatchKeyEvent":               {},
+	"Input.insertText":                     {},
+	"Input.dispatchTouchEvent":             {},
+	"Emulation.setDeviceMetricsOverride":   {},
 	"Emulation.clearDeviceMetricsOverride": {},
-	"Emulation.setUserAgentOverride":      {},
-	"Emulation.setEmulatedMedia":          {},
-	"Emulation.setTimezoneOverride":       {},
-	"Network.enable":                      {},
-	"Network.disable":                     {},
-	"Network.setCacheDisabled":            {},
-	"Network.setUserAgentOverride":        {},
-	"Accessibility.enable":                {},
-	"Accessibility.disable":               {},
-	"Accessibility.getFullAXTree":         {},
-	"Accessibility.queryAXTree":           {},
-	"CSS.enable":                          {},
-	"CSS.disable":                         {},
-	"CSS.getComputedStyleForNode":         {},
-	"Target.createTarget":                 {},
-	"Target.closeTarget":                  {},
-	"Target.activateTarget":               {},
+	"Emulation.setUserAgentOverride":       {},
+	"Emulation.setEmulatedMedia":           {},
+	"Emulation.setTimezoneOverride":        {},
+	"Network.enable":                       {},
+	"Network.disable":                      {},
+	"Network.setCacheDisabled":             {},
+	"Network.setUserAgentOverride":         {},
+	"Accessibility.enable":                 {},
+	"Accessibility.disable":                {},
+	"Accessibility.getFullAXTree":          {},
+	"Accessibility.queryAXTree":            {},
+	"CSS.enable":                           {},
+	"CSS.disable":                          {},
+	"CSS.getComputedStyleForNode":          {},
+	"Target.createTarget":                  {},
+	"Target.closeTarget":                   {},
+	"Target.activateTarget":                {},
+	// Flat sessions: attach only to owned targets with flatten=true; returned sessionId is owned.
+	"Target.attachToTarget":   {},
+	"Target.detachFromTarget": {},
+	"Browser.getVersion":      {},
 }
 
 var allowedTopLevelCDPKeys = map[string]struct{}{
@@ -171,9 +175,16 @@ func mustParsePrefixes(cidrs ...string) []netip.Prefix {
 }
 
 // HostResolver resolves hostnames during SSRF evaluation (pluggable for deterministic tests).
-// Note: DNS-level broker validation is defense-in-depth; Chromium DNS-rebinding or HTTP 302
-// redirects to internal IPs are independently blocked at connect time by the sbx host-side
-// default-deny-all proxy (ADR-012 / C-08).
+//
+// Residual risk (documented, not solved here): broker DNS validation is a time-of-check
+// control. Chromium resolves the host again at connect time, so a DNS-rebinding name can
+// answer with a public IP to the broker and an internal IP to Chromium. HTTP 3xx redirects,
+// meta refreshes, and in-page JavaScript navigations/fetches issued after an allowed
+// navigation are also never seen by the broker; Runtime.evaluate, Runtime.callFunctionOn and
+// Page.reload{scriptToEvaluateOnLoad} make that page JS trivially attacker-controlled. The
+// Manager therefore forces every Chromium request (loopback included, via
+// --proxy-bypass-list=<-loopback>) through the sbx egress proxy so network policy decides at
+// connect time. This narrows the window but is unverified live (W3-P07).
 type HostResolver interface {
 	LookupIPs(ctx context.Context, host string) ([]netip.Addr, error)
 }
@@ -221,6 +232,12 @@ type BrokerPolicy struct {
 	//   - Top-level sessionId on CDP frames must be in AllowedSessionIDs.
 	SessionBrowserContextID string
 
+	// ProvisionBrowserContext makes the broker create a dedicated BrowserContext upstream
+	// (Target.createBrowserContext) on the first /devtools/browser/<id> connection and scope
+	// every context-sensitive command to it. Until provisioning succeeds, context-scoped
+	// commands fail closed. Implies session-scoped mode.
+	ProvisionBrowserContext bool
+
 	// AllowedTargetIDs pre-seeds target IDs owned by this session.
 	AllowedTargetIDs []string
 
@@ -262,8 +279,76 @@ type BrokerEvaluator struct {
 	allowedOrigins    map[string]struct{}
 	allowedSessionIDs map[string]struct{}
 
-	mu             sync.RWMutex
-	ownedTargetIDs map[string]struct{}
+	mu                   sync.RWMutex
+	ownedTargetIDs       map[string]struct{}
+	provisionedContextID string
+}
+
+// resetForNewBrowser clears per-browser state when a fresh Chromium process is attached (each
+// pipe connection is a new browser): provisioned context, owned targets and owned sessions go
+// back to the policy-seeded values.
+func (e *BrokerEvaluator) resetForNewBrowser() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.provisionedContextID = ""
+	e.ownedTargetIDs = make(map[string]struct{}, len(e.policy.AllowedTargetIDs))
+	for _, id := range e.policy.AllowedTargetIDs {
+		if isSafeTargetID(id) {
+			e.ownedTargetIDs[id] = struct{}{}
+		}
+	}
+	e.allowedSessionIDs = make(map[string]struct{}, len(e.policy.AllowedSessionIDs))
+	for _, id := range e.policy.AllowedSessionIDs {
+		if isSafeTargetID(id) {
+			e.allowedSessionIDs[id] = struct{}{}
+		}
+	}
+}
+
+// sessionScoped reports whether this broker enforces per-session BrowserContext isolation.
+func (e *BrokerEvaluator) sessionScoped() bool {
+	return e.policy.SessionBrowserContextID != "" || e.policy.ProvisionBrowserContext
+}
+
+// SessionContextID returns the BrowserContext this session is scoped to ("" when not yet provisioned).
+func (e *BrokerEvaluator) SessionContextID() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.provisionedContextID != "" {
+		return e.provisionedContextID
+	}
+	return e.policy.SessionBrowserContextID
+}
+
+// NeedsBrowserContextProvisioning reports whether the broker must create the session context upstream.
+func (e *BrokerEvaluator) NeedsBrowserContextProvisioning() bool {
+	if !e.policy.ProvisionBrowserContext {
+		return false
+	}
+	return e.SessionContextID() == ""
+}
+
+// SetProvisionedBrowserContext records the upstream-created BrowserContext id (set once).
+func (e *BrokerEvaluator) SetProvisionedBrowserContext(id string) error {
+	if !isSafeTargetID(id) {
+		return fmt.Errorf("%w: invalid provisioned browserContextId", ErrBrokerPolicyDenied)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.provisionedContextID != "" && e.provisionedContextID != id {
+		return fmt.Errorf("%w: session browser context already provisioned", ErrBrokerPolicyDenied)
+	}
+	e.provisionedContextID = id
+	return nil
+}
+
+// requireSessionContext returns the scoped context id or a fail-closed error when unprovisioned.
+func (e *BrokerEvaluator) requireSessionContext() (string, error) {
+	id := e.SessionContextID()
+	if id == "" {
+		return "", fmt.Errorf("%w: session browser context is not provisioned yet", ErrBrokerPolicyDenied)
+	}
+	return id, nil
 }
 
 // NewBrokerEvaluator validates policy fail-closed and constructs a BrokerEvaluator.
@@ -349,6 +434,24 @@ func NewBrokerEvaluator(policy BrokerPolicy) (*BrokerEvaluator, error) {
 	}, nil
 }
 
+// RegisterOwnedSession records a flat CDP sessionId returned by an owned Target.attachToTarget.
+func (e *BrokerEvaluator) RegisterOwnedSession(id string) {
+	if !isSafeTargetID(id) {
+		return
+	}
+	e.mu.Lock()
+	e.allowedSessionIDs[id] = struct{}{}
+	e.mu.Unlock()
+}
+
+// IsOwnedSession reports whether sessionId belongs to this session.
+func (e *BrokerEvaluator) IsOwnedSession(id string) bool {
+	e.mu.RLock()
+	_, ok := e.allowedSessionIDs[id]
+	e.mu.RUnlock()
+	return ok
+}
+
 // RegisterOwnedTarget records a target ID created by this session (e.g. via /json/new).
 func (e *BrokerEvaluator) RegisterOwnedTarget(id string) {
 	if !isSafeTargetID(id) {
@@ -394,8 +497,11 @@ func (e *BrokerEvaluator) EvaluateAndNormalizeHTTPRequest(ctx context.Context, r
 		return NormalizedHTTPRequest{}, fmt.Errorf("%w: Upgrade header forbidden on HTTP CDP endpoint", ErrBrokerForbidden)
 	}
 
-	method := strings.ToUpper(strings.TrimSpace(req.Method))
+	method := req.Method
 	path := req.Path
+	if req.RawQuery != "" && path != "/json/new" {
+		return NormalizedHTTPRequest{}, fmt.Errorf("%w: query strings are only accepted on /json/new", ErrBrokerPolicyDenied)
+	}
 	switch {
 	case path == "/json/version" || path == "/json/protocol":
 		if method != "GET" {
@@ -407,20 +513,26 @@ func (e *BrokerEvaluator) EvaluateAndNormalizeHTTPRequest(ctx context.Context, r
 		if method != "GET" {
 			return NormalizedHTTPRequest{}, fmt.Errorf("%w: method %s not allowed on %s", ErrBrokerPolicyDenied, method, path)
 		}
-		if e.policy.SessionBrowserContextID != "" && !e.policy.AllowTargetListing {
+		if e.sessionScoped() && !e.policy.AllowTargetListing {
 			return NormalizedHTTPRequest{}, fmt.Errorf("%w: %s is denied in session-scoped mode (prevents cross-session target enumeration)", ErrBrokerPolicyDenied, path)
 		}
 		return NormalizedHTTPRequest{CanonicalPath: path}, nil
 
 	case path == "/json/new":
-		if method != "PUT" && method != "POST" && method != "GET" {
-			return NormalizedHTTPRequest{}, fmt.Errorf("%w: method %s not allowed on /json/new", ErrBrokerPolicyDenied, method)
+		// PUT only: GET is CSRF-able and Chromium itself rejects it on current releases.
+		if method != "PUT" {
+			return NormalizedHTTPRequest{}, fmt.Errorf("%w: method %s not allowed on /json/new (PUT only)", ErrBrokerPolicyDenied, method)
 		}
 		targetURL, err := extractAndValidateJSONNewURL(ctx, e, req.RawQuery)
 		if err != nil {
 			return NormalizedHTTPRequest{}, err
 		}
-		return NormalizedHTTPRequest{CanonicalPath: "/json/new", CanonicalQuery: targetURL}, nil
+		// /json/new always opens the target in Chromium's shared default BrowserContext, so it
+		// would escape session isolation. Session-scoped clients must use Target.createTarget.
+		if e.sessionScoped() {
+			return NormalizedHTTPRequest{}, fmt.Errorf("%w: /json/new is denied in session-scoped mode (use Target.createTarget)", ErrBrokerPolicyDenied)
+		}
+		return NormalizedHTTPRequest{CanonicalPath: "/json/new", CanonicalQuery: percentEncodeAll(targetURL)}, nil
 
 	case strings.HasPrefix(path, "/json/activate/"):
 		if method != "GET" {
@@ -430,8 +542,8 @@ func (e *BrokerEvaluator) EvaluateAndNormalizeHTTPRequest(ctx context.Context, r
 		if !isSafeTargetID(idPart) {
 			return NormalizedHTTPRequest{}, fmt.Errorf("%w: invalid target id %q", ErrBrokerPolicyDenied, idPart)
 		}
-		if e.policy.SessionBrowserContextID != "" && !e.IsOwnedTarget(idPart) {
-			return NormalizedHTTPRequest{}, fmt.Errorf("%w: target %q is not owned by session %q", ErrBrokerPolicyDenied, idPart, e.policy.SessionBrowserContextID)
+		if e.sessionScoped() && !e.IsOwnedTarget(idPart) {
+			return NormalizedHTTPRequest{}, fmt.Errorf("%w: target %q is not owned by session %q", ErrBrokerPolicyDenied, idPart, e.policy.SessionID)
 		}
 		return NormalizedHTTPRequest{CanonicalPath: "/json/activate/" + idPart}, nil
 
@@ -443,8 +555,8 @@ func (e *BrokerEvaluator) EvaluateAndNormalizeHTTPRequest(ctx context.Context, r
 		if !isSafeTargetID(idPart) {
 			return NormalizedHTTPRequest{}, fmt.Errorf("%w: invalid target id %q", ErrBrokerPolicyDenied, idPart)
 		}
-		if e.policy.SessionBrowserContextID != "" && !e.IsOwnedTarget(idPart) {
-			return NormalizedHTTPRequest{}, fmt.Errorf("%w: target %q is not owned by session %q", ErrBrokerPolicyDenied, idPart, e.policy.SessionBrowserContextID)
+		if e.sessionScoped() && !e.IsOwnedTarget(idPart) {
+			return NormalizedHTTPRequest{}, fmt.Errorf("%w: target %q is not owned by session %q", ErrBrokerPolicyDenied, idPart, e.policy.SessionID)
 		}
 		return NormalizedHTTPRequest{CanonicalPath: "/json/close/" + idPart}, nil
 
@@ -479,7 +591,7 @@ func (e *BrokerEvaluator) EvaluateAndNormalizeWebSocketUpgrade(_ context.Context
 	if req.RawQuery != "" {
 		return "", fmt.Errorf("%w: query strings are forbidden on /devtools WebSocket upgrades", ErrBrokerPolicyDenied)
 	}
-	if strings.ToUpper(strings.TrimSpace(req.Method)) != "GET" {
+	if req.Method != "GET" {
 		return "", fmt.Errorf("%w: WebSocket upgrade requires GET", ErrBrokerPolicyDenied)
 	}
 	if !hasUpgradeToken(collectUpgradeHeaders(req), "websocket") {
@@ -500,8 +612,8 @@ func (e *BrokerEvaluator) EvaluateAndNormalizeWebSocketUpgrade(_ context.Context
 	case strings.HasPrefix(req.Path, "/devtools/page/"):
 		prefix = "/devtools/page/"
 		idPart = strings.TrimPrefix(req.Path, prefix)
-		if e.policy.SessionBrowserContextID != "" && !e.IsOwnedTarget(idPart) {
-			return "", fmt.Errorf("%w: page target %q is not owned by session %q", ErrBrokerPolicyDenied, idPart, e.policy.SessionBrowserContextID)
+		if e.sessionScoped() && !e.IsOwnedTarget(idPart) {
+			return "", fmt.Errorf("%w: page target %q is not owned by session %q", ErrBrokerPolicyDenied, idPart, e.policy.SessionID)
 		}
 	default:
 		return "", fmt.Errorf("%w: WebSocket upgrade only permitted on /devtools/browser/<id> or /devtools/page/<id>", ErrBrokerPolicyDenied)
@@ -575,17 +687,23 @@ func (e *BrokerEvaluator) ValidateOriginHeader(origin string) error {
 // NAT64, non-canonical numeric IP literals, internal hostnames, and DNS-resolved IP checks),
 // and optional target host allowlisting.
 func (e *BrokerEvaluator) EvaluateURL(ctx context.Context, rawURL string) error {
-	trimmed := strings.TrimSpace(rawURL)
+	trimmed := rawURL
 	if trimmed == "" {
 		return fmt.Errorf("%w: target URL must not be empty", ErrBrokerPolicyDenied)
 	}
 	if len(trimmed) > MaxTargetURLLength {
 		return fmt.Errorf("%w: target URL exceeds %d byte limit", ErrBrokerPolicyDenied, MaxTargetURLLength)
 	}
+	// No trimming: Chromium's URL parser strips or tolerates whitespace, control bytes and
+	// backslashes differently from net/url, so any of them is a parser differential.
 	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
-			return fmt.Errorf("%w: target URL contains control characters", ErrBrokerPolicyDenied)
+		c := trimmed[i]
+		if c <= 0x20 || c >= 0x7f || c == '\\' {
+			return fmt.Errorf("%w: target URL contains whitespace, control, backslash or non-ASCII bytes", ErrBrokerPolicyDenied)
 		}
+	}
+	if err := checkRawAuthority(trimmed); err != nil {
+		return err
 	}
 
 	if colon := strings.IndexByte(trimmed, ':'); colon > 0 {
@@ -672,6 +790,14 @@ func (e *BrokerEvaluator) EvaluateAndCanonicalizeCDPMessage(ctx context.Context,
 		}
 	}
 
+	idNum, ok := obj["id"].(json.Number)
+	if !ok {
+		return nil, fmt.Errorf("%w: CDP message requires integer id", ErrBrokerPolicyDenied)
+	}
+	if _, err := strconv.ParseInt(string(idNum), 10, 64); err != nil {
+		return nil, fmt.Errorf("%w: CDP message id must be an integer", ErrBrokerPolicyDenied)
+	}
+
 	method, ok := obj["method"].(string)
 	if !ok || strings.TrimSpace(method) == "" {
 		return nil, fmt.Errorf("%w: CDP message missing string method", ErrBrokerPolicyDenied)
@@ -688,6 +814,13 @@ func (e *BrokerEvaluator) EvaluateAndCanonicalizeCDPMessage(ctx context.Context,
 		}
 		params = pMap
 	}
+	if allowedKeys, inspected := inspectedMethodParamKeys[method]; inspected {
+		for k := range params {
+			if _, ok := allowedKeys[k]; !ok {
+				return nil, fmt.Errorf("%w: unexpected %s param %q", ErrBrokerPolicyDenied, method, k)
+			}
+		}
+	}
 
 	// Enforce sessionId scoping when session isolation is active.
 	if rawSID, hasSID := obj["sessionId"]; hasSID {
@@ -695,19 +828,23 @@ func (e *BrokerEvaluator) EvaluateAndCanonicalizeCDPMessage(ctx context.Context,
 		if !ok || !isSafeTargetID(sid) {
 			return nil, fmt.Errorf("%w: invalid CDP sessionId", ErrBrokerPolicyDenied)
 		}
-		if e.policy.SessionBrowserContextID != "" {
-			if _, ok := e.allowedSessionIDs[sid]; !ok {
+		if e.sessionScoped() {
+			if !e.IsOwnedSession(sid) {
 				return nil, fmt.Errorf("%w: cross-session CDP sessionId %q denied", ErrBrokerPolicyDenied, sid)
 			}
 		}
 	}
 
-	// Enforce BrowserContext scoping on all commands.
-	if e.policy.SessionBrowserContextID != "" && params != nil {
+	// Enforce BrowserContext scoping on all commands that name a context.
+	if e.sessionScoped() && params != nil {
 		if bcRaw, exists := params["browserContextId"]; exists {
+			sessionCtx, err := e.requireSessionContext()
+			if err != nil {
+				return nil, err
+			}
 			bc, ok := bcRaw.(string)
-			if !ok || bc != e.policy.SessionBrowserContextID {
-				return nil, fmt.Errorf("%w: cross-session browserContextId %v denied", ErrBrokerPolicyDenied, bcRaw)
+			if !ok || bc != sessionCtx {
+				return nil, fmt.Errorf("%w: cross-session browserContextId denied", ErrBrokerPolicyDenied)
 			}
 		}
 	}
@@ -724,11 +861,32 @@ func (e *BrokerEvaluator) EvaluateAndCanonicalizeCDPMessage(ctx context.Context,
 		if err := e.EvaluateURL(ctx, rawURL); err != nil {
 			return nil, fmt.Errorf("%w (Target.createTarget): %v", ErrBrokerPolicyDenied, err)
 		}
-		if e.policy.SessionBrowserContextID != "" {
-			bc, _ := params["browserContextId"].(string)
-			if bc != e.policy.SessionBrowserContextID {
-				return nil, fmt.Errorf("%w: Target.createTarget requires browserContextId=%q", ErrBrokerPolicyDenied, e.policy.SessionBrowserContextID)
+		if e.sessionScoped() {
+			// Inject the session context when omitted (clients cannot know it); a foreign
+			// value was already rejected above. Never fall back to the shared default context.
+			sessionCtx, err := e.requireSessionContext()
+			if err != nil {
+				return nil, err
 			}
+			params["browserContextId"] = sessionCtx
+		}
+
+	case "Target.attachToTarget":
+		if params == nil {
+			return nil, fmt.Errorf("%w: Target.attachToTarget requires params", ErrBrokerPolicyDenied)
+		}
+		if flat, ok := params["flatten"].(bool); !ok || !flat {
+			return nil, fmt.Errorf("%w: Target.attachToTarget requires flatten=true", ErrBrokerPolicyDenied)
+		}
+		targetID, _ := params["targetId"].(string)
+		if !isSafeTargetID(targetID) || !e.IsOwnedTarget(targetID) {
+			return nil, fmt.Errorf("%w: Target.attachToTarget targetId is not owned by session %q", ErrBrokerPolicyDenied, e.policy.SessionID)
+		}
+
+	case "Target.detachFromTarget":
+		sid, _ := params["sessionId"].(string)
+		if !isSafeTargetID(sid) || !e.IsOwnedSession(sid) {
+			return nil, fmt.Errorf("%w: Target.detachFromTarget sessionId is not owned", ErrBrokerPolicyDenied)
 		}
 
 	case "Target.closeTarget", "Target.activateTarget":
@@ -739,8 +897,8 @@ func (e *BrokerEvaluator) EvaluateAndCanonicalizeCDPMessage(ctx context.Context,
 		if !isSafeTargetID(targetID) {
 			return nil, fmt.Errorf("%w: %s requires valid targetId", ErrBrokerPolicyDenied, method)
 		}
-		if e.policy.SessionBrowserContextID != "" && !e.IsOwnedTarget(targetID) {
-			return nil, fmt.Errorf("%w: %s targetId %q not owned by session %q", ErrBrokerPolicyDenied, method, targetID, e.policy.SessionBrowserContextID)
+		if e.sessionScoped() && !e.IsOwnedTarget(targetID) {
+			return nil, fmt.Errorf("%w: %s targetId %q not owned by session %q", ErrBrokerPolicyDenied, method, targetID, e.policy.SessionID)
 		}
 
 	case "Page.navigate":
@@ -848,7 +1006,7 @@ func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, error) {
 }
 
 func extractAndValidateJSONNewURL(ctx context.Context, e *BrokerEvaluator, rawQuery string) (string, error) {
-	trimmed := strings.TrimSpace(rawQuery)
+	trimmed := rawQuery
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: /json/new requires an explicit http(s) target URL", ErrBrokerPolicyDenied)
 	}
@@ -859,17 +1017,15 @@ func extractAndValidateJSONNewURL(ctx context.Context, e *BrokerEvaluator, rawQu
 	}
 	// Chromium opens the ENTIRE raw query string of /json/new?<url> as the navigation URL.
 	// Never prefer a `url=` sub-parameter (which enables `?http://169.254.169.254/?a=1&url=https://example.com` bypasses).
-	decoded, err := url.QueryUnescape(trimmed)
+	// Chromium unescapes the query exactly once without '+' to space translation, so mirror
+	// that with PathUnescape and validate the decoded string. The caller forwards a fully
+	// re-encoded copy of this exact string, never the client's raw query.
+	decoded, err := url.PathUnescape(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("%w: malformed percent-encoding in /json/new query", ErrBrokerPolicyDenied)
 	}
 	if err := e.EvaluateURL(ctx, decoded); err != nil {
 		return "", err
-	}
-	if decoded != trimmed {
-		if err := e.EvaluateURL(ctx, trimmed); err != nil {
-			return "", err
-		}
 	}
 	return decoded, nil
 }
@@ -952,6 +1108,9 @@ func checkHostSSRF(host string) error {
 		return fmt.Errorf("%w: internal hostname %q is blocked (SSRF protection)", ErrBrokerPolicyDenied, host)
 	}
 
+	if err := checkHostSyntax(lower); err != nil {
+		return err
+	}
 	if isNonCanonicalNumericHost(lower) {
 		return fmt.Errorf("%w: non-canonical numeric host %q is blocked (SSRF protection)", ErrBrokerPolicyDenied, host)
 	}
@@ -1081,4 +1240,116 @@ func containsHeaderToken(headerVal, token string) bool {
 		}
 	}
 	return false
+}
+
+// inspectedMethodParamKeys is the exact-case params allowlist for every method whose params
+// the broker inspects. Unknown keys are rejected so no unvalidated field reaches Chromium.
+var inspectedMethodParamKeys = map[string]map[string]struct{}{
+	"Page.navigate": keySet("url", "referrer", "transitionType", "frameId", "referrerPolicy"),
+	"Target.createTarget": keySet("url", "left", "top", "width", "height", "windowState",
+		"browserContextId", "enableBeginFrameControl", "newWindow", "background", "forTab", "hidden"),
+	"Target.closeTarget":      keySet("targetId"),
+	"Target.activateTarget":   keySet("targetId"),
+	"Target.attachToTarget":   keySet("targetId", "flatten"),
+	"Target.detachFromTarget": keySet("sessionId"),
+	"Browser.getVersion":      keySet(),
+}
+
+func keySet(keys ...string) map[string]struct{} {
+	out := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		out[k] = struct{}{}
+	}
+	return out
+}
+
+// checkRawAuthority rejects percent-encoding and userinfo in the raw authority so Chromium's
+// host canonicalization (which decodes %XX) cannot diverge from net/url.
+func checkRawAuthority(raw string) error {
+	idx := strings.Index(raw, "://")
+	if idx < 0 {
+		return nil // scheme checks reject non-hierarchical URLs
+	}
+	rest := raw[idx+3:]
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	if strings.ContainsAny(rest, "%@") {
+		return fmt.Errorf("%w: percent-encoding or userinfo in target URL authority is forbidden", ErrBrokerPolicyDenied)
+	}
+	return nil
+}
+
+// percentEncodeAll encodes every byte outside the RFC 3986 unreserved set so that Chromium's
+// single unescape of the /json/new query yields exactly the validated URL string.
+func percentEncodeAll(s string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s) * 3)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~' {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hexDigits[c>>4])
+		b.WriteByte(hexDigits[c&0x0f])
+	}
+	return b.String()
+}
+
+// checkHostSyntax enforces RFC 1123 label syntax and WHATWG IPv4 semantics: when the last label
+// is numeric (decimal or 0x-hex), Chromium parses the whole host as IPv4 and rejects it on
+// overflow, so anything that is not a canonical dotted quad is refused here
+// (e.g. 99999999999999999999999, 1.2.3.99999999999).
+func checkHostSyntax(lower string) error {
+	if strings.HasPrefix(lower, "[") || strings.Contains(lower, ":") {
+		return nil // IPv6 literal, validated by netip
+	}
+	if len(lower) > 253 {
+		return fmt.Errorf("%w: target host exceeds 253 bytes", ErrBrokerPolicyDenied)
+	}
+	labels := strings.Split(lower, ".")
+	for _, l := range labels {
+		if l == "" || len(l) > 63 {
+			return fmt.Errorf("%w: invalid target host label in %q", ErrBrokerPolicyDenied, lower)
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+				return fmt.Errorf("%w: invalid character in target host %q", ErrBrokerPolicyDenied, lower)
+			}
+		}
+	}
+	last := labels[len(labels)-1]
+	if isNumericLabel(last) {
+		addr, err := netip.ParseAddr(lower)
+		if err != nil || !addr.Is4() || addr.String() != lower {
+			return fmt.Errorf("%w: numeric target host %q is not a canonical IPv4 address", ErrBrokerPolicyDenied, lower)
+		}
+	}
+	return nil
+}
+
+func isNumericLabel(l string) bool {
+	if strings.HasPrefix(l, "0x") {
+		l = l[2:]
+		if l == "" {
+			return true
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(l); i++ {
+		if l[i] < '0' || l[i] > '9' {
+			return false
+		}
+	}
+	return l != ""
 }

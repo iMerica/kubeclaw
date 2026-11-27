@@ -540,7 +540,7 @@ func TestSecurityReviewRegressionsOpenClaw(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildSupervisingKitManifest failed: %v", err)
 	}
-	if _, err := MaterializeSupervisingKit(context.Background(), newHealthyFakeRunner(), "/bin/bash", t.TempDir(), m, "", os.MkdirAll); !errors.Is(err, backend.ErrPolicyViolation) {
+	if _, err := MaterializeSupervisingKit(context.Background(), newHealthyFakeRunner(), "/bin/bash", t.TempDir(), m, "", func(p string) error { return os.MkdirAll(p, 0o700) }); !errors.Is(err, backend.ErrPolicyViolation) {
 		t.Fatalf("expected shell SBXBinary in MaterializeSupervisingKit to fail closed, got %v", err)
 	}
 
