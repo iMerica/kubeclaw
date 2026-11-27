@@ -196,3 +196,27 @@ Two writers own the same workload EgressPolicy: the credential backend (`Client.
 - Rollback fallbacks are best-effort: if the ConfigMap write keeps failing, the prune fails too. The joined error is returned and the forward state stays (a valid, audited grant).
 - `PlaceholderForCredential` now hashes the canonical key, so placeholders change for refs with an empty or whitespace namespace or name. Placeholders are non-secret and regenerated on bind.
 - The EgressPolicy two-writer issue above is open until W4-P10.
+
+## Revision 4
+
+Addresses the W4-P07 rev3 re-review. Tests are in `internal/backend/kubernetes/credential/revision4_test.go`. Note: `backend.go` also contains EgressPolicy rollback (`prevEgress`, `pruneAccess`) added outside this agent between Revisions 3 and 4. This revision builds on it unchanged.
+
+| Item | Fix | Test |
+|------|-----|------|
+| B1 (blocking) | New `validateWorkloadRefParts`: the canonical namespace must be an RFC 1123 DNS label and the trimmed name an RFC 1123 DNS subdomain. Enforced in `validateWorkloadIntent` (Bind, ValidateSources) and `UnbindCredentials`; `Binding` and `ActorPlaceholders` return nothing for invalid refs. `CanonicalWorkloadKey` now joins with `\x00` (defense-in-depth). | `TestRev4SlashRefsRejectedAndKeysDistinct` (reviewer payloads `{tenant-a,"b/c"}` and `{"tenant-a/b","c"}`, plus uppercase/underscore refs: Bind with no credentials and Force Unbind both rejected, victim binding/EgressPolicy/RBAC/grant intact) |
+| Explicit port 0 | `{Port: 0, PortExplicit: true}` is rejected with `intent.ErrValidation`, matching `network/compiler.go`. | `TestRev4ExplicitZeroPortRejected` |
+| restoreRBAC upsert failure | If re-applying the previous RBAC fails, rollback deletes the RBAC (strictly narrower) and returns both errors. | `TestRev4RestoreRBACFallbacks/restore_upsert_failure_deletes_rbac` |
+| Snapshot ownership | `auditSnapshotRBAC` requires every Role/RoleBinding to be named `rbacNameForAtespace(plan.atespace)`, live in `plan.tenantSecretNS`, carry the matching `kubeclaw.ai/atespace` label (and RoleBinding roleRef name), then runs `AuditRBAC`. Otherwise it deletes instead of restoring. | `TestRev4RestoreRBACFallbacks/foreign_snapshot_deleted_*` (other atespace, other namespace, missing label), `own_snapshot_restored` |
+
+Mutation check: removing the ref-part validation from Bind and Unbind fails all 4 `TestRev4SlashRefsRejectedAndKeysDistinct` subtests.
+
+### Verification (Revision 4)
+
+- `go build ./internal/backend/kubernetes/credential/...`: PASS
+- `go vet ./internal/backend/kubernetes/credential/...`: PASS
+- `go test -race -count=1 ./internal/backend/kubernetes/credential/...`: PASS
+
+### Residual risks (Revision 4)
+
+- If `SecretNamespaceForWorkload` changes a workload's tenant secret namespace between binds, the previous RBAC no longer matches the ownership check and is deleted (not restored) on rollback. That leaves less access, not more, so it is fail-closed.
+- The EgressPolicy two-writer issue (credential + network backends) remains open for W4-P10.

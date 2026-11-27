@@ -134,6 +134,17 @@ func mergeForbiddenNamespaces(base map[string]bool, extra ...string) map[string]
 	return set
 }
 
+// validateWorkloadRefParts requires the canonical (trimmed, "" -> "default") namespace to be
+// an RFC 1123 DNS label and the trimmed name to be an RFC 1123 DNS subdomain. This blocks
+// refs such as {tenant-a, "b/c"} vs {"tenant-a/b", "c"} from aliasing tracking keys.
+func validateWorkloadRefParts(ref backend.WorkloadRef) error {
+	ns, name := canonicalRefParts(ref)
+	if err := ValidateNamespaceName("workload namespace", ns); err != nil {
+		return err
+	}
+	return validateK8sSecretName("workload name", name)
+}
+
 func validateWorkloadIntent(desired *intent.OpenClawIntent, cfg Config) (validatedPlan, error) {
 	if desired == nil {
 		return validatedPlan{}, backend.NewError(
@@ -158,6 +169,9 @@ func validateWorkloadIntent(desired *intent.OpenClawIntent, cfg Config) (validat
 
 	ref := backend.WorkloadRefFromIntent(desired)
 	if err := ref.Validate(); err != nil {
+		return validatedPlan{}, err
+	}
+	if err := validateWorkloadRefParts(ref); err != nil {
 		return validatedPlan{}, err
 	}
 
@@ -758,6 +772,16 @@ func validateAndNormalizeAllowRules(allow []intent.NetworkAllowRuleIntent) ([]in
 			)
 		}
 		port := r.Port
+		if port == 0 && r.PortExplicit {
+			return nil, backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentCredentials,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("%s.port 0 was set explicitly and is out of range [1, 65535]", field),
+				"omit the port to use the protocol default, or specify a port between 1 and 65535",
+				intent.ErrValidation,
+			)
+		}
 		if port == 0 {
 			switch proto {
 			case "https":

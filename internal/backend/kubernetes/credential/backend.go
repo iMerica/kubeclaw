@@ -250,11 +250,15 @@ func (b *Backend) BindCredentials(
 		if hadRBAC {
 			// Re-audit the snapshot before re-applying it; a snapshot that no longer passes
 			// the least-privilege audit is deleted instead (strictly narrower).
-			if auditErr := b.auditSnapshotRBAC(prevRBAC); auditErr != nil {
+			if auditErr := b.auditSnapshotRBAC(prevRBAC, plan); auditErr != nil {
 				return errors.Join(auditErr, deleteRBAC("rollback: delete unaudited credential-provider RBAC"))
 			}
 			if err := b.client.UpsertRBAC(rbCtx, key, prevRBAC); err != nil {
-				return sanitizeClientError("rollback: restore previous credential-provider RBAC", err)
+				// Could not restore: fall back to the strictly narrower state.
+				return errors.Join(
+					sanitizeClientError("rollback: restore previous credential-provider RBAC", err),
+					deleteRBAC("rollback: delete credential-provider RBAC after failed restore"),
+				)
 			}
 			return nil
 		}
@@ -373,6 +377,9 @@ func (b *Backend) UnbindCredentials(ctx context.Context, ref backend.WorkloadRef
 	if err := ref.Validate(); err != nil {
 		return err
 	}
+	if err := validateWorkloadRefParts(ref); err != nil {
+		return err
+	}
 
 	key := CanonicalWorkloadKey(ref)
 	unlock := b.lockWorkload(key)
@@ -450,8 +457,34 @@ func (b *Backend) workloadLockCount() int {
 	return len(b.workloadLocks)
 }
 
-// auditSnapshotRBAC runs AuditRBAC on a previously applied bundle with this backend's config.
-func (b *Backend) auditSnapshotRBAC(bundle CredentialRBACBundle) error {
+// auditSnapshotRBAC verifies a previously applied bundle belongs to this workload (Role and
+// RoleBinding names, namespace, and atespace label) and passes AuditRBAC with this backend's config.
+func (b *Backend) auditSnapshotRBAC(bundle CredentialRBACBundle, plan validatedPlan) error {
+	wantName := rbacNameForAtespace(plan.atespace)
+	wantLabel := truncateDNSLabel(sanitizeDNSLabel(plan.atespace), 63)
+	foreign := func(kind, ns, name string) error {
+		return rbacAuditError(
+			fmt.Sprintf("rollback: %s %s/%s in RBAC snapshot does not belong to atespace %q (want %s/%s)", kind, ns, name, plan.atespace, plan.tenantSecretNS, wantName),
+			"delete foreign credential-provider RBAC instead of restoring it",
+			backend.ErrPolicyViolation,
+		)
+	}
+	for _, r := range bundle.Roles {
+		if r == nil || r.Name != wantName || r.Namespace != plan.tenantSecretNS || r.Labels["kubeclaw.ai/atespace"] != wantLabel {
+			if r == nil {
+				return foreign("Role", "", "<nil>")
+			}
+			return foreign("Role", r.Namespace, r.Name)
+		}
+	}
+	for _, rb := range bundle.RoleBindings {
+		if rb == nil || rb.Name != wantName || rb.Namespace != plan.tenantSecretNS || rb.RoleRef.Name != wantName || rb.Labels["kubeclaw.ai/atespace"] != wantLabel {
+			if rb == nil {
+				return foreign("RoleBinding", "", "<nil>")
+			}
+			return foreign("RoleBinding", rb.Namespace, rb.Name)
+		}
+	}
 	return AuditRBAC(RBACAuditInput{
 		Roles:                bundle.Roles,
 		RoleBindings:         bundle.RoleBindings,
@@ -532,6 +565,9 @@ func (b *Backend) setGrantLockedCM(
 
 // Binding returns a defensive copy of the compiled non-secret binding record for ref.
 func (b *Backend) Binding(ref backend.WorkloadRef) (CompiledBinding, bool) {
+	if validateWorkloadRefParts(ref) != nil {
+		return CompiledBinding{}, false
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	rec, ok := b.bindings[CanonicalWorkloadKey(ref)]
@@ -544,6 +580,9 @@ func (b *Backend) Binding(ref backend.WorkloadRef) (CompiledBinding, bool) {
 // ActorPlaceholders returns the env-var -> kc-ph-* placeholder map for mediated credentials
 // of ref. It NEVER includes real secret values, gateway credentials, or OPENCLAW_GATEWAY_TOKEN.
 func (b *Backend) ActorPlaceholders(ref backend.WorkloadRef) map[string]string {
+	if validateWorkloadRefParts(ref) != nil {
+		return nil
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	rec, ok := b.bindings[CanonicalWorkloadKey(ref)]

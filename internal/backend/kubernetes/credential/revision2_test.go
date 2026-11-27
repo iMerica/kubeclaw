@@ -317,7 +317,7 @@ func TestRev2F4SharedNamespacePolicyConfigMapHasNoOwnerLabels(t *testing.T) {
 		t.Fatalf("shared ConfigMap missing cluster-level management labels: %v", cm.Labels)
 	}
 	// Per-workload RBAC keeps its ownership labels.
-	rb := fc.RBACSnapshot()[backend.WorkloadRefFromIntent(in).Key()]
+	rb := fc.RBACSnapshot()[CanonicalWorkloadKey(backend.WorkloadRefFromIntent(in))]
 	if len(rb.Roles) != 1 || rb.Roles[0].Labels[ownership.LabelOwnerUID] != "uid-1234" {
 		t.Fatalf("workload RBAC should keep owner labels, got %+v", rb.Roles)
 	}
@@ -438,7 +438,7 @@ func TestRev2F6RollbackConcurrencyAndForceUnbind(t *testing.T) {
 	}
 	ref := backend.WorkloadRefFromIntent(githubOnly())
 	resourceNames := func(fc *FakeClient) []string {
-		bundle, ok := fc.RBACSnapshot()[ref.Key()]
+		bundle, ok := fc.RBACSnapshot()[CanonicalWorkloadKey(ref)]
 		if !ok || len(bundle.Roles) == 0 {
 			return nil
 		}

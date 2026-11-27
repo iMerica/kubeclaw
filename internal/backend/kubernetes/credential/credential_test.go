@@ -1106,7 +1106,7 @@ func TestUnbindIdempotencyMultiTenantPruningAndConcurrentSafety(t *testing.T) {
 	if len(doc.Policies) != 1 || doc.Policies[0].Atespace != AtespaceNameForRef(refB) {
 		t.Fatalf("expected stale grant for A to be pruned while preserving B, got %+v", doc)
 	}
-	if rbacSnap := fc.RBACSnapshot(); len(rbacSnap) != 1 || rbacSnap[refB.Key()].Roles[0].Namespace != "tenant-b" {
+	if rbacSnap := fc.RBACSnapshot(); len(rbacSnap) != 1 || rbacSnap[CanonicalWorkloadKey(refB)].Roles[0].Namespace != "tenant-b" {
 		t.Fatalf("expected A RBAC pruned while preserving B RBAC, got %+v", rbacSnap)
 	}
 

@@ -49,12 +49,15 @@ func canonicalRefParts(ref backend.WorkloadRef) (string, string) {
 	return ns, strings.TrimSpace(ref.Name)
 }
 
-// CanonicalWorkloadKey is the alias-free tracking key for ref ("<ns>/<name>", trimmed,
+// CanonicalWorkloadKey is the alias-free tracking key for ref ("<ns>\x00<name>", trimmed,
 // "" namespace -> "default"). Every ref that maps to the same atespace/actor maps to the
 // same key, so locks, RBAC, and binding records can never diverge between aliases.
+// The NUL separator cannot occur in a valid namespace or name, so {ns, "b/c"} and
+// {"ns/b", "c"} never share a key (defense-in-depth; such refs are also rejected by
+// validateWorkloadRefParts).
 func CanonicalWorkloadKey(ref backend.WorkloadRef) string {
 	ns, name := canonicalRefParts(ref)
-	return ns + "/" + name
+	return ns + "\x00" + name
 }
 
 // ActorNameForRef derives a deterministic Agent Substrate Actor name from a WorkloadRef.
