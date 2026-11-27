@@ -39,6 +39,24 @@ func AtespaceNameForRef(ref backend.WorkloadRef) string {
 	return joinDNSLabelSuffix(base, suffix, 63)
 }
 
+// canonicalRefParts trims a WorkloadRef and maps an empty namespace to "default",
+// matching AtespaceNameForRef and internal/backend/kubernetes/network canonicalRefParts.
+func canonicalRefParts(ref backend.WorkloadRef) (string, string) {
+	ns := strings.TrimSpace(ref.Namespace)
+	if ns == "" {
+		ns = "default"
+	}
+	return ns, strings.TrimSpace(ref.Name)
+}
+
+// CanonicalWorkloadKey is the alias-free tracking key for ref ("<ns>/<name>", trimmed,
+// "" namespace -> "default"). Every ref that maps to the same atespace/actor maps to the
+// same key, so locks, RBAC, and binding records can never diverge between aliases.
+func CanonicalWorkloadKey(ref backend.WorkloadRef) string {
+	ns, name := canonicalRefParts(ref)
+	return ns + "/" + name
+}
+
 // ActorNameForRef derives a deterministic Agent Substrate Actor name from a WorkloadRef.
 func ActorNameForRef(ref backend.WorkloadRef) string {
 	rawName := strings.TrimSpace(ref.Name)
@@ -108,7 +126,7 @@ func ParseCredentialURI(uri string) (namespace, secretName, secretKey string, er
 // for a mediated credential inside an Actor's environment (C-04 / ADR-009).
 // It depends solely on public workload/credential identifiers and NEVER touches secret bytes.
 func PlaceholderForCredential(ref backend.WorkloadRef, credName string) string {
-	sum := sha256.Sum256([]byte("kubeclaw-mediated-placeholder\x00" + ref.Key() + "\x00" + credName))
+	sum := sha256.Sum256([]byte("kubeclaw-mediated-placeholder\x00" + CanonicalWorkloadKey(ref) + "\x00" + credName))
 	return PlaceholderPrefix + hex.EncodeToString(sum[:8])
 }
 
@@ -117,7 +135,8 @@ func compileBinding(plan validatedPlan, cfg Config, opts backend.ApplyOptions) (
 	if err != nil {
 		return CompiledBinding{}, err
 	}
-	if err := ValidateEgressPolicy(egressPolicy, plan.forbiddenNamespaces); err != nil {
+	if err := ValidateEgressPolicy(egressPolicy, plan.forbiddenNamespaces,
+		plan.gatewayNS, cfg.SubstrateNamespace, cfg.ControllerNamespace); err != nil {
 		return CompiledBinding{}, err
 	}
 
@@ -186,6 +205,7 @@ func compileBinding(plan validatedPlan, cfg Config, opts backend.ApplyOptions) (
 		OwnershipLabels:      opts.OwnershipLabels,
 		ForbiddenNamespaces:  plan.forbiddenNamespaces,
 		GatewayNamespace:     plan.gatewayNS,
+		ControllerNamespace:  cfg.ControllerNamespace,
 		GatewaySecretNames:   gatewaySecretNames,
 	})
 	if err != nil {
@@ -328,6 +348,26 @@ func compileEgressPolicy(plan validatedPlan) (EgressPolicy, error) {
 		}
 	}
 
+	// NT-08 wildcard propagation: an exact http/https rule covered by a wildcard rule that
+	// carries replaceHeaders would otherwise shadow it (rankExact > rankWildcard) and silently
+	// drop mediation for that host. Merge the wildcard's effects into the exact rule so
+	// conflicting headers across overlapping wildcard and exact credentials are detected.
+	// Protocol-mismatched shadowing (e.g. an exact tlsPassthrough rule under a mediated
+	// https wildcard) cannot carry effects and is rejected by ValidateEgressPolicy.
+	for _, k := range ruleOrder {
+		if k.proto == "tls" || strings.HasPrefix(k.host, "*.") {
+			continue
+		}
+		for _, w := range ruleOrder {
+			if w.proto != k.proto || w.port != k.port || !strings.HasPrefix(w.host, "*.") || !ruleHostCovers(w.host, k.host) {
+				continue
+			}
+			if err := addRule(k, ruleEffects[w]); err != nil {
+				return EgressPolicy{}, err
+			}
+		}
+	}
+
 	rules := make([]EgressRule, 0, len(ruleOrder))
 	for _, k := range ruleOrder {
 		ports := &Ports{Numbers: []int32{k.port}}
@@ -374,7 +414,19 @@ func compileEgressPolicy(plan validatedPlan) (EgressPolicy, error) {
 
 // ValidateEgressPolicy statically audits a compiled ateapi/v1 EgressPolicy for
 // C-01, C-05, NT-08, and ADR-009 invariants before applying it.
-func ValidateEgressPolicy(policy EgressPolicy, forbiddenNamespaces map[string]bool) error {
+//
+// forbiddenNamespaces is always merged with DefaultForbiddenNamespaces and any
+// protectedNamespaces (configured gateway/substrate/controller namespaces), so a nil or
+// partial map can never authorize a system or Model Gateway namespace.
+//
+// It also rejects (fail-closed) rules that make mediation ambiguous at runtime:
+//   - the same hostname with different protocols (e.g. https and tlsPassthrough) on overlapping ports;
+//   - the same hostname and protocol on overlapping ports with different effects;
+//   - an exact-host rule shadowing a wildcard rule that carries replaceHeaders, unless the exact
+//     rule uses the same protocol and carries every replaceHeader of the wildcard.
+func ValidateEgressPolicy(policy EgressPolicy, forbiddenNamespaces map[string]bool, protectedNamespaces ...string) error {
+	forbiddenNamespaces = mergeForbiddenNamespaces(forbiddenNamespaces, protectedNamespaces...)
+	entries := make([]egressRuleEntry, 0, len(policy.Rules))
 	for i, rule := range policy.Rules {
 		variants := 0
 		if rule.HTTP != nil {
@@ -410,10 +462,31 @@ func ValidateEgressPolicy(policy EgressPolicy, forbiddenNamespaces map[string]bo
 			hostnames = rule.TLSPassthrough.Hostnames
 		}
 
+		var ports []int32
+		var proto string
+		switch {
+		case rule.HTTP != nil:
+			proto = "http"
+			if rule.HTTP.Ports != nil {
+				ports = rule.HTTP.Ports.Numbers
+			}
+		case rule.HTTPS != nil:
+			proto = "https"
+			if rule.HTTPS.Ports != nil {
+				ports = rule.HTTPS.Ports.Numbers
+			}
+		case rule.TLSPassthrough != nil:
+			proto = "tls"
+			if rule.TLSPassthrough.Ports != nil {
+				ports = rule.TLSPassthrough.Ports.Numbers
+			}
+		}
+
 		for hi, h := range hostnames {
 			if err := validateHostPattern(fmt.Sprintf("egressPolicy.rules[%d].hostnames[%d]", i, hi), h); err != nil {
 				return err
 			}
+			entries = append(entries, egressRuleEntry{idx: i, proto: proto, host: h, ports: ports, effects: effects})
 		}
 
 		if effects != nil {
@@ -457,6 +530,99 @@ func ValidateEgressPolicy(policy EgressPolicy, forbiddenNamespaces map[string]bo
 						"never reference Secrets in model-gateway, control-plane, or default namespaces from agent EgressPolicy",
 						backend.ErrPolicyViolation,
 					)
+				}
+			}
+		}
+	}
+	return validateEgressRuleConflicts(entries)
+}
+
+type egressRuleEntry struct {
+	idx     int
+	proto   string
+	host    string
+	ports   []int32
+	effects *HttpRuleEffects
+}
+
+func portsOverlap(a, b []int32) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return true // unset ports match every port
+	}
+	for _, p := range a {
+		if slices.Contains(b, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceHeaderKey(rh ReplaceHeader) string {
+	return strings.ToLower(rh.Header) + "\x00" + rh.Prefix + "\x00" + rh.CredentialURI
+}
+
+func effectsKeySet(e *HttpRuleEffects) map[string]bool {
+	set := map[string]bool{}
+	if e == nil {
+		return set
+	}
+	for _, rh := range e.ReplaceHeaders {
+		set[replaceHeaderKey(rh)] = true
+	}
+	return set
+}
+
+func validateEgressRuleConflicts(entries []egressRuleEntry) error {
+	conflict := func(msg string) error {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentCredentials,
+			backend.ErrorCodePolicyViolation,
+			"NT-08 violation: "+msg,
+			"use a single protocol per host and port, and bind mediated credentials consistently across overlapping wildcard and exact hosts",
+			backend.ErrPolicyViolation,
+		)
+	}
+	for i := range entries {
+		a := entries[i]
+		for j := range entries {
+			if i == j {
+				continue
+			}
+			b := entries[j]
+			if !portsOverlap(a.ports, b.ports) {
+				continue
+			}
+			if a.host == b.host {
+				if i > j {
+					continue // report each same-host pair once
+				}
+				if a.proto != b.proto {
+					return conflict(fmt.Sprintf("EgressPolicy.rules[%d] (%s) and rules[%d] (%s) both match host %q on overlapping ports; conflicting protocols make credential mediation ambiguous",
+						a.idx, a.proto, b.idx, b.proto, a.host))
+				}
+				ea, eb := effectsKeySet(a.effects), effectsKeySet(b.effects)
+				if !maps.Equal(ea, eb) {
+					return conflict(fmt.Sprintf("EgressPolicy.rules[%d] and rules[%d] match %s://%s on overlapping ports with different replaceHeaders effects",
+						a.idx, b.idx, a.proto, a.host))
+				}
+				continue
+			}
+			// Wildcard a carrying effects shadowed by exact b (rankExact > rankWildcard).
+			if a.effects == nil || len(a.effects.ReplaceHeaders) == 0 ||
+				!strings.HasPrefix(a.host, "*.") || strings.HasPrefix(b.host, "*.") ||
+				!ruleHostCovers(a.host, b.host) {
+				continue
+			}
+			if a.proto != b.proto {
+				return conflict(fmt.Sprintf("EgressPolicy.rules[%d] (%s %q) shadows mediated wildcard rules[%d] (%s %q) and would silently drop credential mediation",
+					b.idx, b.proto, b.host, a.idx, a.proto, a.host))
+			}
+			eb := effectsKeySet(b.effects)
+			for k := range effectsKeySet(a.effects) {
+				if !eb[k] {
+					return conflict(fmt.Sprintf("EgressPolicy.rules[%d] (%s %q) shadows mediated wildcard rules[%d] (%q) without carrying its replaceHeaders",
+						b.idx, b.proto, b.host, a.idx, a.host))
 				}
 			}
 		}
@@ -506,7 +672,10 @@ func PruneNamespacePolicy(doc NamespacePolicyDocument, atespace string) Namespac
 }
 
 // ValidateNamespacePolicy audits k8s-credential-provider-namespace-policy fail-closed (C-05 / NT-08).
-func ValidateNamespacePolicy(doc NamespacePolicyDocument, forbiddenNamespaces map[string]bool) error {
+// forbiddenNamespaces is always merged with DefaultForbiddenNamespaces and protectedNamespaces
+// (configured gateway/substrate/controller namespaces).
+func ValidateNamespacePolicy(doc NamespacePolicyDocument, forbiddenNamespaces map[string]bool, protectedNamespaces ...string) error {
+	forbiddenNamespaces = mergeForbiddenNamespaces(forbiddenNamespaces, protectedNamespaces...)
 	seenAtespaces := make(map[string]struct{}, len(doc.Policies))
 	for i, entry := range doc.Policies {
 		if err := ValidateNamespaceName(fmt.Sprintf("namespacePolicy.policies[%d].atespace", i), entry.Atespace); err != nil {
@@ -555,7 +724,7 @@ func ValidateNamespacePolicy(doc NamespacePolicyDocument, forbiddenNamespaces ma
 					backend.ErrPolicyViolation,
 				)
 			}
-			if err := validateTenantSecretNamespace(ns, forbiddenNamespaces, DefaultGatewayNamespace); err != nil {
+			if err := validateTenantSecretNamespace(ns, forbiddenNamespaces, ""); err != nil {
 				return err
 			}
 		}
@@ -577,18 +746,22 @@ func RenderNamespacePolicyYAML(doc NamespacePolicyDocument) ([]byte, error) {
 
 // BuildNamespacePolicyConfigMap constructs the ate-system/k8s-credential-provider-namespace-policy
 // ConfigMap carrying the audited namespace-policy.yaml document.
+//
+// The ConfigMap is shared by every tenant, so it carries ONLY cluster-level KubeClaw management
+// labels. Per-workload ownership labels (owner-uid/name/namespace, app.kubernetes.io/instance)
+// are never stamped on it, so single-workload GC can never select and delete it.
 func BuildNamespacePolicyConfigMap(
 	substrateNamespace string,
 	doc NamespacePolicyDocument,
 	forbiddenNamespaces map[string]bool,
-	ownershipLabels map[string]string,
+	protectedNamespaces ...string,
 ) (*corev1.ConfigMap, error) {
-	if err := ValidateNamespacePolicy(doc, forbiddenNamespaces); err != nil {
-		return nil, err
-	}
 	subNS := strings.TrimSpace(substrateNamespace)
 	if subNS == "" {
 		subNS = DefaultSubstrateNamespace
+	}
+	if err := ValidateNamespacePolicy(doc, forbiddenNamespaces, append([]string{subNS}, protectedNamespaces...)...); err != nil {
+		return nil, err
 	}
 	rawYAML, err := RenderNamespacePolicyYAML(doc)
 	if err != nil {
@@ -598,11 +771,10 @@ func BuildNamespacePolicyConfigMap(
 		return nil, err
 	}
 
-	labels := make(map[string]string, len(ownershipLabels)+4)
-	for k, v := range ownershipLabels {
-		labels[k] = v
-	}
+	labels := make(map[string]string, 6)
 	labels[ownership.LabelManagedBy] = ownership.ManagedByValue
+	labels[ownership.LabelAppManagedBy] = ownership.ManagedByValue
+	labels[ownership.LabelAppName] = ownership.AppNameValue
 	labels[ownership.LabelComponent] = string(backend.ComponentCredentials)
 	labels[ownership.LabelTarget] = string(intent.TargetKubernetes)
 	labels[LabelCredentialProviderManaged] = "true"
@@ -681,7 +853,7 @@ func ValidateActorEnv(env []ActorEnvVar, canaries ...string) error {
 func ValidateSnapshotArtifacts(artifacts map[string][]byte, canaries ...string) error {
 	for name, content := range artifacts {
 		text := string(content)
-		if strings.Contains(text, "OPENCLAW_GATEWAY_TOKEN") {
+		if strings.Contains(strings.ToUpper(text), "OPENCLAW_GATEWAY_TOKEN") {
 			return backend.NewError(
 				intent.TargetKubernetes,
 				backend.ComponentCredentials,

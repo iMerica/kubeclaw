@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -19,7 +20,7 @@ import (
 type Config struct {
 	// Client performs Secret verification, EgressPolicy upsert/delete,
 	// k8s-credential-provider-namespace-policy ConfigMap updates, and RBAC reconciliation.
-	// Defaults to an in-memory FakeClient when nil.
+	// Required for credential reconciliation.
 	Client Client
 
 	// GatewayNamespace is the isolated namespace hosting Model Gateway (Agentgateway)
@@ -71,7 +72,18 @@ type Backend struct {
 	policyMu sync.Mutex
 
 	mu       sync.RWMutex
-	bindings map[string]CompiledBinding // ref.Key() -> compiled non-secret binding record
+	bindings map[string]CompiledBinding // CanonicalWorkloadKey(ref) -> compiled non-secret binding record
+
+	// workloadLocks serializes BindCredentials/UnbindCredentials per workload (guarded by mu)
+	// so concurrent calls on the same workload cannot interleave and leave ghost state.
+	// Keyed by CanonicalWorkloadKey so aliases of the same workload share one lock.
+	// Entries are reference-counted and evicted when no caller holds or waits on them.
+	workloadLocks map[string]*workloadLock
+}
+
+type workloadLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 var _ backend.CredentialBackend = (*Backend)(nil)
@@ -124,15 +136,31 @@ func New(cfg Config) (*Backend, error) {
 		}
 	}
 
-	client := cfg.Client
-	if client == nil {
-		client = NewFakeClient()
+	// C-03: validate SnapshotFidelity against the known Agent Substrate enum. Unknown values
+	// fail closed. "" / UNSPECIFIED are accepted but behave as the Substrate default
+	// (SNAPSHOT_FIDELITY_MEMORY + golden snapshots), so expose: env stays rejected.
+	cfg.SnapshotFidelity = strings.ToUpper(strings.TrimSpace(cfg.SnapshotFidelity))
+	if !knownSnapshotFidelities[cfg.SnapshotFidelity] {
+		return nil, backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentCredentials,
+			backend.ErrorCodePolicyViolation,
+			fmt.Sprintf("C-03 violation: unknown config.snapshotFidelity %q", cfg.SnapshotFidelity),
+			"use SNAPSHOT_FIDELITY_NONE, SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS, or SNAPSHOT_FIDELITY_MEMORY",
+			intent.ErrValidation,
+		)
+	}
+
+	if cfg.Client == nil {
+		return nil, backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeBackendUnavailable,
+			"credential client is unavailable", "configure the Kubernetes credential client", backend.ErrBackendUnavailable)
 	}
 
 	return &Backend{
-		cfg:      cfg,
-		client:   client,
-		bindings: make(map[string]CompiledBinding),
+		cfg:           cfg,
+		client:        cfg.Client,
+		bindings:      make(map[string]CompiledBinding),
+		workloadLocks: make(map[string]*workloadLock),
 	}, nil
 }
 
@@ -182,56 +210,150 @@ func (b *Backend) BindCredentials(
 		return buildCredentialStatus(plan, desired.Generation, "dry-run: verified credential sources, least-privilege RBAC, and mediation plan"), nil
 	}
 
-	b.mu.RLock()
-	_, hadExisting := b.bindings[plan.ref.Key()]
-	b.mu.RUnlock()
+	// Canonical key (trimmed, "" namespace -> "default") so aliases that map to the same
+	// atespace/actor/EgressPolicy share one lock, one RBAC key, and one binding record.
+	key := CanonicalWorkloadKey(plan.ref)
+	unlock := b.lockWorkload(key)
+	defer unlock()
+
+	// Snapshot the live (cluster-side, not in-memory) RBAC and namespace-policy grant for
+	// this workload before mutating anything, so a failure restores exactly the previous
+	// state: newly widened grants are revoked on re-bind failure, and pre-existing grants
+	// survive a transient failure after a controller restart. If the snapshot cannot be
+	// read, nothing is mutated (fail closed).
+	prevRBAC, hadRBAC, err := b.snapshotRBAC(ctx, key)
+	if err != nil {
+		return backend.CredentialStatus{}, err
+	}
+	b.policyMu.Lock()
+	prevGrant, err := b.snapshotGrantLocked(ctx, plan.atespace)
+	b.policyMu.Unlock()
+	if err != nil {
+		return backend.CredentialStatus{}, err
+	}
+
+	prevEgress, readErr := b.client.GetEgressPolicy(ctx, plan.atespace, plan.actor)
+	hadEgress := readErr == nil
+	if readErr != nil && !errors.Is(readErr, backend.ErrNotFound) {
+		return backend.CredentialStatus{}, sanitizeClientError("read previous EgressPolicy", readErr)
+	}
+
+	// Rollback must run even if ctx was canceled mid-bind.
+	rbCtx := context.WithoutCancel(ctx)
+	deleteRBAC := func(op string) error {
+		if err := b.client.DeleteRBAC(rbCtx, key); err != nil && !errors.Is(err, backend.ErrNotFound) {
+			return sanitizeClientError(op, err)
+		}
+		return nil
+	}
+	restoreRBAC := func() error {
+		if hadRBAC {
+			// Re-audit the snapshot before re-applying it; a snapshot that no longer passes
+			// the least-privilege audit is deleted instead (strictly narrower).
+			if auditErr := b.auditSnapshotRBAC(prevRBAC); auditErr != nil {
+				return errors.Join(auditErr, deleteRBAC("rollback: delete unaudited credential-provider RBAC"))
+			}
+			if err := b.client.UpsertRBAC(rbCtx, key, prevRBAC); err != nil {
+				return sanitizeClientError("rollback: restore previous credential-provider RBAC", err)
+			}
+			return nil
+		}
+		if err := b.client.DeleteRBAC(rbCtx, key); err != nil && !errors.Is(err, backend.ErrNotFound) {
+			return sanitizeClientError("rollback: delete new credential-provider RBAC", err)
+		}
+		return nil
+	}
+	restoreGrant := func() error {
+		b.policyMu.Lock()
+		defer b.policyMu.Unlock()
+		return b.setGrantLocked(rbCtx, plan.atespace, prevGrant, "rollback: restore previous k8s-credential-provider-namespace-policy grant")
+	}
+	// An unconfirmed rollback invalidates the cached binding and its placeholders.
+	pruneAccess := func() error {
+		b.mu.Lock()
+		delete(b.bindings, key)
+		b.mu.Unlock()
+		b.policyMu.Lock()
+		pErr := b.setGrantLocked(rbCtx, plan.atespace, nil, "rollback: prune k8s-credential-provider-namespace-policy grant")
+		b.policyMu.Unlock()
+		return errors.Join(pErr, deleteRBAC("rollback: delete credential-provider RBAC after failed restore"))
+	}
+	restoreAll := func() error {
+		if gErr := restoreGrant(); gErr != nil {
+			return errors.Join(gErr, pruneAccess())
+		}
+		return restoreRBAC()
+	}
 
 	// Reconcile least-privilege namespaced RBAC first (or prune stale RBAC if no mediated secrets).
 	// Without a namespace-policy grant, k8s-credential-provider still fails closed (403).
 	if len(compiled.RBAC.Roles) > 0 {
-		if err := b.client.UpsertRBAC(ctx, plan.ref.Key(), compiled.RBAC); err != nil {
-			return backend.CredentialStatus{}, sanitizeClientError("reconcile credential-provider RBAC", err)
+		if err := b.client.UpsertRBAC(ctx, key, compiled.RBAC); err != nil {
+			return backend.CredentialStatus{}, errors.Join(sanitizeClientError("reconcile credential-provider RBAC", err), restoreRBAC())
 		}
 	} else {
-		if err := b.client.DeleteRBAC(ctx, plan.ref.Key()); err != nil && !errors.Is(err, backend.ErrNotFound) {
-			return backend.CredentialStatus{}, sanitizeClientError("prune stale credential-provider RBAC", err)
+		if err := b.client.DeleteRBAC(ctx, key); err != nil && !errors.Is(err, backend.ErrNotFound) {
+			return backend.CredentialStatus{}, errors.Join(sanitizeClientError("prune stale credential-provider RBAC", err), restoreRBAC())
 		}
 	}
 
 	// Reconcile k8s-credential-provider-namespace-policy atomically under policyMu.
 	// If this workload has zero mediated credentials, any stale grant for its atespace is pruned.
+	var allowed []string
+	if len(plan.mediatedCreds) > 0 {
+		allowed = []string{plan.tenantSecretNS}
+	}
 	b.policyMu.Lock()
-	cm, policyErr := b.reconcileNamespacePolicyLocked(ctx, plan, opts.OwnershipLabels)
+	cm, policyErr := b.setGrantLockedCM(ctx, plan.atespace, allowed, plan.forbiddenNamespaces, "write k8s-credential-provider-namespace-policy")
 	b.policyMu.Unlock()
 	if policyErr != nil {
-		if !hadExisting && len(compiled.RBAC.Roles) > 0 {
-			_ = b.client.DeleteRBAC(ctx, plan.ref.Key())
-		}
-		return backend.CredentialStatus{}, policyErr
+		return backend.CredentialStatus{}, errors.Join(policyErr, restoreAll())
 	}
 	compiled.NamespacePolicyConfigMap = cm
 
 	// Reconcile ateapi/v1 EgressPolicy with replaceHeaders for mediated credentials.
 	if err := b.client.UpsertEgressPolicy(ctx, plan.atespace, plan.actor, compiled.EgressPolicy); err != nil {
-		if !hadExisting {
-			b.policyMu.Lock()
-			_ = b.pruneNamespacePolicyLocked(ctx, plan.atespace)
-			b.policyMu.Unlock()
-			if len(compiled.RBAC.Roles) > 0 {
-				_ = b.client.DeleteRBAC(ctx, plan.ref.Key())
+		// A transport error can arrive after the remote write committed.
+		var rollbackErr error
+		if hadEgress {
+			rollbackErr = b.client.UpsertEgressPolicy(rbCtx, plan.atespace, plan.actor, prevEgress)
+		} else {
+			rollbackErr = b.client.DeleteEgressPolicy(rbCtx, plan.atespace, plan.actor)
+			if errors.Is(rollbackErr, backend.ErrNotFound) {
+				rollbackErr = nil
 			}
 		}
-		return backend.CredentialStatus{}, sanitizeClientError("reconcile EgressPolicy credential effects", err)
+		if rollbackErr != nil {
+			live, verifyErr := b.client.GetEgressPolicy(rbCtx, plan.atespace, plan.actor)
+			restored := hadEgress && verifyErr == nil && reflect.DeepEqual(live, prevEgress)
+			absent := !hadEgress && errors.Is(verifyErr, backend.ErrNotFound)
+			if !restored && !absent {
+				accessErr := pruneAccess()
+				removeErr := b.client.DeleteEgressPolicy(rbCtx, plan.atespace, plan.actor)
+				if errors.Is(removeErr, backend.ErrNotFound) {
+					removeErr = nil
+				}
+				if removeErr != nil {
+					removeErr = sanitizeClientError("rollback: remove unconfirmed EgressPolicy", removeErr)
+				}
+				return backend.CredentialStatus{}, errors.Join(sanitizeClientError("reconcile EgressPolicy credential effects", err),
+					sanitizeClientError("rollback: restore previous EgressPolicy", rollbackErr), accessErr, removeErr)
+			}
+		}
+		return backend.CredentialStatus{}, errors.Join(
+			sanitizeClientError("reconcile EgressPolicy credential effects", err),
+			restoreAll(),
+		)
 	}
 
 	b.mu.Lock()
-	b.bindings[plan.ref.Key()] = compiled.Clone()
+	b.bindings[key] = compiled.Clone()
 	b.mu.Unlock()
 
 	msg := fmt.Sprintf("bound %d mediated and %d gateway credentials for workload %q",
-		len(plan.mediatedCreds), len(plan.gatewayCreds), plan.ref.Key())
+		len(plan.mediatedCreds), len(plan.gatewayCreds), key)
 	if plan.unsafeEnv {
-		msg = fmt.Sprintf("bound credentials for workload %q with unsafe expose=env active", plan.ref.Key())
+		msg = fmt.Sprintf("bound credentials for workload %q with unsafe expose=env active", key)
 	}
 	return buildCredentialStatus(plan, desired.Generation, msg), nil
 }
@@ -239,6 +361,10 @@ func (b *Backend) BindCredentials(
 // UnbindCredentials removes workload-scoped EgressPolicy rules, prunes the workload's
 // atespace grant from k8s-credential-provider-namespace-policy (restoring default-deny
 // `policies: []` when empty), and deletes workload-scoped credential-provider RBAC idempotently.
+//
+// Without opts.Force the first revocation failure is returned immediately. With opts.Force
+// every cleanup step is still attempted, but any revocation failure (other than NotFound)
+// is returned so callers never assume access was revoked when it was not.
 func (b *Backend) UnbindCredentials(ctx context.Context, ref backend.WorkloadRef, opts backend.DeleteOptions) error {
 	if err := ctx.Err(); err != nil {
 		return backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeTransient,
@@ -248,12 +374,22 @@ func (b *Backend) UnbindCredentials(ctx context.Context, ref backend.WorkloadRef
 		return err
 	}
 
+	key := CanonicalWorkloadKey(ref)
+	unlock := b.lockWorkload(key)
+	defer unlock()
+
 	atespace := AtespaceNameForRef(ref)
 	actor := ActorNameForRef(ref)
 
+	var errs []error
+	fail := func(err error) bool {
+		errs = append(errs, err)
+		return !opts.Force
+	}
+
 	if err := b.client.DeleteEgressPolicy(ctx, atespace, actor); err != nil && !errors.Is(err, backend.ErrNotFound) {
-		if !opts.Force || errors.Is(err, backend.ErrBackendUnavailable) {
-			return sanitizeClientError("delete EgressPolicy", err)
+		if fail(sanitizeClientError("delete EgressPolicy", err)) {
+			return errors.Join(errs...)
 		}
 	}
 
@@ -261,28 +397,144 @@ func (b *Backend) UnbindCredentials(ctx context.Context, ref backend.WorkloadRef
 	pruneErr := b.pruneNamespacePolicyLocked(ctx, atespace)
 	b.policyMu.Unlock()
 	if pruneErr != nil {
-		if !opts.Force || errors.Is(pruneErr, backend.ErrBackendUnavailable) {
-			return pruneErr
+		if fail(pruneErr) {
+			return errors.Join(errs...)
 		}
 	}
 
-	if err := b.client.DeleteRBAC(ctx, ref.Key()); err != nil && !errors.Is(err, backend.ErrNotFound) {
-		if !opts.Force || errors.Is(err, backend.ErrBackendUnavailable) {
-			return sanitizeClientError("delete credential-provider RBAC", err)
+	if err := b.client.DeleteRBAC(ctx, key); err != nil && !errors.Is(err, backend.ErrNotFound) {
+		if fail(sanitizeClientError("delete credential-provider RBAC", err)) {
+			return errors.Join(errs...)
 		}
+	}
+
+	if len(errs) > 0 {
+		// Keep the binding record: revocation is incomplete and must be retried.
+		return errors.Join(errs...)
 	}
 
 	b.mu.Lock()
-	delete(b.bindings, ref.Key())
+	delete(b.bindings, key)
 	b.mu.Unlock()
 	return nil
+}
+
+// lockWorkload acquires the per-workload mutex for key and returns its unlock function.
+// The entry is evicted once no caller holds or waits on it, so it never leaks and is never
+// replaced while in use (eviction happens only at refs == 0, under b.mu).
+func (b *Backend) lockWorkload(key string) func() {
+	b.mu.Lock()
+	l, ok := b.workloadLocks[key]
+	if !ok {
+		l = &workloadLock{}
+		b.workloadLocks[key] = l
+	}
+	l.refs++
+	b.mu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		b.mu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(b.workloadLocks, key)
+		}
+		b.mu.Unlock()
+	}
+}
+
+// workloadLockCount reports the number of live per-workload lock entries (tests only).
+func (b *Backend) workloadLockCount() int {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.workloadLocks)
+}
+
+// auditSnapshotRBAC runs AuditRBAC on a previously applied bundle with this backend's config.
+func (b *Backend) auditSnapshotRBAC(bundle CredentialRBACBundle) error {
+	return AuditRBAC(RBACAuditInput{
+		Roles:                bundle.Roles,
+		RoleBindings:         bundle.RoleBindings,
+		GatewayNamespace:     b.cfg.GatewayNamespace,
+		SubstrateNamespace:   b.cfg.SubstrateNamespace,
+		ControllerNamespace:  b.cfg.ControllerNamespace,
+		CredentialProviderSA: b.cfg.CredentialProviderServiceAccount,
+		ForbiddenNamespaces:  b.cfg.ForbiddenNamespaces,
+	})
+}
+
+// snapshotRBAC reads the live workload RBAC bundle. NotFound yields (empty, false, nil).
+func (b *Backend) snapshotRBAC(ctx context.Context, key string) (CredentialRBACBundle, bool, error) {
+	bundle, err := b.client.GetRBAC(ctx, key)
+	if err != nil {
+		if errors.Is(err, backend.ErrNotFound) {
+			return CredentialRBACBundle{}, false, nil
+		}
+		return CredentialRBACBundle{}, false, sanitizeClientError("read existing credential-provider RBAC", err)
+	}
+	if len(bundle.Roles) == 0 && len(bundle.RoleBindings) == 0 {
+		return CredentialRBACBundle{}, false, nil
+	}
+	return bundle.Clone(), true, nil
+}
+
+// snapshotGrantLocked returns the live allowedNamespaces for atespace (nil when absent).
+// Caller must hold policyMu.
+func (b *Backend) snapshotGrantLocked(ctx context.Context, atespace string) ([]string, error) {
+	current, err := b.client.GetNamespacePolicy(ctx)
+	if err != nil {
+		if errors.Is(err, backend.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, sanitizeClientError("read k8s-credential-provider-namespace-policy", err)
+	}
+	for _, entry := range current.Policies {
+		if entry.Atespace == atespace {
+			return slices.Clone(entry.AllowedNamespaces), nil
+		}
+	}
+	return nil, nil
+}
+
+// setGrantLocked sets atespace's grant to allowed (nil prunes it). Caller must hold policyMu.
+func (b *Backend) setGrantLocked(ctx context.Context, atespace string, allowed []string, op string) error {
+	_, err := b.setGrantLockedCM(ctx, atespace, allowed, buildForbiddenNamespaceSet(b.cfg), op)
+	return err
+}
+
+// setGrantLockedCM performs the read-modify-write of the shared namespace-policy ConfigMap.
+// Caller must hold policyMu.
+func (b *Backend) setGrantLockedCM(
+	ctx context.Context,
+	atespace string,
+	allowed []string,
+	forbidden map[string]bool,
+	op string,
+) (*corev1.ConfigMap, error) {
+	current, err := b.client.GetNamespacePolicy(ctx)
+	if err != nil {
+		if !errors.Is(err, backend.ErrNotFound) {
+			return nil, sanitizeClientError("read k8s-credential-provider-namespace-policy", err)
+		}
+		current = NamespacePolicyDocument{Policies: []NamespacePolicyEntry{}}
+	}
+	nextDoc := UpsertNamespacePolicyGrant(current, atespace, allowed)
+	cm, err := BuildNamespacePolicyConfigMap(b.cfg.SubstrateNamespace, nextDoc, forbidden,
+		b.cfg.GatewayNamespace, b.cfg.ControllerNamespace)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.client.PutNamespacePolicy(ctx, cm, nextDoc); err != nil {
+		return nil, sanitizeClientError(op, err)
+	}
+	return cm, nil
 }
 
 // Binding returns a defensive copy of the compiled non-secret binding record for ref.
 func (b *Backend) Binding(ref backend.WorkloadRef) (CompiledBinding, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	rec, ok := b.bindings[ref.Key()]
+	rec, ok := b.bindings[CanonicalWorkloadKey(ref)]
 	if !ok {
 		return CompiledBinding{}, false
 	}
@@ -294,7 +546,7 @@ func (b *Backend) Binding(ref backend.WorkloadRef) (CompiledBinding, bool) {
 func (b *Backend) ActorPlaceholders(ref backend.WorkloadRef) map[string]string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	rec, ok := b.bindings[ref.Key()]
+	rec, ok := b.bindings[CanonicalWorkloadKey(ref)]
 	if !ok || len(rec.ActorEnv) == 0 {
 		return nil
 	}
@@ -321,35 +573,6 @@ func (b *Backend) verifyPlanSources(ctx context.Context, plan validatedPlan) err
 	return nil
 }
 
-func (b *Backend) reconcileNamespacePolicyLocked(
-	ctx context.Context,
-	plan validatedPlan,
-	ownershipLabels map[string]string,
-) (*corev1.ConfigMap, error) {
-	current, err := b.client.GetNamespacePolicy(ctx)
-	if err != nil {
-		if !errors.Is(err, backend.ErrNotFound) {
-			return nil, sanitizeClientError("read k8s-credential-provider-namespace-policy", err)
-		}
-		current = NamespacePolicyDocument{Policies: []NamespacePolicyEntry{}}
-	}
-
-	var allowed []string
-	if len(plan.mediatedCreds) > 0 {
-		allowed = []string{plan.tenantSecretNS}
-	}
-	nextDoc := UpsertNamespacePolicyGrant(current, plan.atespace, allowed)
-
-	cm, err := BuildNamespacePolicyConfigMap(b.cfg.SubstrateNamespace, nextDoc, plan.forbiddenNamespaces, ownershipLabels)
-	if err != nil {
-		return nil, err
-	}
-	if err := b.client.PutNamespacePolicy(ctx, cm, nextDoc); err != nil {
-		return nil, sanitizeClientError("write k8s-credential-provider-namespace-policy", err)
-	}
-	return cm, nil
-}
-
 func (b *Backend) pruneNamespacePolicyLocked(ctx context.Context, atespace string) error {
 	current, err := b.client.GetNamespacePolicy(ctx)
 	if err != nil {
@@ -361,7 +584,8 @@ func (b *Backend) pruneNamespacePolicyLocked(ctx context.Context, atespace strin
 
 	nextDoc := PruneNamespacePolicy(current, atespace)
 	forbidden := buildForbiddenNamespaceSet(b.cfg)
-	cm, err := BuildNamespacePolicyConfigMap(b.cfg.SubstrateNamespace, nextDoc, forbidden, nil)
+	cm, err := BuildNamespacePolicyConfigMap(b.cfg.SubstrateNamespace, nextDoc, forbidden,
+		b.cfg.GatewayNamespace, b.cfg.ControllerNamespace)
 	if err != nil {
 		return err
 	}

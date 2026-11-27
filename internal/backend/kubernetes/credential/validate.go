@@ -113,6 +113,27 @@ func buildForbiddenNamespaceSet(cfg Config) map[string]bool {
 	return set
 }
 
+// mergeForbiddenNamespaces returns a fresh set that ALWAYS contains DefaultForbiddenNamespaces,
+// every true entry of base, and every non-empty extra namespace (C-05). Callers can never
+// shrink the default-forbidden set by passing a nil or partial map.
+func mergeForbiddenNamespaces(base map[string]bool, extra ...string) map[string]bool {
+	set := make(map[string]bool, len(DefaultForbiddenNamespaces)+len(base)+len(extra))
+	for _, ns := range DefaultForbiddenNamespaces {
+		set[strings.ToLower(strings.TrimSpace(ns))] = true
+	}
+	for ns, forbidden := range base {
+		if n := strings.ToLower(strings.TrimSpace(ns)); forbidden && n != "" {
+			set[n] = true
+		}
+	}
+	for _, ns := range extra {
+		if n := strings.ToLower(strings.TrimSpace(ns)); n != "" {
+			set[n] = true
+		}
+	}
+	return set
+}
+
 func validateWorkloadIntent(desired *intent.OpenClawIntent, cfg Config) (validatedPlan, error) {
 	if desired == nil {
 		return validatedPlan{}, backend.NewError(
@@ -342,8 +363,8 @@ func validateWorkloadIntent(desired *intent.OpenClawIntent, cfg Config) (validat
 					intent.TargetKubernetes,
 					backend.ComponentCredentials,
 					backend.ErrorCodeCapabilityUnsupported,
-					fmt.Sprintf("credential %q cannot use expose=env alongside memory snapshots, golden ActorTemplate snapshots, or idleSuspend (C-03)", cred.Name),
-					"migrate credentials to expose='mediated' or disable memory/golden snapshots (SNAPSHOT_FIDELITY_NONE)",
+					fmt.Sprintf("credential %q cannot use expose=env unless snapshotFidelity is explicitly SNAPSHOT_FIDELITY_NONE with memory/golden snapshots and idleSuspend disabled (C-03)", cred.Name),
+					"migrate credentials to expose='mediated' or explicitly set SNAPSHOT_FIDELITY_NONE and disable golden snapshots and idleSuspend",
 					backend.ErrCapabilityUnsupported,
 				)
 			}
@@ -401,14 +422,19 @@ func validateWorkloadIntent(desired *intent.OpenClawIntent, cfg Config) (validat
 	}, nil
 }
 
+// isMemoryOrGoldenSnapshotActive reports whether expose: env must be rejected because
+// Actor state may be snapshotted (C-03). It fails closed: only an explicit
+// SNAPSHOT_FIDELITY_NONE with memory/golden snapshots and idleSuspend disabled is safe.
+// "", SNAPSHOT_FIDELITY_UNSPECIFIED (Substrate defaults to MEMORY + golden), VOLUMES,
+// ROOTFS, MEMORY, and unknown values all count as active.
 func isMemoryOrGoldenSnapshotActive(desired *intent.OpenClawIntent, cfg Config) bool {
 	if cfg.MemorySnapshotsEnabled || cfg.GoldenSnapshotsEnabled {
 		return true
 	}
-	if strings.EqualFold(strings.TrimSpace(cfg.SnapshotFidelity), SnapshotFidelityMemory) {
+	if !strings.EqualFold(strings.TrimSpace(cfg.SnapshotFidelity), SnapshotFidelityNone) {
 		return true
 	}
-	if desired != nil && desired.Scale.IdleSuspend {
+	if desired == nil || desired.Scale.IdleSuspend {
 		return true
 	}
 	return false
@@ -454,7 +480,8 @@ func validateTenantSecretNamespace(ns string, forbidden map[string]bool, gateway
 			backend.ErrPolicyViolation,
 		)
 	}
-	if strings.EqualFold(lower, strings.TrimSpace(gatewayNS)) || forbidden[lower] {
+	if strings.EqualFold(lower, strings.TrimSpace(gatewayNS)) || forbidden[lower] ||
+		slices.Contains(DefaultForbiddenNamespaces, lower) {
 		return backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentCredentials,
@@ -550,7 +577,7 @@ func validateEnvVar(field, val, credName string, seen map[string]string) error {
 			intent.ErrValidation,
 		)
 	}
-	if forbiddenActorEnvExact[val] {
+	if upperVal := strings.ToUpper(val); forbiddenActorEnvExact[upperVal] || strings.Contains(upperVal, "OPENCLAW_GATEWAY_TOKEN") {
 		return backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentCredentials,
@@ -708,6 +735,7 @@ func validateMediatedHosts(field string, hosts []string, allow []intent.NetworkA
 
 func validateAndNormalizeAllowRules(allow []intent.NetworkAllowRuleIntent) ([]intent.NetworkAllowRuleIntent, error) {
 	out := make([]intent.NetworkAllowRuleIntent, 0, len(allow))
+	seenHostPort := make(map[string]string, len(allow))
 	for i, r := range allow {
 		field := fmt.Sprintf("spec.network.allow[%d]", i)
 		if err := validateHostPattern(field+".host", r.Host); err != nil {
@@ -757,6 +785,20 @@ func validateAndNormalizeAllowRules(allow []intent.NetworkAllowRuleIntent) ([]in
 				intent.ErrValidation,
 			)
 		}
+		// Reject any duplicate host:port (identical or protocol-conflicting), matching the
+		// network backend and ateapi admission.
+		hpKey := fmt.Sprintf("%s:%d", r.Host, port)
+		if prevProto, dup := seenHostPort[hpKey]; dup {
+			return nil, backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentCredentials,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("%s duplicates host:port %q (already declared with protocol %q)", field, hpKey, prevProto),
+				"remove duplicate host:port entries from spec.network.allow",
+				intent.ErrValidation,
+			)
+		}
+		seenHostPort[hpKey] = proto
 		norm := r
 		norm.Protocol = proto
 		norm.Port = port

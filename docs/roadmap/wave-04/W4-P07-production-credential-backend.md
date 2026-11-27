@@ -119,3 +119,80 @@ go vet ./internal/backend/kubernetes/credential/...
 - `W4-P10` (Production backend end-to-end gate: wire live Kubernetes/ateapi `Client` implementation alongside `W4-P02`, `W4-P06`, and `W4-P08`)
 - `W5-P04` (Credential policy and least-privilege cross-backend parity)
 - `W5-P06` (Cross-backend negative security suite including live cluster `NT-08` and `NT-09` execution)
+
+## Revision 2
+
+Addresses Board #78 (`rev-w4-p07`) findings 1-7 in `docs/roadmap/evidence/W3-W4-open-review-findings.md`. All negative tests live in `internal/backend/kubernetes/credential/revision2_test.go`.
+
+### Finding -> fix -> test
+
+| # | Fix | Test |
+|---|-----|------|
+| 1 (C-03) | `isMemoryOrGoldenSnapshotActive` fails closed: `expose: env` is allowed only when `SnapshotFidelity` is explicitly `SNAPSHOT_FIDELITY_NONE`, memory/golden snapshots are off, and `idleSuspend` is false. `""`, `UNSPECIFIED`, `ROOTFS`, `VOLUMES`, `MEMORY` all reject. `New()` normalizes (trim, upper-case) and rejects unknown fidelity values. Conformance test now passes `SnapshotFidelityNone`. | `TestRev2F1SnapshotFidelityFailsClosedForExposeEnv` (subtests per fidelity, `default_config_rejects_env`, `none_with_golden_rejected`, `unknown_fidelity_rejected_in_New`, `explicit_none_allows_env`) |
+| 2 (C-05) | New `mergeForbiddenNamespaces` always unions `DefaultForbiddenNamespaces`, the caller map, and configured namespaces. Used by `ValidateEgressPolicy`, `ValidateNamespacePolicy`, `BuildNamespacePolicyConfigMap` (variadic `protectedNamespaces`; substrate ns always added), and `BuildCredentialProviderRBAC` (new `RBACOptions.ControllerNamespace`). `validateTenantSecretNamespace` also checks the default list. `AuditRBAC` now receives `GatewayNamespace` and `ControllerNamespace`. Removed hardcoded `DefaultGatewayNamespace` in `ValidateNamespacePolicy`. | `TestRev2F2ForbiddenNamespacesAlwaysMerged` (nil and partial maps for every default namespace across all four helpers, custom gateway/substrate/controller, `AuditRBAC_custom_gateway_namespace`, backend custom gateway) |
+| 3 (NT-13) | `AuditRBAC` rejects `TypeMeta.Kind` other than `Role`/`RoleBinding`, non-`rbac.authorization.k8s.io/v1` apiVersion, empty or non-RFC 1123 names, `cluster-admin` in Role or RoleBinding names, duplicate `ns/name` Roles and RoleBindings, ServiceAccount subjects with non-empty `apiGroup`, `rbac.authorization.k8s.io/aggregate-to-*` labels, and fails closed on `json.Marshal` errors. `rbacNameForAtespace` uses the unhashed name only when `san == atespace`. | `TestRev2F3AuditRBACBypasses` (one subtest per bypass, `rbac_name_no_collision_for_sanitized_inputs`) |
+| 4 | `BuildNamespacePolicyConfigMap` no longer accepts ownership labels; the shared ConfigMap carries only cluster-level management labels (`kubeclaw.ai/managed-by`, `app.kubernetes.io/managed-by`, `app.kubernetes.io/name`, component, target, `credential-provider-managed`). Per-workload RBAC keeps owner labels. | `TestRev2F4SharedNamespacePolicyConfigMapHasNoOwnerLabels` |
+| 5 (NT-08) | `ValidateEgressPolicy` rejects: same host with different protocols on overlapping ports; same host+protocol with differing effects; an exact rule that shadows a mediated wildcard with a different protocol or without all of the wildcard's `replaceHeaders`. `compileEgressPolicy` propagates mediated wildcard effects onto covered exact http/https rules on the same port (so header conflicts across overlapping wildcard and exact credentials surface as `ErrConflict`). | `TestRev2F5ProtocolConflictAndWildcardShadowing` (reviewer payloads `*.slack.com https` + `hooks.slack.com tls`, `hooks.slack.com` https+tls, mediated `*.slack.com` shadowed by exact tls, overlapping header conflict, exact https under mediated wildcard keeps mediation at runtime, direct validator cases) |
+| 6 | Per-workload mutex serializes `BindCredentials`/`UnbindCredentials`. Bind snapshots live RBAC (new `Client.GetRBAC`) and the live namespace-policy grant before mutating (snapshot read failure aborts with no mutation); on any later failure it restores exactly that state (re-bind narrows back, post-restart keeps live grants) using `context.WithoutCancel`. Rollback errors are joined into the returned error. `UnbindCredentials` with `Force` attempts every step and returns joined revocation errors; the binding record is kept until revocation succeeds. | `TestRev2F6RollbackConcurrencyAndForceUnbind` (`rebind_failure_restores_previous_narrower_rbac`, `post_restart_transient_failure_keeps_live_grants`, `snapshot_read_failure_mutates_nothing`, `concurrent_bind_unbind_same_workload_consistent`, `force_unbind_continues_but_returns_error_*`), existing `TestInitialBindFailureRollsBackPartialGrantsAndRBAC` |
+| 7 (C-04) | `validateEnvVar` rejects any name containing `OPENCLAW_GATEWAY_TOKEN` (case-insensitive, applies to mediated and env exposure). `ValidateSnapshotArtifacts` is case-insensitive. | `TestRev2F7GatewayTokenChecksCaseInsensitive` |
+
+### Changed files (Revision 2)
+
+- `internal/backend/kubernetes/credential/{backend,client,compiler,constants,rbac,validate}.go`
+- `internal/backend/kubernetes/credential/types.go` (gofmt only)
+- `internal/backend/kubernetes/credential/credential_test.go` (conformance backend sets `SnapshotFidelityNone`)
+- `internal/backend/kubernetes/credential/revision2_test.go` (new)
+
+### API changes (package-internal consumers only; no importers outside the package)
+
+- `Client` gains `GetRBAC(ctx, workloadKey)`; `FakeClientFaults` gains `GetRBACErr`.
+- `ValidateEgressPolicy`, `ValidateNamespacePolicy` take variadic `protectedNamespaces`.
+- `BuildNamespacePolicyConfigMap(substrateNS, doc, forbidden, protectedNamespaces...)` (ownership labels parameter removed).
+- `RBACOptions.ControllerNamespace` added.
+
+### Verification
+
+- `go vet ./internal/backend/kubernetes/credential/...`: PASS
+- `go test -race -count=1 ./internal/backend/kubernetes/credential/...`: PASS
+- Mutation check: disabling `validateEgressRuleConflicts` fails 5 F5 subtests.
+
+### Residual risks
+
+- (Superseded in Revision 3: the probabilistic concurrency test was replaced and lock entries are now evicted.)
+- The `json.Marshal` fail-closed branch in `AuditRBAC` has no direct test: typed `Role`/`RoleBinding` values cannot be made to fail marshaling.
+- Rollback restore of a namespace-policy grant re-validates the whole shared document; if config changed so that the previous grant is now forbidden, restore fails closed and the error is returned (new, valid grant stays).
+- Same-host protocol conflicts are now rejected even without credentials; the network backend (W4-P06) should apply the same rule for parity.
+
+## November 26 resumption
+
+The production constructor now requires an explicit client. Bind reads live egress policy before mutating grants. When a write acknowledgment is lost, rollback restores prior policy, namespace grants and RBAC. If the policy cannot be confirmed, the backend invalidates its cached binding, prunes access and attempts policy removal. Independent security re-review passed. The package's portable conformance and race tests passed with `go test -race -count=1 ./internal/backend/kubernetes/credential/...`. Live provider verification remains for W4-P10.
+
+## Revision 3
+
+Addresses the W4-P07 re-review (B1 blocking + non-blocking items). Tests live in `internal/backend/kubernetes/credential/revision3_test.go`.
+
+| Item | Fix | Test |
+|------|-----|------|
+| B1 (blocking, finding 6 follow-up) | New `CanonicalWorkloadKey(ref)` (trim, `""` namespace -> `default`, same as `network/compiler.go` `canonicalRefParts`). Bind/Unbind/Binding/ActorPlaceholders use it for the workload lock, the RBAC key, and the `bindings` map; `PlaceholderForCredential` hashes it too. Aliases such as `{tenant-a,"w"}`/`{tenant-a,"w "}` and `{"",x}`/`{default,x}` now share one lock, RBAC key, and record. | `TestRev3CanonicalWorkloadKeyAliases` (`aliases_share_canonical_key`, `whitespace_alias_unbind_revokes_everything`, `empty_namespace_alias_of_default`), `TestRev3GatedBindBlocksUnbindIncludingAliases/whitespace_alias` |
+| Deterministic concurrency test | Removed the 40-goroutine test. `gatedClient` blocks `UpsertEgressPolicy` on a channel; the test waits until Bind enters, starts Unbind, asserts Unbind stays blocked for 150 ms, opens the gate, and asserts no ghost state. Covers same ref and whitespace alias. | `TestRev3GatedBindBlocksUnbindIncludingAliases` |
+| Lock eviction | `workloadLocks` entries are reference-counted (incremented under `b.mu` before waiting) and deleted when the count reaches zero, so an entry is never replaced while a caller holds or waits on it. | `TestRev3GatedBindBlocksUnbindIncludingAliases` asserts `workloadLockCount() == 0` |
+| Rollback narrowing | If restoring the previous grant fails, rollback prunes the grant to nil and deletes the RBAC. The RBAC snapshot is re-audited with `AuditRBAC` (backend config namespaces/SA) before being restored; a snapshot that fails audit is deleted instead and the audit error is returned. | `TestRev3RollbackFallsBackToStrictlyNarrower` (`grant_restore_failure_prunes_grant_and_deletes_rbac`, `unaudited_rbac_snapshot_is_deleted_not_restored`) |
+| Duplicate host:port | `validateAndNormalizeAllowRules` rejects any duplicate `host:port` in `network.allow` (identical, default-port equivalent, or different protocol) with `intent.ErrValidation`, matching the network backend. | `TestRev3DuplicateHostPortRejected` |
+
+Mutation checks: reverting Unbind to `ref.Key()` fails 3 alias subtests; removing the workload lock fails both gated subtests.
+
+### Note for W4-P10 (not changed here)
+
+Two writers own the same workload EgressPolicy: the credential backend (`Client.UpsertEgressPolicy` with `replaceHeaders`) and the network backend (W4-P06) both upsert an ateapi/v1 EgressPolicy for the same atespace/actor. W4-P10 must make one component the single writer (or merge both inputs) so one backend's upsert never drops the other's rules or credential effects.
+
+### Verification (Revision 3)
+
+- `go build ./internal/backend/kubernetes/credential/...`: PASS
+- `go vet ./internal/backend/kubernetes/credential/...`: PASS
+- `go test -race -count=1 ./internal/backend/kubernetes/credential/...`: PASS
+
+### Residual risks (Revision 3)
+
+- Rollback fallbacks are best-effort: if the ConfigMap write keeps failing, the prune fails too. The joined error is returned and the forward state stays (a valid, audited grant).
+- `PlaceholderForCredential` now hashes the canonical key, so placeholders change for refs with an empty or whitespace namespace or name. Placeholders are non-secret and regenerated on bind.
+- The EgressPolicy two-writer issue above is open until W4-P10.

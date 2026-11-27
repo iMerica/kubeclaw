@@ -1223,7 +1223,8 @@ func TestConformancePortableSuiteWithKubernetesCredential(t *testing.T) {
 		SeedSecret("conformance", "legacy-secret", "token", legacyCanary).
 		SeedSecret(DefaultGatewayNamespace, "anthropic-api-key", "api-key", anthCanary)
 
-	credBackend, err := New(Config{Client: fc})
+	// expose: env (legacy) requires explicit SNAPSHOT_FIDELITY_NONE (C-03 fail-closed default).
+	credBackend, err := New(Config{Client: fc, SnapshotFidelity: SnapshotFidelityNone})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

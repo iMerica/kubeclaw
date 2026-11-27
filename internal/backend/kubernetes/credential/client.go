@@ -45,6 +45,10 @@ type Client interface {
 	// UpsertRBAC reconciles the workload-scoped least-privilege Role and RoleBinding.
 	UpsertRBAC(ctx context.Context, workloadKey string, bundle CredentialRBACBundle) error
 
+	// GetRBAC returns the live workload-scoped RBAC bundle (ErrNotFound if absent). Used to
+	// snapshot prior state so failed binds roll back to it exactly.
+	GetRBAC(ctx context.Context, workloadKey string) (CredentialRBACBundle, error)
+
 	// DeleteRBAC deletes the workload-scoped credential-provider RBAC idempotently.
 	DeleteRBAC(ctx context.Context, workloadKey string) error
 }
@@ -57,6 +61,7 @@ type FakeClientFaults struct {
 	GetNamespacePolicyErr error
 	PutNamespacePolicyErr error
 	UpsertRBACErr         error
+	GetRBACErr            error
 	DeleteRBACErr         error
 	ProviderUnavailable   bool
 }
@@ -316,6 +321,25 @@ func (f *FakeClient) UpsertRBAC(ctx context.Context, workloadKey string, bundle 
 	}
 	f.rbacBundles[workloadKey] = bundle.Clone()
 	return nil
+}
+
+// GetRBAC returns a deep copy of the stored workload RBAC bundle (ErrNotFound if absent).
+func (f *FakeClient) GetRBAC(ctx context.Context, workloadKey string) (CredentialRBACBundle, error) {
+	if err := ctx.Err(); err != nil {
+		return CredentialRBACBundle{}, backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeTransient,
+			"context canceled while reading RBAC", "retry operation", err)
+	}
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.faults.GetRBACErr != nil {
+		return CredentialRBACBundle{}, f.faults.GetRBACErr
+	}
+	bundle, ok := f.rbacBundles[workloadKey]
+	if !ok {
+		return CredentialRBACBundle{}, backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeNotFound,
+			fmt.Sprintf("credential-provider RBAC for %q not found", workloadKey), "bind credentials first", backend.ErrNotFound)
+	}
+	return bundle.Clone(), nil
 }
 
 // DeleteRBAC deletes workload-scoped RBAC idempotently.

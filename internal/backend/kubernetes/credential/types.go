@@ -237,20 +237,20 @@ func (b CredentialRBACBundle) Clone() CredentialRBACBundle {
 // CompiledBinding aggregates all generated, audited Kubernetes credential artifacts
 // for a single OpenClaw workload. It NEVER stores real secret values.
 type CompiledBinding struct {
-	Ref                     backend.WorkloadRef      `json:"ref"`
-	Atespace                string                   `json:"atespace"`
-	Actor                   string                   `json:"actor"`
-	TenantSecretNamespace   string                   `json:"tenantSecretNamespace,omitempty"`
-	GatewayNamespace        string                   `json:"gatewayNamespace"`
-	EgressPolicy            EgressPolicy             `json:"egressPolicy"`
-	EgressPolicyYAML        []byte                   `json:"egressPolicyYaml,omitempty"`
-	NamespacePolicyGrant    *NamespacePolicyEntry    `json:"namespacePolicyGrant,omitempty"`
-	NamespacePolicyConfigMap *corev1.ConfigMap       `json:"namespacePolicyConfigMap,omitempty"`
-	RBAC                    CredentialRBACBundle     `json:"rbac"`
-	ActorEnv                []ActorEnvVar            `json:"actorEnv,omitempty"`
-	GatewayBindings         []GatewaySecretBinding   `json:"gatewayBindings,omitempty"`
-	UnsafeEnvBindings       []UnsafeEnvSecretBinding `json:"unsafeEnvBindings,omitempty"`
-	UnsafeEnvActive         bool                     `json:"unsafeEnvActive"`
+	Ref                      backend.WorkloadRef      `json:"ref"`
+	Atespace                 string                   `json:"atespace"`
+	Actor                    string                   `json:"actor"`
+	TenantSecretNamespace    string                   `json:"tenantSecretNamespace,omitempty"`
+	GatewayNamespace         string                   `json:"gatewayNamespace"`
+	EgressPolicy             EgressPolicy             `json:"egressPolicy"`
+	EgressPolicyYAML         []byte                   `json:"egressPolicyYaml,omitempty"`
+	NamespacePolicyGrant     *NamespacePolicyEntry    `json:"namespacePolicyGrant,omitempty"`
+	NamespacePolicyConfigMap *corev1.ConfigMap        `json:"namespacePolicyConfigMap,omitempty"`
+	RBAC                     CredentialRBACBundle     `json:"rbac"`
+	ActorEnv                 []ActorEnvVar            `json:"actorEnv,omitempty"`
+	GatewayBindings          []GatewaySecretBinding   `json:"gatewayBindings,omitempty"`
+	UnsafeEnvBindings        []UnsafeEnvSecretBinding `json:"unsafeEnvBindings,omitempty"`
+	UnsafeEnvActive          bool                     `json:"unsafeEnvActive"`
 }
 
 // Clone returns a deep copy of CompiledBinding.

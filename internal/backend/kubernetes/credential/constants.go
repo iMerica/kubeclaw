@@ -64,6 +64,16 @@ const (
 	// SnapshotFidelityMemory captures Actor process memory snapshots (strictly forbidden with expose: env, C-03).
 	SnapshotFidelityMemory = "SNAPSHOT_FIDELITY_MEMORY"
 
+	// SnapshotFidelityUnspecified is the upstream zero value. Agent Substrate treats it (and "")
+	// as SNAPSHOT_FIDELITY_MEMORY with golden snapshots, so expose: env is rejected (C-03).
+	SnapshotFidelityUnspecified = "SNAPSHOT_FIDELITY_UNSPECIFIED"
+
+	// SnapshotFidelityVolumes captures Actor volumes only.
+	SnapshotFidelityVolumes = "SNAPSHOT_FIDELITY_VOLUMES"
+
+	// SnapshotFidelityRootFS captures the Actor root filesystem (may capture env-derived files).
+	SnapshotFidelityRootFS = "SNAPSHOT_FIDELITY_ROOTFS"
+
 	// LabelCredentialProviderManaged identifies credential-provider RBAC/ConfigMap resources managed by KubeClaw.
 	LabelCredentialProviderManaged = "kubeclaw.ai/credential-provider-managed"
 )
@@ -96,6 +106,17 @@ func Capabilities() backend.CredentialCapabilities {
 		SupportedProviders:            []string{"default", "env", "vault", "aws", "gcp", "1password"},
 		SupportsMemorySnapshotWithEnv: false,
 	}
+}
+
+// knownSnapshotFidelities lists the Agent Substrate v1.0.1 SnapshotFidelity enum values
+// accepted by New(). "" is accepted and treated as the Substrate default (memory + golden).
+var knownSnapshotFidelities = map[string]bool{
+	"":                          true,
+	SnapshotFidelityUnspecified: true,
+	SnapshotFidelityNone:        true,
+	SnapshotFidelityVolumes:     true,
+	SnapshotFidelityRootFS:      true,
+	SnapshotFidelityMemory:      true,
 }
 
 // DefaultForbiddenNamespacesCopy returns a defensive copy of DefaultForbiddenNamespaces.
