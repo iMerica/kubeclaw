@@ -2,7 +2,7 @@
 id: "W4-P04"
 wave: 4
 title: "Production storage and snapshot integration"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W4-P02"
@@ -161,3 +161,14 @@ Addresses the W4-P04 re-review (B1 blocking, N1-N4 non-blocking). Tests are in `
   - The zstd frame walker rejects any skippable frame, including legitimate metadata frames; Agent Substrate v1.0.1 artifacts are not known to emit them, but this must be confirmed on live objects in `W4-P10`.
   - Dropping `\b` on the generic `sk-[a-z0-9]{16,}` rule may raise false positives (for example `task-` followed by 16+ alphanumerics); these fail closed.
 
+
+## Orchestrator acceptance (2026-11-26)
+
+Independent security re-review of Revision 3: **PASS** (zstd 1.5.7 payloads a-d and variants fail closed; N1-N4 verified). Status set to `complete`.
+
+Carried to W4-P10 (non-blocking):
+- Confirm live Agent Substrate snapshot objects contain no zstd skippable or seekable seek-table frames (all skippable frames are currently rejected; availability risk only).
+- zstd frames embedded at a non-zero offset inside plaintext are not unwrapped (falls under the documented "other encodings" residual).
+- Bearer capture class stops at `+`, `/`, `=`; `Bearer kc-ph-0000/<real>` hides the tail.
+- Intermediate decode layers are not counted toward `MaxTotalDecompressedBytes` (bounded, about 3x).
+- Align unspecified-fidelity resolution with `substrate/backend.go:260-265`.
