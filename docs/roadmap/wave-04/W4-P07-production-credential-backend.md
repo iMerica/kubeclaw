@@ -2,7 +2,7 @@
 id: "W4-P07"
 wave: 4
 title: "Production credential backend"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W4-P02"
@@ -220,3 +220,13 @@ Mutation check: removing the ref-part validation from Bind and Unbind fails all 
 
 - If `SecretNamespaceForWorkload` changes a workload's tenant secret namespace between binds, the previous RBAC no longer matches the ownership check and is deleted (not restored) on rollback. That leaves less access, not more, so it is fail-closed.
 - The EgressPolicy two-writer issue (credential + network backends) remains open for W4-P10.
+
+## Orchestrator acceptance (2026-11-26)
+
+Independent focused re-review of Revision 4 (`10e39e2`): **PASS**. Status set to `complete`.
+
+Carried to W4-P10 (non-blocking):
+- Single writer for the per-workload `EgressPolicy` (credential and network backends both upsert it).
+- Atespace hash suffix is 40 bits (`shortHash` `sum[:5]`); consider 64+ bits.
+- Placeholder values rotate once because of the `\x00` key separator.
+- Live namespace-policy reload convergence and the 10s `atenet-egress` cache TTL.
