@@ -71,7 +71,7 @@ func TestRev3Item1ForeignUpstreamRefused(t *testing.T) {
 	m.mu.Lock()
 	nonce := m.tracked[backend.WorkloadRefFromIntent(in).Key()].nonce
 	m.mu.Unlock()
-	want := []string{"exec", "--no-input", "kubeclaw-default-tun", "docker", "exec", "-i", testContainerID, "socat", "STDIO", "UNIX-CONNECT:/tmp/kubeclaw-" + nonce + ".sock"}
+	want := []string{"exec", "-i", "--no-input", "kubeclaw-default-tun", "docker", "exec", "-i", testContainerID, "socat", "STDIO", "UNIX-CONNECT:/tmp/kubeclaw-" + nonce + ".sock"}
 	if len(streams.specs) == 0 || streams.specs[0].Bin != "sbx" || !slices.Equal(streams.specs[0].Args, want) {
 		t.Fatalf("unexpected tunnel spec %+v", streams.specs)
 	}
@@ -91,7 +91,7 @@ func TestRev3Item1ForeignUpstreamRefused(t *testing.T) {
 	// Tunnel audit rejects every variant other than the pinned form.
 	sock := "UNIX-CONNECT:" + BrowserCDPSocketPath(testNonce)
 	base := func(args ...string) dockerruntime.CommandSpec {
-		return dockerruntime.CommandSpec{Bin: "sbx", Args: append([]string{"exec", "--no-input", "kubeclaw-default-tun", "docker"}, args...)}
+		return dockerruntime.CommandSpec{Bin: "sbx", Args: append([]string{"exec", "-i", "--no-input", "kubeclaw-default-tun", "docker"}, args...)}
 	}
 	if err := AuditBrowserTunnelSpec(base("exec", "-i", testContainerID, "socat", "STDIO", sock), testContainerID, testNonce); err != nil {
 		t.Fatalf("pinned tunnel rejected: %v", err)

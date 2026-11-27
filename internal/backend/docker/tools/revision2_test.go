@@ -37,7 +37,7 @@ type rev2Upstream struct {
 
 func newRev2Upstream(t *testing.T) *rev2Upstream {
 	t.Helper()
-	return &rev2Upstream{product: "HeadlessChrome/159.0.8154.13"}
+	return &rev2Upstream{product: PinnedBrowserProduct}
 }
 
 func (u *rev2Upstream) Dial() (net.Conn, error) {
@@ -67,7 +67,9 @@ func (u *rev2Upstream) Dial() (net.Conn, error) {
 			result := map[string]any{"ok": true}
 			switch msg.Method {
 			case "Browser.getVersion":
-				result = map[string]any{"product": product, "protocolVersion": "1.3", "userAgent": "x"}
+				// Real shape captured live from the pinned image over the pipe.
+				result = map[string]any{"protocolVersion": PinnedBrowserProtocol, "product": product, "revision": PinnedBrowserRevision,
+					"userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.13 Safari/537.36", "jsVersion": "15.9.128.11"}
 			case "Target.createBrowserContext":
 				result = map[string]any{"browserContextId": "CTXSESSION1"}
 			case "Target.createTarget":

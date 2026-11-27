@@ -644,6 +644,10 @@ func (e *BrokerEvaluator) ValidateAuthHeader(authHeader string) error {
 	return nil
 }
 
+// Header-derived errors never echo the header value: the sbx proxy substitutes the real broker
+// token for its placeholder in every header bound for the broker host, so echoing would let the
+// sandbox read the token back.
+
 // ValidateHostHeader enforces strict Host header allowlisting to block DNS rebinding and Pod-IP Host bypasses (W0-P08 / NT-11).
 func (e *BrokerEvaluator) ValidateHostHeader(host string) error {
 	norm := strings.ToLower(strings.TrimSpace(host))
@@ -651,7 +655,7 @@ func (e *BrokerEvaluator) ValidateHostHeader(host string) error {
 		return fmt.Errorf("%w: missing Host header", ErrBrokerForbidden)
 	}
 	if _, ok := e.allowedHosts[norm]; !ok {
-		return fmt.Errorf("%w: Host header %q is not in allowlist", ErrBrokerForbidden, host)
+		return fmt.Errorf("%w: Host header is not in allowlist", ErrBrokerForbidden)
 	}
 	return nil
 }
@@ -666,18 +670,18 @@ func (e *BrokerEvaluator) ValidateOriginHeader(origin string) error {
 		return nil
 	}
 	if strings.Contains(trimmed, "*") {
-		return fmt.Errorf("%w: wildcard Origin %q is forbidden", ErrBrokerForbidden, origin)
+		return fmt.Errorf("%w: wildcard Origin is forbidden", ErrBrokerForbidden)
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return fmt.Errorf("%w: invalid Origin %q", ErrBrokerForbidden, origin)
+		return fmt.Errorf("%w: invalid Origin header", ErrBrokerForbidden)
 	}
 	if len(e.allowedOrigins) == 0 {
-		return fmt.Errorf("%w: Origin %q rejected because no allowed origins are configured", ErrBrokerForbidden, origin)
+		return fmt.Errorf("%w: Origin rejected because no allowed origins are configured", ErrBrokerForbidden)
 	}
 	normalized := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 	if _, ok := e.allowedOrigins[normalized]; !ok {
-		return fmt.Errorf("%w: Origin %q is not in allowlist", ErrBrokerForbidden, origin)
+		return fmt.Errorf("%w: Origin is not in allowlist", ErrBrokerForbidden)
 	}
 	return nil
 }

@@ -229,7 +229,43 @@ The coordinator's addendum made "no TCP DevTools listener" mandatory after the W
 
 **W3-P07 blocking gate (must pass live before W3-P05 can be marked complete):**
 1. **Launcher works:** the pinned headless-shell image's socat accepts the launcher address syntax (backslash-escaped `:`/`,` in `EXEC`, `fdin=3,fdout=4`, `max-children`), and Chromium starts with the pipe under `seccomp-chromium.json`, `--read-only` and uid 1000.
-2. **No listener:** `ss -ltn` / `/proc/net/tcp` inside the browser container show no listener at all.
+2. **No DevTools or non-DNS TCP listener:** `ss -ltn` / `/proc/net/tcp` inside the browser container show no DevTools listener and no TCP listener other than Docker's embedded DNS on `127.0.0.11` (expected on user-defined networks).
 3. **Reviewer's attack reproduced and failing:** through the broker, `Runtime.evaluate` `location.href='http://127.0.0.1:9222/json/version'`, `fetch('http://127.0.0.1:9222/json/version')`, `new WebSocket(<any 127.0.0.1:9222 debugger URL>)` and a 302 to `127.0.0.1:9222` must all fail. A `Target.createTarget` with `file:///etc/passwd` must be denied by the broker.
 4. **Proxy denies loopback and intra-VM:** with `<-loopback>`, page `fetch` to `127.0.0.1:<any>`, the bridge gateway and `:18789` are sent to the sbx proxy and denied.
-5. **Tunnel works:** `docker exec -i <id> socat STDIO UNIX-CONNECT:<socket>` yields a working CDP pipe session.
+5. **Tunnel works:** `sbx exec -i --no-input <sb> docker exec -i <id> socat STDIO UNIX-CONNECT:<socket>` yields a working CDP pipe session (stdin forwarded; see Revision 4).
+
+## Revision 4
+
+Live security review (pipe design held: no DevTools listener, B1 attack failed, `<-loopback>` worked, NUL injection impossible) left four blocking items. Base `f734e4f`. Status stays `review`.
+
+### Item -> fix -> test
+
+| # | Fix | Tests |
+|---|-----|-------|
+| 1 | `ExpectBrowserIdentity` pins the exact `Browser.getVersion` of the pinned digest: product `Chrome/159.0.8154.13`, revision `@4d790f9eb4c8abe65b8aaa3feba664e7c734ba56`, protocol `1.3` (`PinnedBrowser*` constants). I captured these values live with the production launcher argv, seccomp profile and hardening flags, over `docker exec -i <id> socat STDIO UNIX-CONNECT:...`; `--version` prints `Chromium 159.0.8154.13`. All fixtures now return the real response shape. | `TestRev4Item1PinnedBrowserIdentity` (live shape accepted; old `HeadlessChrome/` fixture, other build/revision/protocol and desktop Chrome rejected; Manager reconcile ready) |
+| 2 | The tunnel is `sbx exec -i --no-input <sb> docker exec -i <id> socat STDIO UNIX-CONNECT:<socket>`. `sbx exec --help` (v0.54) confirms `--no-input` is a global "never prompt" flag and `-i/--interactive` keeps stdin open. The audit requires exactly that form. | `TestRev4Item2TunnelKeepsStdinOpen` (no `-i`, `-it`, `--interactive`, reordered, `-u root`, inner `docker exec` without `-i` rejected) |
+| 3 | Header-derived errors no longer echo values (Host, Origin). Every broker error body and CDP error frame passes `CDPBroker.redact` (exact bearer-token replacement plus `RedactToolSecrets`), and `writeBrokerError` always redacts. The broker emits no log lines. | `TestRev4Item3TokenNeverEchoed` (token in Origin, Host, Authorization scheme, Upgrade, Connection, Sec-WebSocket-Key, an arbitrary header, a CDP method name and a navigate URL; asserts it is absent from every status line, header and body) |
+| 4 | Manager-owned per-workload `brokerHost` (loopback listener on `BrokerPort`, ephemeral fallback when taken, so a second workload gets its own port). It is never tied to a Reconcile context. The CDPBroker behind it is reused when the container and nonce are unchanged, and swapped atomically (old broker closed, hijacked sessions killed) when the container changes. One bearer token and one placeholder per workload: no rotation on re-reconcile, so the sandbox env never goes stale. `Status` reports not-ready when the listener is gone; an unexpected `Serve` exit flips the tracked status. `StartBrokerServer` was removed (the listener always runs). | `TestRev4Item4BrokerLifetime` (re-reconcile after ctx cancel succeeds with same endpoint and placeholder, container kept, one `set-custom`; listener alive after cancel; second workload on its own port; Status not-ready after the listener stops; recovery reconcile) |
+
+Non-blocking, same round:
+- **Session cleanup:** `CDPBroker.Close` force-closes hijacked client and pipe conns and refuses new sessions. Test: `TestRev4BrokerCloseKillsHijackedSessions`.
+- **Failure cleanup:** any failure after launch (bad id, inspect mismatch, identity, token bind, listener) runs `failBrowser`, which removes the container, `-bnet` network, broker, listener and token binding and records a not-ready status. A failed `docker run` also removes `-bnet`. Test: `TestRev4FailureCleanup`.
+- **Placeholder rotation:** the placeholder is no longer rotated per reconcile. It changes only on disable, Delete or failure cleanup, after which OpenClaw must be restarted to pick up the new env (W3-P07 gate item 6).
+
+### Commands and results
+
+- Live: `docker run --rm --entrypoint /headless-shell/headless-shell <pinned> --version` printed `Chromium 159.0.8154.13`. The production launcher (same argv, seccomp, `--read-only`, uid 1000, caps dropped) started Chromium through the escaped EXEC string. `Browser.getVersion` over the pipe returned the pinned values on two consecutive connections (fork per session works). `/proc/net/tcp` was empty.
+- `go build ./internal/backend/docker/...`: PASS
+- `go vet ./internal/backend/docker/...`: PASS
+- `go test -race -count=1 ./internal/backend/docker/...`: PASS (all 6 packages; tools run 3x race-clean)
+
+### W3-P07 gate additions
+
+6. **Placeholder freshness:** after disable/Delete/failure and re-enable, the broker token placeholder changes; OpenClaw keeps the old env value until its process restarts. Verify the composition restarts the gateway (or re-reads the env) after a re-bind.
+7. **Stdin forwarding:** verify `sbx exec -i --no-input` forwards stdin and that the broker's VerifyUpstream succeeds end to end through sbx.
+
+### Residual risks (documented)
+
+- **uid-1000 socket rebind:** the CDP socket lives in the browser container's `/tmp`, owned by uid 1000. Any process running as uid 1000 *inside that container* (for example via `docker exec`) could unlink and rebind it. The agent can do that only with access to the VM's dockerd.
+- **Broker policy is advisory against a hostile agent that controls the VM's dockerd.** Such an agent can `docker exec` into the browser container, read the pipe directly, or start its own Chromium. The broker protects the honest CDP path and the token; the enforcement point for egress is the sbx proxy (outside the VM), and the token never enters the VM in cleartext.
+- One CDP client at a time per workload (409 for a second). Each session is a fresh Chromium.

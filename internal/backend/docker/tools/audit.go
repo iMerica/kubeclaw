@@ -833,7 +833,7 @@ func BuildBrowserTunnelArgs(containerID, nonce string) ([]string, error) {
 }
 
 // AuditBrowserTunnelSpec verifies a tunnel command is exactly
-// `[sbx exec --no-input <sandbox>] docker exec -i <containerID> socat STDIO UNIX-CONNECT:<socket>`.
+// `[sbx exec -i --no-input <sandbox>] docker exec -i <containerID> socat STDIO UNIX-CONNECT:<socket>`.
 func AuditBrowserTunnelSpec(spec dockerruntime.CommandSpec, containerID, nonce string) error {
 	want, err := BuildBrowserTunnelArgs(containerID, nonce)
 	if err != nil {
@@ -845,16 +845,18 @@ func AuditBrowserTunnelSpec(spec dockerruntime.CommandSpec, containerID, nonce s
 	args := spec.Args
 	switch filepath.Base(spec.Bin) {
 	case DefaultSBXBinary:
-		if len(args) < 4 || args[0] != "exec" || args[1] != "--no-input" {
-			return policyViolation("browser tunnel must be 'sbx exec --no-input <sandbox> docker ...' (C-01)")
+		// sbx v0.54: --no-input only means "never prompt"; -i/--interactive keeps stdin open,
+		// without which the tunnel would never forward the broker's CDP messages.
+		if len(args) < 5 || args[0] != "exec" || args[1] != "-i" || args[2] != "--no-input" {
+			return policyViolation("browser tunnel must be 'sbx exec -i --no-input <sandbox> docker ...' (C-01)")
 		}
-		if err := dockerruntime.ValidateSandboxName(args[2]); err != nil {
+		if err := dockerruntime.ValidateSandboxName(args[3]); err != nil {
 			return err
 		}
-		if !IsAllowedInnerDockerBinary(args[3]) {
-			return policyViolation(fmt.Sprintf("browser tunnel inner binary %q is not allowlisted (C-01)", args[3]))
+		if !IsAllowedInnerDockerBinary(args[4]) {
+			return policyViolation(fmt.Sprintf("browser tunnel inner binary %q is not allowlisted (C-01)", args[4]))
 		}
-		args = args[4:]
+		args = args[5:]
 	case DefaultDockerBinary:
 	default:
 		return policyViolation(fmt.Sprintf("browser tunnel binary %q is not allowlisted (C-01)", spec.Bin))

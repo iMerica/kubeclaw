@@ -31,6 +31,7 @@ type fakeToolsRunner struct {
 	seccompSHA      string // overrides sha256sum output when set
 	seccompWritable bool
 	runImage        string // overrides inspected image when set
+	failSecret      bool
 }
 
 func (f *fakeToolsRunner) lastUserAgent() string {
@@ -51,6 +52,9 @@ func (f *fakeToolsRunner) Run(_ context.Context, spec dockerruntime.CommandSpec)
 	f.mu.Unlock()
 
 	if base := filepath.Base(spec.Bin); base == "sbx" && len(spec.Args) > 1 && spec.Args[0] == "secret" {
+		if spec.Args[1] == "set-custom" && f.failSecret {
+			return dockerruntime.CommandResult{ExitCode: 1, Stderr: []byte("secret store unavailable")}, errors.New("exit status 1")
+		}
 		if spec.Args[1] == "set-custom" {
 			return dockerruntime.CommandResult{Stdout: []byte("kc-ph-BrokerTok3n\n")}, nil
 		}
@@ -290,7 +294,7 @@ func TestToolsRepresentativeWorkflowAndNoDockerPublicFields(t *testing.T) {
 	if !st.BrowserReady || !st.BrowserSandboxVerified || !st.NoSandboxForbidden {
 		t.Fatalf("unexpected browser readiness: %+v", st)
 	}
-	if st.BrowserBrokerEndpoint != "http://127.0.0.1:9443" {
+	if !strings.HasPrefix(st.BrowserBrokerEndpoint, "http://127.0.0.1:") {
 		t.Fatalf("unexpected broker endpoint %q", st.BrowserBrokerEndpoint)
 	}
 

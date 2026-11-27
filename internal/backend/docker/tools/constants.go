@@ -27,6 +27,13 @@ const (
 	// --no-sandbox and a TCP socat forwarder).
 	DefaultBrowserEntrypoint = "socat"
 
+	// PinnedBrowserProduct, PinnedBrowserRevision and PinnedBrowserProtocol are the
+	// Browser.getVersion values of DefaultBrowserImage, captured live over the pipe
+	// (`--version` prints "Chromium 159.0.8154.13"; the pipe reports product "Chrome/...").
+	PinnedBrowserProduct  = "Chrome/159.0.8154.13"
+	PinnedBrowserRevision = "@4d790f9eb4c8abe65b8aaa3feba664e7c734ba56"
+	PinnedBrowserProtocol = "1.3"
+
 	// ChromiumBinary is the headless-shell binary the launcher execs.
 	ChromiumBinary = "/headless-shell/headless-shell"
 

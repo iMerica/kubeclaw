@@ -42,7 +42,7 @@ func (f *fakeBrowserStreams) StartStream(_ context.Context, spec dockerruntime.C
 	f.mu.Lock()
 	f.specs = append(f.specs, spec)
 	f.mu.Unlock()
-	up := &rev2Upstream{product: "HeadlessChrome/159.0.8154.13"}
+	up := &rev2Upstream{product: PinnedBrowserProduct}
 	if f.foreignProduct != "" {
 		up.product = f.foreignProduct
 	}

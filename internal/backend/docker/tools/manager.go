@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
 	dockerruntime "github.com/iMerica/kubeclaw/internal/backend/docker/runtime"
@@ -120,9 +121,6 @@ type Config struct {
 	// Defaults to NetHostResolver{} when nil.
 	Resolver HostResolver
 
-	// StartBrokerServer optionally starts an in-process CDPBroker listener on 127.0.0.1:<BrokerPort>.
-	StartBrokerServer bool
-
 	// Runner executes external binaries strictly via argv slices (zero sh -c).
 	Runner dockerruntime.CommandRunner
 
@@ -165,6 +163,8 @@ type trackedTools struct {
 	sandboxName      string
 	browserContainer string
 	broker           *CDPBroker
+	host             *brokerHost
+	token            string
 	containerID      string
 	nonce            string
 	tokenPlaceholder string
@@ -385,6 +385,8 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
 		res, runErr := m.runner.Run(ctx, launchSpec)
 		if runErr != nil {
+			m.removeBrowserNetwork(ctx, sandboxName)
+			m.markBrowserNotReady(ref.Key(), &status, "browser launch failed")
 			return ToolsStatus{}, backend.NewError(
 				intent.TargetLocal,
 				backend.ComponentRuntime,
@@ -396,60 +398,119 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		}
 		containerID = strings.TrimSpace(string(res.Stdout))
 		if !containerIDRegex.MatchString(containerID) {
-			_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
-			return ToolsStatus{}, policyViolation("docker run did not return a full 64-hex browser container id; refusing to bind the broker")
+			return m.failBrowser(ctx, ref.Key(), sandboxName, browserName, status,
+				policyViolation("docker run did not return a full 64-hex browser container id; refusing to bind the broker"))
 		}
 		info, ierr := m.inspectBrowser(ctx, sandboxName, containerID)
 		if ierr != nil {
-			_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
-			return ToolsStatus{}, ierr
+			return m.failBrowser(ctx, ref.Key(), sandboxName, browserName, status, ierr)
 		}
 		if !info.running || info.id != containerID || info.image != m.cfg.BrowserImage {
-			_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
-			return ToolsStatus{}, policyViolation(fmt.Sprintf("browser container identity mismatch after launch (running=%v image=%q)", info.running, info.image))
+			return m.failBrowser(ctx, ref.Key(), sandboxName, browserName, status,
+				policyViolation(fmt.Sprintf("browser container identity mismatch after launch (running=%v image=%q)", info.running, info.image)))
 		}
 	}
 
-	broker, actualEndpoint, token, err := m.initBroker(ctx, desired, ref, sandboxName, containerID, nonce)
-	if err != nil {
-		_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
-		return ToolsStatus{}, err
+	// Broker lifetime is owned by the Manager per workload: one loopback listener (brokerHost)
+	// that survives re-reconciles, one bearer token per workload, and a CDPBroker that is only
+	// replaced (atomically, force-closing live sessions) when the browser container changes.
+	key := ref.Key()
+	m.mu.Lock()
+	prev := m.tracked[key]
+	var (
+		host        *brokerHost
+		token       string
+		placeholder string
+		reuse       *CDPBroker
+	)
+	if prev != nil {
+		if prev.host.alive() {
+			host = prev.host
+		}
+		token, placeholder = prev.token, prev.tokenPlaceholder
+		if host != nil && prev.broker != nil && prev.containerID == containerID && prev.nonce == nonce {
+			reuse = prev.broker
+		}
+	}
+	m.mu.Unlock()
+
+	if host == nil {
+		if prev != nil && prev.host != nil {
+			prev.host.close()
+		}
+		var started atomic.Pointer[brokerHost]
+		h, herr := startBrokerHost(m.cfg.BrokerPort, func() { m.hostStopped(key, started.Load()) })
+		started.Store(h)
+		if herr != nil {
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, backend.NewError(
+				intent.TargetLocal,
+				backend.ComponentRuntime,
+				backend.ErrorCodeTransient,
+				fmt.Sprintf("failed to start CDP broker listener: %s", RedactToolSecrets(herr.Error())),
+				"ensure a loopback port is available",
+				sanitizeToolError(herr),
+			))
+		}
+		host = h
+	}
+	if token == "" {
+		if token, err = NewBrokerToken(); err != nil {
+			host.close()
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
+		}
+		placeholder = ""
+	}
+
+	broker := reuse
+	if broker == nil {
+		if broker, err = m.initBroker(desired, ref, sandboxName, containerID, nonce, token, host.port); err != nil {
+			m.trackHost(key, host, token, placeholder)
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
+		}
 	}
 	// Identity check through the container-bound tunnel before anything is reported ready.
 	if err := broker.VerifyUpstream(ctx); err != nil {
-		_ = broker.Close()
-		_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
-		return ToolsStatus{}, backend.NewError(
+		if broker != reuse {
+			_ = broker.Close()
+		}
+		m.trackHost(key, host, token, placeholder)
+		return m.failBrowser(ctx, key, sandboxName, browserName, status, backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodePolicyViolation,
-			fmt.Sprintf("browser upstream identity verification failed: %s", RedactToolSecrets(err.Error())),
+			fmt.Sprintf("browser upstream identity verification failed: %s", broker.redact(err.Error())),
 			"the broker only fronts the managed headless-shell container; check the container and tunnel",
 			backend.ErrPolicyViolation,
-		)
+		))
 	}
-	placeholder, err := m.bindBrokerToken(ctx, ref.Key(), sandboxName, token)
-	if err != nil {
-		_ = broker.Close()
-		return ToolsStatus{}, err
+	// Bind the token once per workload; the placeholder stays stable across re-reconciles so the
+	// sandbox env never goes stale.
+	if placeholder == "" {
+		if placeholder, err = m.bindBrokerToken(ctx, key, sandboxName, token); err != nil {
+			if broker != reuse {
+				_ = broker.Close()
+			}
+			m.trackHost(key, host, token, "")
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
+		}
 	}
-	if actualEndpoint != "" {
-		status.BrowserBrokerEndpoint = actualEndpoint
-	}
+	host.swap(broker)
+
+	status.BrowserBrokerEndpoint = host.endpoint(DefaultHostBindIP)
+	status.BrowserBrokerSandboxEndpoint = host.endpoint(BrokerHostAlias)
 	status.BrowserBrokerTokenPlaceholder = placeholder
 	status.BrowserReady = true
 	status.BrowserSandboxVerified = true
 	status.Message = buildToolsMessage(status)
 
 	m.mu.Lock()
-	if prev := m.tracked[ref.Key()]; prev != nil && prev.broker != nil && prev.broker != broker {
-		_ = prev.broker.Close()
-	}
-	m.tracked[ref.Key()] = &trackedTools{
+	m.tracked[key] = &trackedTools{
 		status:           status,
 		sandboxName:      sandboxName,
 		browserContainer: browserName,
 		broker:           broker,
+		host:             host,
+		token:            token,
 		containerID:      containerID,
 		nonce:            nonce,
 		tokenPlaceholder: placeholder,
@@ -457,6 +518,61 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 	m.mu.Unlock()
 
 	return status, nil
+}
+
+// trackHost records the listener and token so failBrowser's cleanup closes and unbinds them.
+func (m *Manager) trackHost(key string, host *brokerHost, token, placeholder string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tr := m.tracked[key]
+	if tr == nil {
+		tr = &trackedTools{}
+		m.tracked[key] = tr
+	}
+	tr.host, tr.token, tr.tokenPlaceholder = host, token, placeholder
+}
+
+// failBrowser tears the browser down (container, network, broker, listener, token binding) and
+// records a not-ready status so Status never reports a browser that is not there.
+func (m *Manager) failBrowser(ctx context.Context, key, sandboxName, browserName string, status ToolsStatus, cause error) (ToolsStatus, error) {
+	_ = m.cleanupBrowser(ctx, key, sandboxName, browserName, true)
+	m.markBrowserNotReady(key, &status, "browser not ready: "+RedactToolSecrets(cause.Error()))
+	return ToolsStatus{}, cause
+}
+
+// markBrowserNotReady flips readiness off. A nil status keeps the tracked one and only clears
+// readiness (used when the listener stops underneath a ready workload).
+func (m *Manager) markBrowserNotReady(key string, status *ToolsStatus, msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tr := m.tracked[key]
+	if tr == nil {
+		tr = &trackedTools{}
+		m.tracked[key] = tr
+	}
+	if status != nil {
+		tr.status = *status
+	}
+	tr.status.BrowserReady = false
+	tr.status.BrowserSandboxVerified = false
+	tr.status.Message = msg
+}
+
+// hostStopped marks the workload not-ready only if the stopped listener is still its current one.
+func (m *Manager) hostStopped(key string, h *brokerHost) {
+	m.mu.Lock()
+	tr := m.tracked[key]
+	current := tr != nil && tr.host == h
+	m.mu.Unlock()
+	if current {
+		m.markBrowserNotReady(key, nil, "CDP broker listener stopped")
+	}
+}
+
+func (m *Manager) removeBrowserNetwork(ctx context.Context, sandboxName string) {
+	if netName, err := browserNetworkName(sandboxName); err == nil {
+		_, _ = m.runner.Run(ctx, m.dockerCommandSpec(sandboxName, "network", "rm", netName))
+	}
 }
 
 // Delete removes any managed separate browser container and stops any active CDP broker idempotently.
@@ -489,6 +605,13 @@ func (m *Manager) Status(_ context.Context, ref backend.WorkloadRef) (ToolsStatu
 	}
 	m.mu.Lock()
 	tr, ok := m.tracked[ref.Key()]
+	var (
+		st    ToolsStatus
+		alive bool
+	)
+	if ok {
+		st, alive = tr.status, tr.host.alive()
+	}
 	m.mu.Unlock()
 	if !ok {
 		return ToolsStatus{
@@ -503,22 +626,37 @@ func (m *Manager) Status(_ context.Context, ref backend.WorkloadRef) (ToolsStatu
 			backend.ErrNotFound,
 		)
 	}
-	return tr.status, nil
+	if st.BrowserReady && !alive {
+		st.BrowserReady = false
+		st.BrowserSandboxVerified = false
+		st.Message = "CDP broker listener is not running"
+	}
+	return st, nil
 }
 
 // Close stops all active CDP broker servers tracked by this Manager.
 func (m *Manager) Close() {
 	m.mu.Lock()
 	brokers := make([]*CDPBroker, 0, len(m.tracked))
+	hosts := make([]*brokerHost, 0, len(m.tracked))
 	for _, tr := range m.tracked {
 		if tr.broker != nil {
 			brokers = append(brokers, tr.broker)
 			tr.broker = nil
 		}
+		if tr.host != nil {
+			hosts = append(hosts, tr.host)
+			tr.host = nil
+		}
+		tr.status.BrowserReady = false
+		tr.status.BrowserSandboxVerified = false
 	}
 	m.mu.Unlock()
 	for _, br := range brokers {
 		_ = br.Close()
+	}
+	for _, h := range hosts {
+		h.close()
 	}
 }
 
@@ -792,21 +930,24 @@ func (m *Manager) hasTrackedBrowser(key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tr, ok := m.tracked[key]
-	return ok && (tr.status.BrowserEnabled || tr.broker != nil)
+	return ok && (tr.status.BrowserEnabled || tr.broker != nil || tr.host != nil || tr.containerID != "" || tr.tokenPlaceholder != "")
 }
 
 func (m *Manager) cleanupBrowser(ctx context.Context, key, sandboxName, browserName string, removeContainer bool) error {
 	placeholder := ""
+	var host *brokerHost
 	m.mu.Lock()
 	if tr := m.tracked[key]; tr != nil {
 		if tr.broker != nil {
 			_ = tr.broker.Close()
 			tr.broker = nil
 		}
+		host, tr.host = tr.host, nil
 		placeholder = tr.tokenPlaceholder
-		tr.tokenPlaceholder, tr.containerID, tr.nonce = "", "", ""
+		tr.tokenPlaceholder, tr.token, tr.containerID, tr.nonce = "", "", "", ""
 	}
 	m.mu.Unlock()
+	host.close()
 	if placeholder != "" {
 		_ = m.unbindBrokerToken(ctx, sandboxName, placeholder)
 	}
@@ -816,17 +957,11 @@ func (m *Manager) cleanupBrowser(ctx context.Context, key, sandboxName, browserN
 	if err := m.removeBrowserContainer(ctx, sandboxName, browserName); err != nil {
 		return err
 	}
-	if netName, err := browserNetworkName(sandboxName); err == nil {
-		_, _ = m.runner.Run(ctx, m.dockerCommandSpec(sandboxName, "network", "rm", netName))
-	}
+	m.removeBrowserNetwork(ctx, sandboxName)
 	return nil
 }
 
-func (m *Manager) initBroker(ctx context.Context, desired *intent.OpenClawIntent, ref backend.WorkloadRef, sandboxName, containerID, nonce string) (*CDPBroker, string, string, error) {
-	token, err := NewBrokerToken()
-	if err != nil {
-		return nil, "", "", err
-	}
+func (m *Manager) initBroker(desired *intent.OpenClawIntent, ref backend.WorkloadRef, sandboxName, containerID, nonce, token string, port int) (*CDPBroker, error) {
 
 	var allowedTargetHosts []string
 	for _, r := range desired.Network.Allow {
@@ -838,10 +973,10 @@ func (m *Manager) initBroker(ctx context.Context, desired *intent.OpenClawIntent
 	hosts := m.cfg.AllowedBrokerHosts
 	if len(hosts) == 0 {
 		hosts = []string{
-			fmt.Sprintf("%s:%d", DefaultHostBindIP, m.cfg.BrokerPort),
-			fmt.Sprintf("localhost:%d", m.cfg.BrokerPort),
+			fmt.Sprintf("%s:%d", DefaultHostBindIP, port),
+			fmt.Sprintf("localhost:%d", port),
 			// Requests from the sandbox arrive through the sbx proxy with this Host.
-			fmt.Sprintf("%s:%d", BrokerHostAlias, m.cfg.BrokerPort),
+			fmt.Sprintf("%s:%d", BrokerHostAlias, port),
 		}
 	}
 
@@ -859,42 +994,26 @@ func (m *Manager) initBroker(ctx context.Context, desired *intent.OpenClawIntent
 
 	tunnelArgs, err := BuildBrowserTunnelArgs(containerID, nonce)
 	if err != nil {
-		return nil, "", "", err
+		return nil, err
 	}
 	var tunnelSpec dockerruntime.CommandSpec
 	if m.cfg.DirectDocker {
 		tunnelSpec = dockerruntime.CommandSpec{Bin: m.cfg.DockerBinary, Args: tunnelArgs}
 	} else {
-		tunnelSpec = m.sandboxExecSpec(sandboxName, append([]string{m.cfg.DockerBinary}, tunnelArgs...)...)
+		// -i keeps stdin open through sbx (v0.54 --no-input only suppresses prompts).
+		tunnelSpec = dockerruntime.CommandSpec{
+			Bin:  m.cfg.SBXBinary,
+			Args: append([]string{"exec", "-i", "--no-input", sandboxName, m.cfg.DockerBinary}, tunnelArgs...),
+		}
 	}
 	if err := AuditBrowserTunnelSpec(tunnelSpec, containerID, nonce); err != nil {
-		return nil, "", "", err
+		return nil, err
 	}
 
-	broker, err := NewCDPBroker(BrokerUpstream{
+	return NewCDPBroker(BrokerUpstream{
 		Dial:           tunnelDialer(m.cfg.StreamStarter, tunnelSpec, containerID, nonce),
 		VerifyIdentity: ExpectBrowserIdentity(),
 	}, policy)
-	if err != nil {
-		return nil, "", "", err
-	}
-
-	if !m.cfg.StartBrokerServer {
-		return broker, "", token, nil
-	}
-
-	endpoint, err := broker.Start(ctx, m.cfg.BrokerPort)
-	if err != nil {
-		return nil, "", "", backend.NewError(
-			intent.TargetLocal,
-			backend.ComponentRuntime,
-			backend.ErrorCodeTransient,
-			fmt.Sprintf("failed to start :%d CDP broker: %s", m.cfg.BrokerPort, RedactToolSecrets(err.Error())),
-			"ensure loopback CDP broker port is available",
-			sanitizeToolError(err),
-		)
-	}
-	return broker, endpoint, token, nil
 }
 
 func (m *Manager) dockerCommandSpec(sandboxName string, dockerArgs ...string) dockerruntime.CommandSpec {

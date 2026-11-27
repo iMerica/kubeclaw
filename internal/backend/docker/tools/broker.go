@@ -51,6 +51,7 @@ func NewBrokerToken() (string, error) {
 // BrowserVersionInfo is the subset of Browser.getVersion used for upstream identity checks.
 type BrowserVersionInfo struct {
 	Browser         string `json:"product"`
+	Revision        string `json:"revision"`
 	UserAgent       string `json:"userAgent"`
 	ProtocolVersion string `json:"protocolVersion"`
 }
@@ -68,13 +69,14 @@ type BrokerUpstream struct {
 	VerifyIdentity func(BrowserVersionInfo) error
 }
 
-// ExpectBrowserIdentity accepts only the pinned headless-shell. The stronger binding is the
-// transport itself: a unix socket named by the launch nonce inside the container addressed by
-// its immutable ID.
+// ExpectBrowserIdentity accepts only the browser build shipped in the pinned image digest
+// (product, revision and protocol version as returned by Browser.getVersion over the pipe,
+// captured live from DefaultBrowserImage). The stronger binding is the transport itself: a unix
+// socket named by the launch nonce inside the container addressed by its immutable ID.
 func ExpectBrowserIdentity() func(BrowserVersionInfo) error {
 	return func(v BrowserVersionInfo) error {
-		if !strings.HasPrefix(v.Browser, "HeadlessChrome/") {
-			return fmt.Errorf("%w: upstream is %q, not the managed headless-shell", ErrBrokerUpstreamIdentity, v.Browser)
+		if v.Browser != PinnedBrowserProduct || v.Revision != PinnedBrowserRevision || v.ProtocolVersion != PinnedBrowserProtocol {
+			return fmt.Errorf("%w: upstream build does not match the pinned headless-shell", ErrBrokerUpstreamIdentity)
 		}
 		return nil
 	}
@@ -96,6 +98,10 @@ type CDPBroker struct {
 	server   *http.Server
 
 	clientMu sync.Mutex
+
+	sessMu   sync.Mutex
+	sessions map[net.Conn]struct{}
+	closed   bool
 }
 
 // NewCDPBroker constructs a fail-closed CDPBroker. Both upstream.Dial and
@@ -161,8 +167,21 @@ func (b *CDPBroker) Start(ctx context.Context, port int) (string, error) {
 	return "http://" + ln.Addr().String(), nil
 }
 
-// Close shuts down the CDPBroker HTTP server if started.
+// Close stops the broker: new sessions are refused and every live WebSocket session (client and
+// pipe conns, which http.Server.Shutdown would leave running after hijack) is force-closed.
 func (b *CDPBroker) Close() error {
+	b.sessMu.Lock()
+	b.closed = true
+	conns := make([]net.Conn, 0, len(b.sessions))
+	for c := range b.sessions {
+		conns = append(conns, c)
+	}
+	b.sessions = nil
+	b.sessMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+
 	b.mu.Lock()
 	srv := b.server
 	b.server = nil
@@ -197,7 +216,7 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
 		if err := b.evaluator.ValidateHostHeader(reqInfo.Host); err != nil {
-			writeBrokerError(w, http.StatusForbidden, err.Error())
+			b.writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -210,11 +229,11 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if hasUpgradeToken(upgradeValues, "websocket") {
 		canonicalPath, err := b.evaluator.EvaluateAndNormalizeWebSocketUpgrade(r.Context(), reqInfo)
 		if err != nil {
-			writePolicyStatus(w, err)
+			b.writePolicyError(w, err)
 			return
 		}
 		if !strings.HasPrefix(canonicalPath, "/devtools/browser/") {
-			writeBrokerError(w, http.StatusForbidden, "per-page DevTools endpoints do not exist in pipe mode; use Target.attachToTarget with flatten=true")
+			b.writeError(w, http.StatusForbidden, "per-page DevTools endpoints do not exist in pipe mode; use Target.attachToTarget with flatten=true")
 			return
 		}
 		b.handleWebSocket(w, r, reqInfo.WebSocketKey)
@@ -223,11 +242,11 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	norm, err := b.evaluator.EvaluateAndNormalizeHTTPRequest(r.Context(), reqInfo)
 	if err != nil {
-		writePolicyStatus(w, err)
+		b.writePolicyError(w, err)
 		return
 	}
 	if norm.CanonicalPath != "/json/version" {
-		writeBrokerError(w, http.StatusForbidden, "only /json/version is served; Chromium has no HTTP DevTools endpoint in pipe mode")
+		b.writeError(w, http.StatusForbidden, "only /json/version is served; Chromium has no HTTP DevTools endpoint in pipe mode")
 		return
 	}
 	body, _ := json.Marshal(map[string]string{
@@ -240,28 +259,86 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
+// track registers a live session conn; it returns false once the broker is closed.
+func (b *CDPBroker) track(c net.Conn) bool {
+	b.sessMu.Lock()
+	defer b.sessMu.Unlock()
+	if b.closed {
+		return false
+	}
+	if b.sessions == nil {
+		b.sessions = make(map[net.Conn]struct{})
+	}
+	b.sessions[c] = struct{}{}
+	return true
+}
+
+func (b *CDPBroker) untrack(c net.Conn) {
+	b.sessMu.Lock()
+	delete(b.sessions, c)
+	b.sessMu.Unlock()
+}
+
+func (b *CDPBroker) isClosed() bool {
+	b.sessMu.Lock()
+	defer b.sessMu.Unlock()
+	return b.closed
+}
+
+// redact strips this broker's bearer token and any other secret-like literal from text that
+// is about to leave the broker (error bodies, CDP error frames, logs). Request header values
+// can carry the real token, because the sbx proxy substitutes the placeholder in every header
+// bound for the broker host.
+func (b *CDPBroker) redact(msg string) string {
+	if tok := b.evaluator.policy.BearerToken; tok != "" {
+		msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+	}
+	return RedactToolSecrets(msg)
+}
+
+func (b *CDPBroker) writeError(w http.ResponseWriter, status int, msg string) {
+	writeBrokerError(w, status, b.redact(msg))
+}
+
+func (b *CDPBroker) writePolicyError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrBrokerAuth) {
+		b.writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	b.writeError(w, http.StatusForbidden, err.Error())
+}
+
 func (b *CDPBroker) handleWebSocket(w http.ResponseWriter, r *http.Request, clientKey string) {
+	if b.isClosed() {
+		b.writeError(w, http.StatusServiceUnavailable, "CDP broker is closed")
+		return
+	}
 	if !b.clientMu.TryLock() {
-		writeBrokerError(w, http.StatusConflict, "another CDP client is connected; the broker serves one session at a time")
+		b.writeError(w, http.StatusConflict, "another CDP client is connected; the broker serves one session at a time")
 		return
 	}
 	defer b.clientMu.Unlock()
 
 	upstreamConn, upReader, err := b.openVerifiedPipe(r.Context())
 	if err != nil {
-		writeBrokerError(w, http.StatusBadGateway, err.Error())
+		b.writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	defer func() { _ = upstreamConn.Close() }()
+	if !b.track(upstreamConn) {
+		b.writeError(w, http.StatusServiceUnavailable, "CDP broker is closed")
+		return
+	}
+	defer b.untrack(upstreamConn)
 
 	if err := b.provisionBrowserContext(upReader, upstreamConn); err != nil {
-		writeBrokerError(w, http.StatusBadGateway, err.Error())
+		b.writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		writeBrokerError(w, http.StatusInternalServerError, "HTTP server does not support WebSocket hijacking")
+		b.writeError(w, http.StatusInternalServerError, "HTTP server does not support WebSocket hijacking")
 		return
 	}
 	clientConn, clientRW, err := hj.Hijack()
@@ -269,6 +346,10 @@ func (b *CDPBroker) handleWebSocket(w http.ResponseWriter, r *http.Request, clie
 		return
 	}
 	defer func() { _ = clientConn.Close() }()
+	if !b.track(clientConn) {
+		return
+	}
+	defer b.untrack(clientConn)
 
 	respHeaders := "HTTP/1.1 101 Switching Protocols\r\n" +
 		"Upgrade: websocket\r\n" +
@@ -471,7 +552,7 @@ func (b *CDPBroker) relayAndFilterClientFrames(
 			canonicalJSON, evalErr := b.evaluator.EvaluateAndCanonicalizeCDPMessage(ctx, msgBuf)
 			if evalErr != nil {
 				msgID := extractJSONID(msgBuf)
-				resp := buildCDPErrorJSON(msgID, evalErr.Error())
+				resp := buildCDPErrorJSON(msgID, b.redact(evalErr.Error()))
 				if werr := writeWSFrame(clientConn, clientWriteMu, 0x1, false, resp); werr != nil {
 					return werr
 				}
@@ -644,19 +725,10 @@ func buildCDPErrorJSON(id any, message string) []byte {
 	return b
 }
 
-func writePolicyStatus(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, ErrBrokerAuth):
-		writeBrokerError(w, http.StatusUnauthorized, err.Error())
-	default:
-		writeBrokerError(w, http.StatusForbidden, err.Error())
-	}
-}
-
 func writeBrokerError(w http.ResponseWriter, statusCode int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
-	b, _ := json.Marshal(map[string]string{"error": message})
+	b, _ := json.Marshal(map[string]string{"error": RedactToolSecrets(message)})
 	_, _ = w.Write(b)
 }
 
