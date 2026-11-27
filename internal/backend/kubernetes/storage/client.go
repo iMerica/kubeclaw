@@ -667,10 +667,7 @@ func (f *FakeStorageClient) buildSnapshotBundleLocked(
 	sim *workloadRuntimeSim,
 	snapID string,
 ) (SnapshotBundle, error) {
-	fid := rec.SnapshotPolicy.PreferredFidelity
-	if fid == "" {
-		fid = substrate.SnapshotFidelityMemory
-	}
+	fid := EffectiveSnapshotFidelity(rec.SnapshotPolicy.PreferredFidelity)
 
 	var (
 		artifacts     []SnapshotArtifact

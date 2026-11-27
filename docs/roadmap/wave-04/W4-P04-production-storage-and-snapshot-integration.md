@@ -66,6 +66,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 - [x] Storage conformance tests pass.
 - [x] Restore behavior matches documented guarantees.
+- [x] Revision 3: re-review B1 and N1-N4 addressed with negative tests.
+- [x] Revision 2: all Board #74 (`rev-w4-p04`) blocking findings 1-5 and the 3 non-blocking items addressed with negative tests.
 
 ## Verification
 
@@ -101,3 +103,61 @@ go test ./internal/backend/kubernetes/storage/...
   - Live `ExecZstdDecompressor` relies on `zstd` binary availability on the scanner host (or an injected pure-Go `ZstdDecompressor` if desired later).
 - **Follow-up phase IDs**:
   - `W4-P10`, `W5-P06`
+
+## Revision 2
+
+Addresses Board #74 from `rev-w4-p04` (`docs/roadmap/evidence/W3-W4-open-review-findings.md`). New tests live in `internal/backend/kubernetes/storage/revision2_test.go`, one subtest per reviewer payload.
+
+| Finding | Fix | Test |
+|---------|-----|------|
+| 1 (placeholder blinds rule) | `scanner.go`: `firstNonPlaceholderMatch` iterates `FindAllSubmatchIndex(plain, -1)` and skips only placeholder captures; used for provider, golden, and `containsSecretValue` rules | `TestRev2Finding1PlaceholderDoesNotBlindRule/*` |
+| 2a (quoted gateway token) | Gateway env regex accepts optional `\`, `"`, `'`, or backtick before the value | `TestRev2Finding2ScannerFalseNegatives/quoted_gateway_token` |
+| 2b (encoded canaries, split chunks) | `buildCanaryNeedles`: raw, base64 std and url at all 3 byte alignments, hex lower/upper; `SecretFinding.Encoding` added. Chunked artifacts (`x.0`, `x.1.zstd`, `x.part2`) are stitched in index order and only boundary-spanning matches are reported as `<base> (chunks)` | `.../encoded_canaries/*`, `.../canary_split_across_chunks`, `.../provider_secret_split_across_compressed_chunks` |
+| 2c (raw zstd) | `decodeArtifact` decompresses on ATESPRSE header, zstd frame or skippable-frame magic, or `.zstd`/`.zst` extension (fail closed on bad payload); nested zstd up to 3 layers | `.../raw_zstd_magic_without_extension`, `.../.zst_extension*`, `.../nested_zstd` |
+| 2d (size caps, bombs) | `ScanOptions.MaxRawArtifactBytes` (default 64 MiB) and `MaxTotalDecompressedBytes` (default 256 MiB); each artifact gets `min(per-artifact cap, remaining bundle budget)`, re-checked after decompression so a decompressor ignoring the limit is still capped | `.../raw_artifact_size_cap`, `.../raw_uncompressed_artifacts_count_toward_bundle_cap`, `.../zstd_bomb_exceeds_MaxDecompressedBytes`, `.../bundle-level_bomb_exceeds_MaxTotalDecompressedBytes`, `.../decompressor_ignoring_limit_is_still_capped` |
+| 3 (unbounded checkpoint interval) | `ValidateCheckpointPolicy` fails closed when `MaxCheckpointInterval <= 0` or `> 30m`; unset config still defaults to 30m in `resolveCheckpointPolicy` | `TestRev2Finding3CheckpointIntervalHardCap/*` (365d/30d payload, 31m, 0, negative, `New` rejection, 30m boundary) |
+| 4 (manifest gaps) | Any `manifest.json` or `.../manifest.json` artifact is parsed; every manifest (incl. `bundle.Manifest`) is verified for `snapshotFiles` and `dataSnapshotFiles`, resolved relative to the manifest dir, with `.zstd`/`.zst` variants; zero declarations for a non-empty snapshot and traversal paths fail closed | `TestRev2Finding4ManifestCompleteness/*` |
+| 5a (empty fidelity) | `EffectiveSnapshotFidelity` maps `""` and `SNAPSHOT_FIDELITY_UNSPECIFIED` to MEMORY (C-03 most dangerous default) in `SnapshotPolicy.Enabled`, `resolveSnapshotPolicy`, C-03 env check, and `FakeStorageClient`; `ValidateCompiledStorageSpec` rejects non-explicit fidelity and golden+NONE | `TestRev2Finding5aEmptyFidelityC03/*` (`empty`, `SNAPSHOT_FIDELITY_UNSPECIFIED`, `IsolationStrict`, `UnsafeAllowEnv=false`, fake client) |
+| 5b (ObjectStore hardening) | Endpoint userinfo/query/fragment rejected; `validateObjectKeyPrefix` rejects `*`, `?`, `\`, leading `/`, `./`, `.`/`..` segments, `//`, control chars on both `IAM.AllowedPrefix` and `Prefix`; `Prefix` must equal or nest under `AllowedPrefix` on a segment boundary; actions limited to a least-privilege S3 object allowlist (admin actions such as `s3:PutBucketPolicy`, `s3:DeleteBucket`, `s3:PutBucketPublicAccessBlock` rejected) | `TestRev2Finding5bObjectStoreHardening/*` |
+| NB1 (Capabilities) | `Capabilities` reports `SupportsPersistence=false`, tier `Ephemeral` when `RequireExternalStorage` is set without ExternalVolumes, or when the object store is unavailable/unconfigured; `SupportsSnapshots` requires a usable object store | `TestRev2NonBlocking/Capabilities_with_RequireExternalStorage_and_no_ExternalVolumes`, `.../ObjectStoreAvailable=false` |
+| NB2 (coercion) | `resolveExternalStorageConfig` returns `ErrPolicyViolation` when configured with `ExcludedFromSnapshots=false` or `RewoundOnRevert=true` | `TestRev2NonBlocking/configured_ExternalStorage_is_not_coerced/*` |
+| NB3 (ObjectStoreAvailable unused) | `Compile` fails closed with `ErrCapabilityUnsupported` when an object store is required and the probe reports it unavailable | `TestRev2NonBlocking/ObjectStoreAvailable=false` |
+
+- **Changed files (Revision 2)**: `scanner.go`, `constants.go`, `types.go`, `compiler.go`, `backend.go`, `client.go`, `revision2_test.go` (new) under `internal/backend/kubernetes/storage/`, plus this phase doc.
+- **Commands run and results**:
+  - `go build ./internal/backend/kubernetes/storage/...`: PASS
+  - `go vet ./internal/backend/kubernetes/storage/...`: PASS
+  - `go test -race -count=1 ./internal/backend/kubernetes/storage/...`: PASS (`ok ... storage 9.241s`; 77 Rev2 subtests pass)
+- **Behavior changes**: `Config.ExternalStorageConfigured=true` now requires explicit `ExcludedFromSnapshots=true`; `SNAPSHOT_FIDELITY_UNSPECIFIED` in `Config` now resolves to MEMORY instead of erroring; IAM actions outside the allowlist are rejected; `ObjectStore.Prefix` is mandatory and scoped.
+- **Unresolved risks**:
+  - Chunk detection relies on numeric suffix naming (`.N`, `.partN`); Agent Substrate v1.0.1 evidence (W0-P07) shows no chunked objects, so real chunk naming must be confirmed during `W4-P10` live wiring. A zstd stream split across chunk objects (later chunks lacking a frame header) fails closed rather than being reassembled.
+  - Encoded-canary detection covers base64 (std/url) and hex; other encodings (UTF-16, gzip inside the image, URL-encoding) are not decoded.
+  - Regex rules are not applied to decoded base64/hex content; only explicit canaries get encoded variants.
+
+## November 26 resumption
+
+The scanner now resolves each artifact relative to the declaring manifest and distinguishes exact compressed filenames. Scan errors leave Clean false, including when the aggregate budget is exhausted after successful partial processing. The independent scanner review passed. The package's portable conformance and race tests passed with `go test -race -count=1 ./internal/backend/kubernetes/storage/...`. Live restore and retention evidence belongs to W4-P10.
+
+## Revision 3
+
+Addresses the W4-P04 re-review (B1 blocking, N1-N4 non-blocking). Tests are in `internal/backend/kubernetes/storage/revision3_test.go`; zstd-dependent tests skip only when the `zstd` binary is absent.
+
+| Finding | Fix | Test |
+|---------|-----|------|
+| B1 (skippable frames hide content from `zstd -dc`) | `validateZstdFrames` walks every encoded layer frame by frame (RFC 8878 header, blocks, checksum) before decompression and fails closed on any skippable frame (`0x184D2A5?`), reserved block type, truncation, or non-frame trailing data. `decodeArtifact` also returns every encoded layer (stored payload plus intermediates) and `ScanBundle` scans their raw bytes, adding findings tagged `<format>/encoded-layer-N` for rules not already hit in the final plaintext | `TestRev3B1SkippableFramesFailClosed/{a,b,c,d,e,f}` (reviewer payloads a-d, plus ATESPRSE-framed and trailing raw data), `.../multi-frame_zstd_stream_accepted_and_second_frame_scanned`, `.../validateZstdFrames_accepts_real_zstd_output` |
+| N1 (OpenClaw config forms) | New golden rules: `shared-openclaw-gateway-auth-token-json` (`"auth":{..."token":"..."}`, plain or escaped JSON), `shared-openclaw-gateway-token-yaml` (`OPENCLAW_GATEWAY_TOKEN: x`), `shared-openclaw-gateway-token-k8s-env` (`name:`/`value:` env list) | `TestRev3N1GatewayTokenConfigForms/*` |
+| N2 (leading `\b`) | Removed leading `\b` (and trailing `\b` on AKIA) from prefixed provider key rules | `TestRev3N2PrefixedKeysWithoutWordBoundary/*` (incl. `\x00\x00Psk-ant-api03-...`) |
+| N3 (placeholder prefix-only) | `isPlaceholder` requires an allowed prefix followed by exactly `[0-9]{4}`, `[A-Za-z0-9]{16}`, or `substrate-placeholder-[0-9]{3}` (W0-P03/P07/P11 observed formats); used for rule skips, placeholder hits, and `containsSecretValue` | `TestRev3N3PlaceholderFormatValidated/*` |
+| N4 (manifest key collisions) | `DecodeSnapshotManifestStrict` streams top-level tokens and rejects unknown keys, case-variant keys, duplicates, non-object input, and trailing data before unmarshalling. `SnapshotManifest` gains `assets` and `actorTemplateAtespace` to match the W0-P07 observed manifest | `TestRev3N4ManifestStrictDecode/*` |
+
+- **Changed files (Revision 3)**: `scanner.go`, `revision2_test.go` (placeholder fixtures switched from invalid `kc-ph-000000000000` to `kc-ph-0oEGz8zu1qahYyS3`; the misbehaving-decompressor fixture is now a real zstd frame), `revision3_test.go` (new), this phase doc.
+- **Commands run and results**:
+  - `go build ./internal/backend/kubernetes/storage/...`: PASS
+  - `go vet ./internal/backend/kubernetes/storage/...`: PASS
+  - `go test -race -count=1 ./internal/backend/kubernetes/storage/...`: PASS (`ok ... storage 8.704s`; 38 Rev3 tests/subtests pass, 0 skipped)
+- **W4-P10 alignment item**: storage resolves empty/`SNAPSHOT_FIDELITY_UNSPECIFIED` fidelity to MEMORY unconditionally, while `internal/backend/kubernetes/substrate/backend.go:260-265` resolves unspecified fidelity with `GoldenSnapshots=false` to NONE. Storage is stricter. Substrate was not edited (outside ownership); reconcile when wiring the two backends in `W4-P10`.
+- **Unresolved risks**:
+  - Placeholders are matched by format, so a real secret that happens to be exactly `kc-ph-` plus 16 alphanumerics is indistinguishable from an sbx placeholder.
+  - The zstd frame walker rejects any skippable frame, including legitimate metadata frames; Agent Substrate v1.0.1 artifacts are not known to emit them, but this must be confirmed on live objects in `W4-P10`.
+  - Dropping `\b` on the generic `sk-[a-z0-9]{16,}` rule may raise false positives (for example `task-` followed by 16+ alphanumerics); these fail closed.
+

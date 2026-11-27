@@ -159,19 +159,31 @@ func (b *Backend) Capabilities(ctx context.Context) (backend.StorageCapabilities
 		return backend.StorageCapabilities{}, err
 	}
 
+	// Both durable tiers (ExternalStorage and SyncCheckpoint) and runtime snapshots
+	// require a configured, reachable object store (C-04). Report only what Compile
+	// would actually accept so capabilities never over-promise.
+	objectStoreUsable := probeCaps.ObjectStoreAvailable && b.cfg.ObjectStore != nil
+	supportsPersistence := objectStoreUsable
 	tier := v1alpha1.DurabilityTierSyncCheckpoint
-	if probeCaps.ExternalStorageReady() {
+	switch {
+	case probeCaps.ExternalStorageReady():
 		tier = v1alpha1.DurabilityTierExternalStorage
+	case b.cfg.RequireExternalStorage:
+		// Compile fails closed without ExternalVolumes; SyncCheckpoint is not offered.
+		supportsPersistence = false
+	}
+	if !supportsPersistence {
+		tier = v1alpha1.DurabilityTierEphemeral
 	}
 
 	return backend.StorageCapabilities{
-		SupportsPersistence: true,
+		SupportsPersistence: supportsPersistence,
 		SupportedRetentionPolicies: []intent.RetentionPolicy{
 			intent.RetentionRetain,
 			intent.RetentionDelete,
 		},
 		DurabilityTier:         tier,
-		SupportsSnapshots:      snapPolicy.Enabled(),
+		SupportsSnapshots:      snapPolicy.Enabled() && objectStoreUsable,
 		ZeroSecretsInSnapshots: true,
 	}, nil
 }

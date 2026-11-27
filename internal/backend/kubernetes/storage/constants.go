@@ -86,6 +86,14 @@ const (
 	// DefaultMaxDecompressedArtifactBytes caps single-artifact zstd decompression during
 	// snapshot secret scanning to defend against decompression bombs.
 	DefaultMaxDecompressedArtifactBytes int64 = 64 * 1024 * 1024
+
+	// DefaultMaxRawArtifactBytes caps the raw (pre-decompression) size of each snapshot
+	// artifact accepted by the scanner.
+	DefaultMaxRawArtifactBytes int64 = 64 * 1024 * 1024
+
+	// DefaultMaxTotalDecompressedBundleBytes caps cumulative plain bytes scanned across
+	// a whole snapshot bundle to defend against bundle-level decompression bombs.
+	DefaultMaxTotalDecompressedBundleBytes int64 = 256 * 1024 * 1024
 )
 
 // DefaultEphemeralPaths enumerates Tier 3 ephemeral paths that carry zero durability guarantee (ADR-011).

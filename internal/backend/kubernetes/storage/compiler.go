@@ -122,7 +122,10 @@ func Compile(
 		degraded = false
 		volKind = substrate.VolumeKindExternal
 
-		resolvedExt := resolveExternalStorageConfig(probeCaps, cfg)
+		resolvedExt, err := resolveExternalStorageConfig(probeCaps, cfg)
+		if err != nil {
+			return nil, err
+		}
 		if err := ValidateExternalStorageConfig(resolvedExt); err != nil {
 			return nil, err
 		}
@@ -157,6 +160,16 @@ func Compile(
 
 	var objStore *ObjectStoreConfig
 	if requireObjectStore || snapPolicy.Enabled() {
+		if !probeCaps.ObjectStoreAvailable {
+			return nil, backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentStorage,
+				backend.ErrorCodeCapabilityUnsupported,
+				"snapshot object store is required for ExternalStorage, SyncCheckpoint, or snapshot use but the cluster capability probe reported it unavailable",
+				"make the S3-compatible snapshot object store reachable, or disable persistence and snapshots (SNAPSHOT_FIDELITY_NONE + GoldenSnapshots=false)",
+				nil,
+			)
+		}
 		if cfg.ObjectStore == nil {
 			return nil, backend.NewError(
 				intent.TargetKubernetes,
@@ -238,6 +251,31 @@ func ValidateCompiledStorageSpec(spec *CompiledStorageSpec, desired *intent.Open
 		if err := ValidateEnvCredentialSnapshotPolicy(desired, spec.SnapshotPolicy); err != nil {
 			return err
 		}
+	}
+	switch spec.SnapshotPolicy.PreferredFidelity {
+	case substrate.SnapshotFidelityNone,
+		substrate.SnapshotFidelityVolumes,
+		substrate.SnapshotFidelityRootFS,
+		substrate.SnapshotFidelityMemory:
+	default:
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentStorage,
+			backend.ErrorCodePolicyViolation,
+			fmt.Sprintf("C-03 violation: compiled snapshot fidelity %q must be explicit (empty and SNAPSHOT_FIDELITY_UNSPECIFIED resolve to SNAPSHOT_FIDELITY_MEMORY at runtime)", spec.SnapshotPolicy.PreferredFidelity),
+			"compile storage via storage.Compile or set an explicit SNAPSHOT_FIDELITY_* value",
+			intent.ErrValidation,
+		)
+	}
+	if spec.SnapshotPolicy.GoldenSnapshot && spec.SnapshotPolicy.PreferredFidelity == substrate.SnapshotFidelityNone {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentStorage,
+			backend.ErrorCodePolicyViolation,
+			"GoldenSnapshot=true is incompatible with SNAPSHOT_FIDELITY_NONE",
+			"set GoldenSnapshot=false or select a snapshot fidelity",
+			intent.ErrValidation,
+		)
 	}
 	if !spec.SnapshotPolicy.ActivationOnly || !spec.SnapshotPolicy.ZeroSecretsRequired {
 		return backend.NewError(
@@ -373,6 +411,17 @@ func ValidateObjectStoreConfig(cfg ObjectStoreConfig) error {
 		)
 	}
 
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentStorage,
+			backend.ErrorCodePolicyViolation,
+			"C-04 violation: object-store endpoint must not embed userinfo credentials, query, or fragment",
+			"remove user:password@, ?query, and #fragment from ObjectStore.Endpoint; supply credentials via workload identity",
+			intent.ErrValidation,
+		)
+	}
+
 	bucket := strings.TrimSpace(cfg.Bucket)
 	if !bucketNameRegex.MatchString(bucket) {
 		return backend.NewError(
@@ -464,14 +513,19 @@ func ValidateObjectStoreConfig(cfg ObjectStoreConfig) error {
 			intent.ErrValidation,
 		)
 	}
-	prefix := strings.TrimSpace(cfg.IAM.AllowedPrefix)
-	if prefix == "" || prefix == "*" || prefix == "/" || strings.Contains(prefix, "*") || strings.Contains(prefix, "..") {
+	if err := validateObjectKeyPrefix("IAM.AllowedPrefix", cfg.IAM.AllowedPrefix); err != nil {
+		return err
+	}
+	if err := validateObjectKeyPrefix("Prefix", cfg.Prefix); err != nil {
+		return err
+	}
+	if !prefixWithin(cfg.Prefix, cfg.IAM.AllowedPrefix) {
 		return backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentStorage,
 			backend.ErrorCodePolicyViolation,
-			fmt.Sprintf("C-04 violation: object-store IAM AllowedPrefix %q must be a non-wildcard scoped key prefix", cfg.IAM.AllowedPrefix),
-			"scope ObjectStore.IAM.AllowedPrefix to a tenant/workload prefix (e.g. kubeclaw/snapshots/)",
+			fmt.Sprintf("C-04 violation: object-store Prefix %q escapes IAM AllowedPrefix %q", cfg.Prefix, cfg.IAM.AllowedPrefix),
+			"set ObjectStore.Prefix to IAM.AllowedPrefix or a sub-prefix of it",
 			intent.ErrValidation,
 		)
 	}
@@ -487,13 +541,23 @@ func ValidateObjectStoreConfig(cfg ObjectStoreConfig) error {
 	}
 	for _, action := range cfg.IAM.AllowedActions {
 		a := strings.TrimSpace(action)
-		if a == "" || strings.Contains(a, "*") {
+		if a == "" || strings.ContainsAny(a, "*?") {
 			return backend.NewError(
 				intent.TargetKubernetes,
 				backend.ComponentStorage,
 				backend.ErrorCodePolicyViolation,
 				fmt.Sprintf("C-04 violation: wildcard or empty object-store IAM action %q is forbidden", action),
 				"replace wildcard actions with explicit minimal S3 object actions",
+				intent.ErrValidation,
+			)
+		}
+		if _, ok := allowedObjectStoreActions[strings.ToLower(a)]; !ok {
+			return backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentStorage,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("C-04 violation: object-store IAM action %q is not a least-privilege snapshot object action", action),
+				"restrict actions to s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket, object-version and multipart-cleanup actions",
 				intent.ErrValidation,
 			)
 		}
@@ -544,6 +608,64 @@ func ValidateObjectStoreConfig(cfg ObjectStoreConfig) error {
 	}
 
 	return nil
+}
+
+// allowedObjectStoreActions is the least-privilege S3 action allowlist (lowercase) for
+// snapshot object storage. Bucket administration actions (e.g. s3:PutBucketPolicy,
+// s3:DeleteBucket, s3:PutBucketPublicAccessBlock) are never permitted.
+var allowedObjectStoreActions = map[string]struct{}{
+	"s3:getobject":                  {},
+	"s3:putobject":                  {},
+	"s3:deleteobject":               {},
+	"s3:listbucket":                 {},
+	"s3:getobjectversion":           {},
+	"s3:deleteobjectversion":        {},
+	"s3:abortmultipartupload":       {},
+	"s3:listmultipartuploadparts":   {},
+	"s3:listbucketmultipartuploads": {},
+	"s3:getbucketlocation":          {},
+}
+
+// validateObjectKeyPrefix rejects empty, wildcard (* or ?), absolute, dot-relative,
+// double-slash, traversal, backslash, whitespace-padded, or control-character prefixes.
+func validateObjectKeyPrefix(field, raw string) error {
+	bad := raw == "" || raw != strings.TrimSpace(raw) ||
+		strings.ContainsAny(raw, "*?\\") ||
+		strings.HasPrefix(raw, "/") ||
+		strings.Contains(raw, "//") ||
+		strings.ContainsFunc(raw, func(r rune) bool { return r < 0x20 || r == 0x7f })
+	if !bad {
+		for _, seg := range strings.Split(strings.TrimSuffix(raw, "/"), "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				bad = true
+				break
+			}
+		}
+	}
+	if bad {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentStorage,
+			backend.ErrorCodePolicyViolation,
+			fmt.Sprintf("C-04 violation: object-store %s %q must be a non-wildcard scoped relative key prefix", field, raw),
+			"scope the prefix to a tenant/workload path such as kubeclaw/snapshots/ (no *, ?, leading / or ./, //, or ..)",
+			intent.ErrValidation,
+		)
+	}
+	return nil
+}
+
+// prefixWithin reports whether prefix equals allowed or is nested beneath it on a
+// path-segment boundary.
+func prefixWithin(prefix, allowed string) bool {
+	if prefix == allowed {
+		return true
+	}
+	base := allowed
+	if !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
+	return strings.HasPrefix(prefix, base)
 }
 
 // ValidateExternalStorageConfig enforces ADR-011 / W0-P07 §5.3 invariants on
@@ -638,8 +760,16 @@ func ValidateCheckpointPolicy(policy CheckpointPolicy) error {
 		)
 	}
 	maxInterval := policy.MaxCheckpointInterval
-	if maxInterval <= 0 {
-		maxInterval = MaxCheckpointInterval
+	if maxInterval <= 0 || maxInterval > MaxCheckpointInterval {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentStorage,
+			backend.ErrorCodePolicyViolation,
+			fmt.Sprintf("ADR-011 violation: MaxCheckpointInterval (%s) must be > 0 and <= hard maximum %s",
+				policy.MaxCheckpointInterval, MaxCheckpointInterval),
+			"set MaxCheckpointInterval within (0, 30m] or leave it unset to use the 30m default",
+			intent.ErrValidation,
+		)
 	}
 	if policy.CheckpointInterval <= 0 || policy.CheckpointInterval > maxInterval {
 		return backend.NewError(
@@ -868,7 +998,7 @@ func ValidateEnvCredentialSnapshotPolicy(desired *intent.OpenClawIntent, snap Sn
 			)
 		}
 	}
-	if snap.PreferredFidelity != substrate.SnapshotFidelityNone || snap.GoldenSnapshot {
+	if EffectiveSnapshotFidelity(snap.PreferredFidelity) != substrate.SnapshotFidelityNone || snap.GoldenSnapshot {
 		return backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentCredentials,
@@ -901,10 +1031,8 @@ func normalizeRetention(ret intent.RetentionPolicy) (intent.RetentionPolicy, err
 }
 
 func resolveSnapshotPolicy(cfg Config) (SnapshotPolicy, error) {
-	fid := cfg.PreferredSnapshotFidelity
-	if fid == "" {
-		fid = substrate.SnapshotFidelityMemory
-	}
+	// C-03: empty and UNSPECIFIED resolve to the most dangerous default (MEMORY).
+	fid := EffectiveSnapshotFidelity(cfg.PreferredSnapshotFidelity)
 	switch fid {
 	case substrate.SnapshotFidelityNone,
 		substrate.SnapshotFidelityVolumes,
@@ -1003,7 +1131,17 @@ func resolveGitWorkspaceInit(desired *intent.OpenClawIntent, cfg Config) GitWork
 	}
 }
 
-func resolveExternalStorageConfig(probeCaps ClusterStorageCapabilities, cfg Config) ExternalStorageConfig {
+func resolveExternalStorageConfig(probeCaps ClusterStorageCapabilities, cfg Config) (ExternalStorageConfig, error) {
+	if cfg.ExternalStorageConfigured && (!cfg.ExternalStorage.ExcludedFromSnapshots || cfg.ExternalStorage.RewoundOnRevert) {
+		return ExternalStorageConfig{}, backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentStorage,
+			backend.ErrorCodePolicyViolation,
+			"ADR-011 violation: configured ExternalStorage must set ExcludedFromSnapshots=true and RewoundOnRevert=false",
+			"set Config.ExternalStorage.ExcludedFromSnapshots=true and RewoundOnRevert=false",
+			intent.ErrValidation,
+		)
+	}
 	ext := ExternalStorageConfig{
 		CSIDriverConfigName:   firstNonEmpty(cfg.ExternalStorage.CSIDriverConfigName, probeCaps.CSIDriverConfigName, DefaultCSIDriverConfigName),
 		StorageClassName:      firstNonEmpty(cfg.ExternalStorage.StorageClassName, probeCaps.StorageClassName, DefaultCSIStorageClassName),
@@ -1017,7 +1155,7 @@ func resolveExternalStorageConfig(probeCaps ClusterStorageCapabilities, cfg Conf
 	if !cfg.ExternalStorageConfigured {
 		ext.UsePodIdentity = probeCaps.UsePodIdentity
 	}
-	return ext
+	return ext, nil
 }
 
 func buildCanonicalVolumes(desired *intent.OpenClawIntent, kind substrate.VolumeKind, ext *ExternalStorageConfig) ([]VolumeSpec, []substrate.VolumeMount) {

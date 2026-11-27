@@ -180,9 +180,20 @@ type SnapshotPolicy struct {
 	ZeroSecretsRequired bool
 }
 
-// Enabled reports whether runtime snapshots are active under this policy.
+// Enabled reports whether runtime snapshots are active under this policy. Per C-03,
+// an empty or SNAPSHOT_FIDELITY_UNSPECIFIED fidelity is treated as the most dangerous
+// default (SNAPSHOT_FIDELITY_MEMORY), matching Agent Substrate and FakeStorageClient.
 func (p SnapshotPolicy) Enabled() bool {
-	return p.GoldenSnapshot || (p.PreferredFidelity != "" && p.PreferredFidelity != substrate.SnapshotFidelityNone)
+	return p.GoldenSnapshot || EffectiveSnapshotFidelity(p.PreferredFidelity) != substrate.SnapshotFidelityNone
+}
+
+// EffectiveSnapshotFidelity maps empty and SNAPSHOT_FIDELITY_UNSPECIFIED to
+// SNAPSHOT_FIDELITY_MEMORY (the most dangerous default, C-03); other values pass through.
+func EffectiveSnapshotFidelity(f substrate.SnapshotFidelity) substrate.SnapshotFidelity {
+	if f == "" || f == substrate.SnapshotFidelityUnspecified {
+		return substrate.SnapshotFidelityMemory
+	}
+	return f
 }
 
 // GitWorkspaceInitSpec enforces W0-P05 git ownership safety on Kubernetes volumes:
