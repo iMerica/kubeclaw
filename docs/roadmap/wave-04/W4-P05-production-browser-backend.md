@@ -2,7 +2,7 @@
 id: "W4-P05"
 wave: 4
 title: "Production browser backend"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W4-P02"
@@ -206,3 +206,17 @@ Fix: the TCP DevTools listener is gone.
 - CDP events are not forwarded to clients (responses only).
 - Required pins still open: `PinnedBrokerImageDigest` (C-10, Wave 7) and the Dockerfile `GO_IMAGE` digest.
 - The PodCertificate signer `kubeclaw.ai/browser-broker` and trust-bundle signer `kubeclaw.ai/session-identity` need controllers or issuers provisioned (Wave 5 identity).
+
+## Orchestrator acceptance (2026-11-26)
+
+Independent live re-review of Revision 3 (`99b77c2`): **PASS**. The B1 attack chain was reproduced against the real broker plus the pinned Chromium 159 and now fails (no TCP listener; `/proc/net/tcp` empty; FIFOs `0600 1000:1000`, fds held only by the browser process). Status set to `complete`.
+
+Carried to W4-P10 (non-blocking):
+- Live run under gVisor (`runsc`); the local run used runc with seccomp unconfined so Chromium kept its own sandbox. Recheck NetworkService FIFO reachability under gVisor.
+- `ExecuteCDP` should assert `params.targetId == req.TargetID` (defense in depth).
+- `OpenChromiumPipe`: use `O_NOFOLLOW` plus `Fstat` on the opened fds.
+- Wire `ValidateReleaseReadiness()` into the production entrypoint or gate `Config.BrokerImage` overrides behind a dev flag (C-10); `PinnedBrokerImageDigest` and Dockerfile `GO_IMAGE` digests are open required pins.
+- `maxPipeFrameBytes` 64 MiB versus a 128Mi broker limit (self-DoS on large screenshots).
+- TLS reload CA error path; WebSocket deadline in bearer mode without `TokenExpiresAt`.
+- CDP events are not forwarded (Puppeteer/Playwright compatibility); broker restart kills Chromium (fails closed).
+- PodCertificate/ClusterTrustBundle signers `kubeclaw.ai/browser-broker` and `kubeclaw.ai/session-identity` need issuers.
