@@ -8,10 +8,7 @@ metadata:
     app.kubernetes.io/component: telemetry
     app.kubernetes.io/managed-by: kubeclaw
   annotations:
-    kubeclaw.ai/otel-collector-version: "0.120.0"
-    # C-10 follow-up: exact @sha256:<64-hex> digest must be verified against the
-    # upstream registry and appended before release readiness passes.
-    kubeclaw.ai/c10-digest-pin-status: "required-unverified-offline"
+    kubeclaw.ai/otel-collector-version: "0.165.0"
 spec:
   replicas: 1
   selector:
@@ -27,6 +24,7 @@ spec:
     spec:
       serviceAccountName: otel-collector
       automountServiceAccountToken: false
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -36,9 +34,10 @@ spec:
           type: RuntimeDefault
       containers:
         - name: otel-collector
-          # Official otel/opentelemetry-collector-contrib release 0.120.0 (ADR-014, W4-P09).
-          # C-10 REQUIRED PIN: append verified @sha256:<64-hex> digest before release.
-          image: otel/opentelemetry-collector-contrib:0.120.0
+          # Official otel/opentelemetry-collector-contrib release 0.165.0 (ADR-014, W4-P09, C-10).
+          # Multi-arch manifest list digest verified 2026-11-26 against registry-1.docker.io.
+          # Image user is 10001:10001. Must equal telemetry.OTelCollectorImage.
+          image: otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
           imagePullPolicy: IfNotPresent
           args:
             - --config=/etc/otel/otel-collector-config.yaml
@@ -54,7 +53,7 @@ spec:
               protocol: TCP
           # When enabling otlp/forward with header auth, inject via secretKeyRef only:
           # env:
-          #   - name: OTEL_FORWARD_AUTH_HEADER
+          #   - name: KUBECLAW_OTLP_HEADER_AUTHORIZATION
           #     valueFrom:
           #       secretKeyRef:
           #         name: otel-forward-auth
@@ -65,6 +64,7 @@ spec:
             runAsGroup: 10001
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
+            privileged: false
             capabilities:
               drop:
                 - ALL

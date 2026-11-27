@@ -12,9 +12,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/yaml"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/intent"
+	"github.com/iMerica/kubeclaw/internal/ownership"
 )
 
 // StoredTelemetry represents the persisted state of a workload's OTLP telemetry wiring.
@@ -118,8 +120,6 @@ func (m *MemoryApplier) Count() int {
 // API server via k8s.io/client-go/kubernetes.Interface.
 type ClientSetApplier struct {
 	client kubernetes.Interface
-	mu     sync.RWMutex
-	cache  map[string]backend.TelemetryStatus
 }
 
 // NewClientSetApplier constructs a ClientSetApplier backed by client.
@@ -134,18 +134,18 @@ func NewClientSetApplier(client kubernetes.Interface) (*ClientSetApplier, error)
 			backend.ErrBackendUnavailable,
 		)
 	}
-	return &ClientSetApplier{
-		client: client,
-		cache:  make(map[string]backend.TelemetryStatus),
-	}, nil
+	return &ClientSetApplier{client: client}, nil
 }
 
 // Apply creates or updates the workload-scoped telemetry ConfigMap idempotently.
-func (a *ClientSetApplier) Apply(ctx context.Context, ref backend.WorkloadRef, cfg *WorkloadTelemetryConfig, status backend.TelemetryStatus) error {
+func (a *ClientSetApplier) Apply(ctx context.Context, ref backend.WorkloadRef, cfg *WorkloadTelemetryConfig, _ backend.TelemetryStatus) error {
 	if cfg == nil || cfg.ConfigMap == nil {
 		return policyErr("workload telemetry ConfigMap must not be nil", "build telemetry config before applying")
 	}
 	cm := cfg.ConfigMap
+	if cm.Name != ResourceName(ref) || cm.Namespace != ref.Namespace || !isKubeClawTelemetryConfigMap(cm, ref) {
+		return policyErr("telemetry ConfigMap identity does not match the workload", "build telemetry config for the referenced workload")
+	}
 	ns := cm.Namespace
 	if ns == "" {
 		ns = "default"
@@ -158,6 +158,16 @@ func (a *ClientSetApplier) Apply(ctx context.Context, ref backend.WorkloadRef, c
 	} else if err != nil {
 		return wrapTransient("get telemetry configmap", err)
 	} else {
+		if !isKubeClawTelemetryConfigMap(existing, ref) {
+			return backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentTelemetry,
+				backend.ErrorCodeConflict,
+				fmt.Sprintf("ConfigMap %s/%s exists and is not managed by KubeClaw telemetry", ns, cm.Name),
+				"rename or remove the conflicting ConfigMap; KubeClaw never overwrites foreign objects",
+				backend.ErrConflict,
+			)
+		}
 		desired := cm.DeepCopy()
 		desired.ResourceVersion = existing.ResourceVersion
 		if _, err := a.client.CoreV1().ConfigMaps(ns).Update(ctx, desired, metav1.UpdateOptions{}); err != nil {
@@ -165,9 +175,6 @@ func (a *ClientSetApplier) Apply(ctx context.Context, ref backend.WorkloadRef, c
 		}
 	}
 
-	a.mu.Lock()
-	a.cache[ref.Key()] = cloneTelemetryStatus(status)
-	a.mu.Unlock()
 	return nil
 }
 
@@ -178,13 +185,22 @@ func (a *ClientSetApplier) Delete(ctx context.Context, ref backend.WorkloadRef) 
 		ns = "default"
 	}
 	resName := ResourceName(ref)
-	if err := a.client.CoreV1().ConfigMaps(ns).Delete(ctx, resName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return wrapTransient("delete telemetry configmap", err)
+	existing, err := a.client.CoreV1().ConfigMaps(ns).Get(ctx, resName, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return wrapTransient("get telemetry configmap", err)
+	case !isKubeClawTelemetryConfigMap(existing, ref):
+		// Never delete an object KubeClaw does not own; deletion is a no-op.
+	default:
+		deleteOpts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{
+			UID: &existing.UID, ResourceVersion: &existing.ResourceVersion,
+		}}
+		if err := a.client.CoreV1().ConfigMaps(ns).Delete(ctx, resName, deleteOpts); err != nil && !apierrors.IsNotFound(err) {
+			return wrapTransient("delete telemetry configmap", err)
+		}
 	}
 
-	a.mu.Lock()
-	delete(a.cache, ref.Key())
-	a.mu.Unlock()
 	return nil
 }
 
@@ -209,34 +225,59 @@ func (a *ClientSetApplier) Get(ctx context.Context, ref backend.WorkloadRef) (*S
 	if err != nil {
 		return nil, wrapTransient("get telemetry configmap", err)
 	}
-
-	a.mu.RLock()
-	cached, ok := a.cache[ref.Key()]
-	a.mu.RUnlock()
-
-	st := cloneTelemetryStatus(cached)
-	if !ok {
-		st = backend.TelemetryStatus{
-			Ref:        ref,
-			Configured: true,
-			Message:    "OpenTelemetry OTLP workload ConfigMap present.",
-		}
+	if !isKubeClawTelemetryConfigMap(cm, ref) {
+		return nil, backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentTelemetry,
+			backend.ErrorCodeConflict,
+			fmt.Sprintf("ConfigMap %s/%s is not managed by KubeClaw telemetry", ns, resName),
+			"rename or remove the conflicting ConfigMap",
+			backend.ErrConflict,
+		)
 	}
 
 	rawYAML := []byte(cm.Data[WorkloadConfigFileName])
+	var config struct {
+		Enabled       bool              `json:"enabled"`
+		Endpoint      string            `json:"endpoint"`
+		Protocol      string            `json:"protocol"`
+		ServiceName   string            `json:"serviceName"`
+		ResourceAttrs map[string]string `json:"resourceAttributes"`
+		Signals       map[string]bool   `json:"signals"`
+	}
+	if err := yaml.Unmarshal(rawYAML, &config); err != nil || !config.Enabled || config.Endpoint == "" || config.Protocol == "" {
+		return nil, policyErr("invalid persisted telemetry configuration", "reconcile the workload telemetry ConfigMap")
+	}
+	st := backend.TelemetryStatus{
+		Ref: ref, Configured: true, Endpoint: config.Endpoint, Protocol: config.Protocol,
+		TracesEnabled: config.Signals["traces"], MetricsEnabled: config.Signals["metrics"],
+		LogsEnabled: config.Signals["logs"], Message: "OpenTelemetry OTLP export configured.",
+	}
 	return &StoredTelemetry{
 		Ref: ref,
 		Config: &WorkloadTelemetryConfig{
-			Enabled:      st.Configured,
-			Endpoint:     st.Endpoint,
-			Protocol:     st.Protocol,
-			ConfigYAML:   rawYAML,
-			ConfigSHA256: cm.Annotations[AnnotationConfigSHA256],
-			ConfigMap:    cm.DeepCopy(),
+			Enabled:       st.Configured,
+			Endpoint:      st.Endpoint,
+			Protocol:      st.Protocol,
+			ServiceName:   config.ServiceName,
+			ResourceAttrs: config.ResourceAttrs,
+			ConfigYAML:    rawYAML,
+			ConfigSHA256:  cm.Annotations[AnnotationConfigSHA256],
+			ConfigMap:     cm.DeepCopy(),
 		},
 		Status:    st,
 		UpdatedAt: time.Now().UTC(),
 	}, nil
+}
+
+func isKubeClawTelemetryConfigMap(cm *corev1.ConfigMap, ref backend.WorkloadRef) bool {
+	ownerLabels := ownership.Labels(ownership.OwnerRef{Name: ref.Name, Namespace: ref.Namespace}, backend.ComponentTelemetry)
+	return cm != nil &&
+		cm.Labels[ownership.LabelManagedBy] == ownership.ManagedByValue &&
+		cm.Labels[ownership.LabelTarget] == string(intent.TargetKubernetes) &&
+		cm.Labels[ownership.LabelOwnerName] == ownerLabels[ownership.LabelOwnerName] &&
+		cm.Labels[ownership.LabelOwnerNamespace] == ownerLabels[ownership.LabelOwnerNamespace] &&
+		cm.Labels[ownership.LabelComponent] == string(backend.ComponentTelemetry)
 }
 
 func wrapTransient(op string, err error) error {
@@ -260,10 +301,11 @@ func cloneWorkloadConfig(in *WorkloadTelemetryConfig) *WorkloadTelemetryConfig {
 		Protocol:      in.Protocol,
 		ServiceName:   in.ServiceName,
 		ResourceAttrs: maps.Clone(in.ResourceAttrs),
-		EnvVars:       maps.Clone(in.EnvVars),
-		SecretEnvRefs: slices.Clone(in.SecretEnvRefs),
 		ConfigYAML:    slices.Clone(in.ConfigYAML),
 		ConfigSHA256:  in.ConfigSHA256,
+	}
+	for _, e := range in.Env {
+		out.Env = append(out.Env, *e.DeepCopy())
 	}
 	if in.ConfigMap != nil {
 		out.ConfigMap = in.ConfigMap.DeepCopy()

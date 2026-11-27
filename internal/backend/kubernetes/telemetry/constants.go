@@ -2,18 +2,22 @@ package telemetry
 
 import (
 	"github.com/iMerica/kubeclaw/internal/backend"
-	"github.com/iMerica/kubeclaw/internal/intent"
 )
 
 const (
 	// OTelCollectorRepository is the official OpenTelemetry Collector Contrib image repository (ADR-014).
 	OTelCollectorRepository = "otel/opentelemetry-collector-contrib"
 
-	// OTelCollectorVersion is the pinned upstream OpenTelemetry Collector Contrib release version.
-	OTelCollectorVersion = "0.120.0"
+	// OTelCollectorVersion is the pinned upstream OpenTelemetry Collector Contrib release.
+	OTelCollectorVersion = "0.165.0"
 
-	// OTelCollectorUnpinnedImage records the exact release image pending offline C-10 digest verification.
-	OTelCollectorUnpinnedImage = OTelCollectorRepository + ":" + OTelCollectorVersion
+	// OTelCollectorDigest is the multi-arch manifest list digest of OTelCollectorVersion,
+	// verified on 2026-11-26 against registry-1.docker.io (Docker-Content-Digest header
+	// equals the SHA-256 of the served manifest list and Docker Hub tag metadata).
+	OTelCollectorDigest = "sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea"
+
+	// OTelCollectorImage is the digest-pinned collector image (C-10). The image runs as 10001:10001.
+	OTelCollectorImage = OTelCollectorRepository + ":" + OTelCollectorVersion + "@" + OTelCollectorDigest
 
 	// DefaultTelemetryNamespace is the isolated namespace hosting the cluster OTel Collector gateway.
 	DefaultTelemetryNamespace = "otel-system"
@@ -45,12 +49,9 @@ const (
 	WorkloadConfigFileName   = "otlp-workload-config.yaml"
 	DefaultServiceNamePrefix = "openclaw"
 
-	// Annotations for config drift tracking and C-10 digest auditability.
+	// Annotations for config drift tracking and C-10 version auditability.
 	AnnotationConfigSHA256     = "kubeclaw.ai/config-sha256"
 	AnnotationCollectorVersion = "kubeclaw.ai/otel-collector-version"
-	AnnotationDigestPinStatus  = "kubeclaw.ai/c10-digest-pin-status"
-	DigestPinStatusPending     = "required-unverified-offline"
-	DigestPinStatusVerified    = "verified"
 
 	// Stable KubeClaw OpenTelemetry resource and signal attribute keys.
 	AttrServiceName        = "service.name"
@@ -126,8 +127,9 @@ const (
 	RedactedMarker = "[REDACTED]"
 )
 
-// DefaultPrivateIPv4CIDRs lists RFC 1918, loopback, CGNAT, unspecified, and
-// link-local/metadata IPv4 ranges excluded from collector NetworkPolicy egress (C-06).
+// DefaultPrivateIPv4CIDRs lists RFC 1918, loopback, CGNAT, unspecified, IETF
+// special-purpose, benchmarking, multicast/reserved, and link-local/metadata IPv4
+// ranges excluded from collector NetworkPolicy egress (C-06).
 var DefaultPrivateIPv4CIDRs = []string{
 	"0.0.0.0/8",
 	"10.0.0.0/8",
@@ -135,17 +137,40 @@ var DefaultPrivateIPv4CIDRs = []string{
 	"127.0.0.0/8",
 	"169.254.0.0/16",
 	"172.16.0.0/12",
+	"192.0.0.0/24",
 	"192.168.0.0/16",
+	"198.18.0.0/15",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
 }
 
-// DefaultPrivateIPv6CIDRs lists ULA, link-local, loopback, unspecified, and
-// IPv4-mapped IPv6 ranges denied in IPBlock validation (C-06).
+// DefaultClusterServiceNamespaces lists namespaces whose two-label
+// "<service>.<namespace>" DNS names are treated as cluster-local when no explicit
+// ValidationOptions.ClusterServiceNamespaces list is configured. Arbitrary two-label
+// names are never assumed to be cluster-local, because "<name>.<tld>" is ambiguous.
+var DefaultClusterServiceNamespaces = []string{
+	DefaultTelemetryNamespace,
+	"observability",
+	"monitoring",
+	"kubeclaw-system",
+}
+
+// DefaultPrivateIPv6CIDRs lists ULA, link-local, site-local, loopback, unspecified,
+// multicast, and IPv4-mapped/translated (NAT64, 6to4, Teredo) IPv6 ranges denied in
+// IPBlock validation (C-06).
 var DefaultPrivateIPv6CIDRs = []string{
 	"::/128",
 	"::1/128",
 	"::ffff:0:0/96",
+	"::ffff:0:0:0/96",
+	"64:ff9b::/96",
+	"64:ff9b:1::/48",
+	"2001::/32",
+	"2002::/16",
 	"fc00::/7",
 	"fe80::/10",
+	"fec0::/10",
+	"ff00::/8",
 }
 
 // Capabilities returns the declared backend.TelemetryCapabilities for the

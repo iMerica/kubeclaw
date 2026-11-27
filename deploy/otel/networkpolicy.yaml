@@ -68,7 +68,7 @@ spec:
               kubeclaw.ai/managed-by: kubeclaw
           podSelector:
             matchLabels:
-              app.kubernetes.io/managed-by: kubeclaw
+              kubeclaw.ai/managed-by: kubeclaw
       ports:
         - protocol: TCP
           port: 4317
@@ -88,24 +88,8 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # 2. Operator-configured external OTLP backend (all private/metadata/CGNAT/loopback CIDRs denied).
-    # For an in-cluster operator backend, replace this IPBlock with an explicit
-    # namespaceSelector + podSelector targeting that backend service.
-    - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              - 0.0.0.0/8
-              - 10.0.0.0/8
-              - 100.64.0.0/10
-              - 127.0.0.0/8
-              - 169.254.0.0/16
-              - 172.16.0.0/12
-              - 192.168.0.0/16
-      ports:
-        - protocol: TCP
-          port: 443
-        - protocol: TCP
-          port: 4317
-        - protocol: TCP
-          port: 4318
+    # No other egress by default: the default exporter is debug (no forwarding).
+    # When enabling otlp/forward, add exactly one rule for the operator backend on the
+    # endpoint port only, either namespaceSelector + podSelector (in-cluster backend)
+    # or explicit public backend CIDRs.
+    # telemetry.BuildCollectorManifests renders and audits this rule for you.

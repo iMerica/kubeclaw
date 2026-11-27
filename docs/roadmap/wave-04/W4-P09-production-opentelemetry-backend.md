@@ -2,7 +2,7 @@
 id: "W4-P09"
 wave: 4
 title: "Production OpenTelemetry backend"
-status: "active"
+status: "review"
 priority: "high"
 dependencies:
   - "W4-P02"
@@ -66,8 +66,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Telemetry backend works without requiring a specific storage UI.
-- [ ] Core audit/security events are observable.
+- [x] Telemetry backend works without requiring a specific storage UI.
+- [x] Core audit/security events are observable.
 
 ## Verification
 
@@ -87,3 +87,75 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+## Handoff (implementation, Board #76)
+
+Status: `review`. A prior worker died mid-implementation and left the package uncompiling (backtick inside a raw string in `manifests.go:29` and `validate.go:61`). I reviewed and reworked every file in the package and in `deploy/otel/**`.
+
+### Changed files
+
+- `internal/backend/kubernetes/telemetry/constants.go`: pinned version, verified digest, stable attribute, span, event and metric names, the forbidden CIDR lists, and the default cluster namespaces.
+- `internal/backend/kubernetes/telemetry/validate.go`: endpoint, protocol, header-ref, attribute and image-pin validation, plus secret detection and redaction.
+- `internal/backend/kubernetes/telemetry/backend.go`: `backend.TelemetryBackend` implementation.
+- `internal/backend/kubernetes/telemetry/applier.go`: `Applier` interface, `MemoryApplier` fake, and `ClientSetApplier`, which refuses to overwrite or delete ConfigMaps it does not own.
+- `internal/backend/kubernetes/telemetry/emitter.go`: audit and security emitter.
+- `internal/backend/kubernetes/telemetry/manifests.go`: workload config, the collector bundle builder, and the static audit.
+- `internal/backend/kubernetes/telemetry/load.go` (new): strict loader for `deploy/otel`.
+- Tests: `telemetry_test.go`, `validate_test.go`, `emitter_test.go`, `manifests_test.go`.
+- `deploy/otel/{configmap,deployment,networkpolicy}.yaml` and `README.md`. `namespace.yaml`, `serviceaccount.yaml`, `service.yaml` and `kustomization.yaml` were already sound and are unchanged.
+
+### Upstream versions
+
+- `otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea`. This is the multi-arch manifest list digest, verified on 2026-11-26 in three ways that agree: the `registry-1.docker.io` `Docker-Content-Digest` header, the SHA-256 of the served manifest list body, and the Docker Hub tag metadata. The image config has `User 10001:10001` and `Entrypoint /otelcol-contrib`. I chose 0.165.0, released 2026-11-07, over 0.166.0, which was pushed one day earlier. The previous draft used 0.120.0 with no digest. Because the digest is now verified, no C-10 required-pin follow-up remains for the collector.
+
+### Requirements to implementation and tests
+
+1. **TelemetryBackend.**
+   - `ConfigureTelemetry` and `DeleteTelemetry` use OTLP on 4317/4318, `gen_ai.*` attributes, and stable `openclaw.name`, `openclaw.namespace`, `openclaw.target` and `openclaw.generation`. User attributes cannot override these. Values in `OTEL_RESOURCE_ATTRIBUTES` are percent-encoded.
+   - The backend fails closed on a non-kubernetes target, an empty namespace, or a canceled context.
+   - Delete is idempotent. Disabling telemetry removes the wiring. Headers exist only as `HeaderSecretRef` (a Secret name and key plus an allowlisted scheme prefix). They render as a SecretKeyRef env var followed by `$(VAR)` in `OTEL_EXPORTER_OTLP_HEADERS`.
+   - Tests: `TestTelemetryLifecycleDryRunDisableAndIdempotentDelete`, `TestConfigureTelemetryFailClosedInputs`, `TestStableAttributesCannotBeSpoofedByUserAttrs`, `TestHeaderSecretRefsRenderOnlySecretReferences`, `TestResourceNameDeterministicAndCollisionFree`, `TestClientSetApplierReconcileOwnershipAndIdempotentDelete`, `TestConformancePortableSuiteWithProductionTelemetry` (all 10 portable cases pass, including Telemetry and OwnershipAndCleanupIntegration).
+   - **Endpoint validation** rejects: schemes other than http/https, userinfo, query or fragment, backslash, whitespace and control characters, percent-encoded hosts, loopback, link-local and metadata addresses (including IPv4-mapped IPv6), unspecified and multicast addresses, localhost, bad ports, and secrets in the raw or decoded path. Plaintext http to a non-cluster host requires `AllowPlaintextNonClusterHTTP`.
+   - The draft's guess that `<a>.<b>` hosts are cluster-local unless the last label is a public TLD was bypassable, for example with `http://collector.xyz`. I replaced it with explicit forms: `<svc>`, `<svc>.<ns>.svc[.cluster.local]`, or `<svc>.<ns>` where `<ns>` is on an allowlist (`ClusterServiceNamespaces`, defaulting to `otel-system`, `observability`, `monitoring`, `kubeclaw-system`).
+   - Tests: `TestValidateEndpointRejectsUnsafeEndpoints` (34 subtests), `TestValidateEndpointAcceptsClusterAndTLSEndpoints`, `TestValidateProtocol`, `TestValidateConfigRejectsSecretsInAttributesAndServiceName`, `TestValidateHeaderSecretRefsRejectsLiteralTokens`.
+   - There is no hostPath, no `insecure_skip_verify` (rejected even when forwarding is disabled), no root workload, and no DaemonSet.
+2. **`deploy/otel/**`.**
+   - A hardened gateway-mode Deployment with the digest-pinned image, `runAsNonRoot` (uid 10001), read-only root filesystem, drop ALL, privileged false, seccomp RuntimeDefault, `automountServiceAccountToken: false` on both the ServiceAccount and the pod, `enableServiceLinks: false`, and PSA `restricted`.
+   - The Service is ClusterIP and exposes only 4317 and 4318.
+   - The default-deny NetworkPolicy allows ingress only from the Model Gateway, `kubeclaw-system`, selected `ate-system` apps, and pods labeled `kubeclaw.ai/managed-by` in namespaces with the same label. Egress is now **DNS only by default**. The draft allowed 0.0.0.0/0 on 443/4317/4318 even with no forwarder configured.
+   - The default exporter is `debug` with `verbosity: basic`.
+   - `BuildCollectorManifests` renders OTLP forwarding to an operator backend. It produces one egress rule on the endpoint port only: selectors for an in-cluster backend (required), `BackendCIDRs` (validated as non-private), or public IPv4 minus every private range.
+   - The audit allowlists the `otlp` receiver, the `debug`, `nop`, `otlp` and `otlphttp` exporters, and the `health_check` extension.
+   - Tests: `TestBuildCollectorManifestsDefaultIsHardenedAndReleaseReady`, `TestBuildCollectorManifestsForwarding` (13 reject subtests), `TestBuildCollectorManifestsRejectsUnpinnedImages`, `TestValidatePinnedImage`.
+3. **Audit and security events.**
+   - Spans, events and metrics cover: policy allow and deny (an unknown decision is reported as deny), credential mediation, gateway 401, 403 and 429 (with `error.type` and `http.response.status_code`), sandbox verified and failed, preflight failure, runtime state, and `gen_ai.client.token.usage` / `gen_ai.client.operation.duration`.
+   - Extra attributes cannot spoof reserved `openclaw.*`, `gen_ai.*`, `http.response.status_code`, `error.type` or `service.name` keys.
+   - Fixed: the draft redacted `gen_ai.usage.*_tokens` because the key contained "token". Key matching now works on segments, with an allowlist of stable keys.
+   - Tests: `TestEmitterCoreAuditSignals`, `TestEmitGenAIUsageKeepsTokenCounts`, `TestEmitterRedactsSecretsAndPlaceholders`, `TestEmitterSpoofedDecisionIgnoredAndCanceledContext`. The redaction test covers 8 secret types (Anthropic, OpenAI, GitHub, `kc-ph-` placeholders, Slack, AWS, JWT, and a canary) passed through every argument and extra attribute.
+4. **Static audit of `deploy/otel`.**
+   - `TestDeployOtelManifestsStaticAudit` runs the strict loader, the bundle audit, the C-10 release gate, a raw-text scan (`:latest`, hostPath, `insecure_skip_verify: true`, DaemonSet, RBAC, privileged, automount true, uid 0, NodePort/LoadBalancer, ClickStack/HyperDX), and a check that the kustomization resources match the files present.
+   - `TestDeployOtelManifestsMatchBuilder` checks that the checked-in YAML matches the builder (collector config, pod spec, Service, NetworkPolicy, namespace labels).
+   - `TestCollectorBundleAuditRejectsEachHardeningViolation` has 72 single-violation subtests. They cover init and ephemeral containers, envFrom, hostPort, NP podSelector mismatch, named ports, endPort, partial except, `::/0`, metadata CIDR, duplicate YAML keys, and pprof and filelog components.
+   - `TestLoadCollectorManifestDirFailsClosed` rejects a DaemonSet, a ClusterRole, a duplicate kind, unknown fields, or a hidden second YAML document.
+
+### Commands and results
+
+- `gofmt -l internal/backend/kubernetes/telemetry`: no output.
+- `go build ./internal/backend/kubernetes/telemetry/...`: OK.
+- `go vet ./internal/backend/kubernetes/telemetry/...`: OK.
+- `go test -race -count=1 ./internal/backend/kubernetes/telemetry/...`: `ok` (3.4s, 202 passing tests and subtests).
+
+### Decisions
+
+- OTLP ports are fixed at 4317/4318 because they are the normalized contract, so I removed the draft's port overrides.
+- `ValidateReleaseReadiness` requires every container image to end in `@` + `OTelCollectorDigest`.
+- I dropped the emitter `Sink` from the backend `Options`, since configuring telemetry is not a runtime state transition. Producers use `NewEmitter` directly.
+- Collector TLS uses the image trust store. Mounting a custom CA is not implemented.
+
+### Unresolved risks and follow-ups
+
+- Ingress from tenant workload namespaces trusts the `kubeclaw.ai/managed-by` namespace label. A tenant who can label namespaces could send telemetry, which allows injection but no read or exfiltration. W4-P06 and W7-P04 could tighten this with admission control.
+- Forwarding to an external backend without `BackendCIDRs` allows public IPv4 on a single port. This is documented, and operators should set `BackendCIDRs` where they can.
+- Secret detection uses patterns. Opaque secrets with no known prefix are caught only through `ExtraSecretCanaries` or the type-level design, which has no literal-header field.
+- The kubelet probes the health port 13133. This is not listed in the NetworkPolicy, so it relies on standard CNI host-traffic behavior.
+- Follow-ups: W7-P04 and W8-P07 (NT-13 `kube-linter`/`trivy`/`checkov` over the rendered bundle); W7 release manifests (re-verify the digest on any version bump); producers wiring `Emitter` (W4-P06, W4-P07, W4-P08, W3-P06).

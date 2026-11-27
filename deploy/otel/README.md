@@ -1,15 +1,27 @@
-# Hardened OpenTelemetry Collector Gateway (`deploy/otel`)
+# Hardened OpenTelemetry Collector gateway (`deploy/otel`)
 
-Deploys a hardened, gateway-mode `Deployment` (`otel/opentelemetry-collector-contrib:0.120.0`) in namespace `otel-system` without requiring ClickStack, HyperDX, or any bundled storage UI (ADR-014, W4-P09).
+Deploys a gateway-mode OpenTelemetry Collector `Deployment` in namespace `otel-system` (ADR-014, W4-P09). It does not need ClickStack, HyperDX or any storage UI. KubeClaw components (Agentgateway, Agent Substrate, controller and OpenClaw workloads) send OTLP to `otel-collector.otel-system.svc.cluster.local:4317` (gRPC) or `:4318` (HTTP).
+
+Image: `otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea`. This is the multi-arch manifest list digest, checked on 2026-11-26 against `registry-1.docker.io`. The `Docker-Content-Digest` header, the SHA-256 of the served manifest list and the Docker Hub tag metadata all match. The image runs as `10001:10001`. It must stay equal to `telemetry.OTelCollectorImage`; `telemetry.ValidateReleaseReadiness` enforces this.
 
 ## Security posture
 
-- **Gateway Deployment only**: Zero `DaemonSet`, zero `hostPath` mounts, zero host networking/PID/IPC.
-- **Pod Security Admission `restricted`**: `runAsNonRoot: true` (`10001:10001`), `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: false`, zero RBAC roles.
-- **Internal ClusterIP only**: Exposes `4317` (OTLP/gRPC) and `4318` (OTLP/HTTP) on `otel-collector.otel-system.svc.cluster.local`.
-- **Default-deny NetworkPolicy**: Ingress allowed strictly from `kubeclaw-model-gateway`, `kubeclaw-system`, `ate-system`, and KubeClaw-managed workload namespaces on `4317`/`4318`; egress allowed strictly to `kube-dns` (`53/UDP,TCP`) and external operator-configured OTLP backends (`443`/`4317`/`4318`, excluding all RFC 1918, loopback, CGNAT, and link-local/metadata CIDRs).
-- **Zero `insecure_skip_verify` and zero literal tokens**: Default exporter is `debug`. Optional OTLP forwarding uses verified TLS and `${env:...}` header references backed by Kubernetes `SecretKeyRef`.
+- Gateway `Deployment` only. No `DaemonSet`, `hostPath`, host network/PID/IPC, init containers or RBAC.
+- Pod Security Admission `restricted`: `runAsNonRoot` (`10001:10001`), `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: false` and `enableServiceLinks: false`.
+- `ClusterIP` Service exposing only `4317` and `4318`.
+- Default-deny `NetworkPolicy`. Ingress on `4317`/`4318` comes only from the Model Gateway, `kubeclaw-system`, selected `ate-system` components and KubeClaw-managed workload pods. Egress goes only to `kube-dns`.
+- The default exporter is `debug` with `verbosity: basic`, which logs counts and no payloads. Only `otlp` receivers, `debug`/`nop`/`otlp`/`otlphttp` exporters and the `health_check` extension are allowed.
 
-## C-10 Digest Pin Follow-up
+## Forwarding to an operator backend
 
-`deployment.yaml` records `otel/opentelemetry-collector-contrib:0.120.0` with `kubeclaw.ai/c10-digest-pin-status: required-unverified-offline`. Before release, verify the immutable manifest list digest from the upstream registry and pin `image: otel/opentelemetry-collector-contrib:0.120.0@sha256:<digest>`. `telemetry.ValidateReleaseReadiness` fails closed until a verified 64-hex `@sha256:` digest is present.
+Generate the bundle with `telemetry.BuildCollectorManifests` and set `Forward`. It renders the exporter, the Secret-backed env and a single egress rule on the endpoint port, then audits all of it:
+
+- `https://` endpoints use verified TLS. `insecure_skip_verify` is always rejected. `http://` is accepted only for cluster-local Services, or with `AllowPlaintextNonCluster`.
+- Auth headers are `HeaderSecretRef`s (Secret name and key, plus an optional scheme prefix such as `Bearer `). They are rendered as `${env:KUBECLAW_OTLP_HEADER_<NAME>}` with `valueFrom.secretKeyRef`. Literal tokens are rejected.
+- In-cluster backends need `BackendNamespace` and `BackendPodLabels`. External backends require `BackendCIDRs` for the backend's public addresses.
+
+If you edit these files by hand instead, keep the same rules. The package tests audit this directory.
+
+## KubeClaw audit events
+
+Pass `telemetry.NewOTLPAuditSink` the Collector's HTTP base URL and attach it to `telemetry.NewEmitter`. It exports sanitized audit events to `/v1/logs`. The default Collector exporter logs counts. Configure forwarding to read individual audit records in an operator backend.

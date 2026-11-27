@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,7 +132,7 @@ func NewEmitter(ref backend.WorkloadRef, sink Sink, extraCanaries ...string) *Em
 	return &Emitter{
 		ref:           ref,
 		sink:          sink,
-		extraCanaries: extraCanaries,
+		extraCanaries: slices.Clone(extraCanaries),
 		now:           func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -190,7 +191,8 @@ func (e *Emitter) EmitCredentialMediation(
 	extraAttrs ...map[string]string,
 ) error {
 	severity := "INFO"
-	if strings.Contains(strings.ToLower(outcome), "deny") || strings.Contains(strings.ToLower(outcome), "fail") || strings.Contains(strings.ToLower(outcome), "403") {
+	if lo := strings.ToLower(outcome); lo != "mediated" && lo != "allowed" && lo != "allow" && lo != "success" {
+		// Anything other than an explicit success outcome is surfaced as a warning.
 		severity = "WARN"
 	}
 
@@ -287,6 +289,9 @@ func (e *Emitter) EmitGenAIUsage(
 		attrs[AttrGenAIResponseFinishReasons] = finishReason
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	sanitized := SanitizeAttributes(attrs, e.extraCanaries...)
 	ts := e.now()
 
@@ -398,6 +403,9 @@ func (e *Emitter) emitBundle(
 	body string,
 	rawAttrs map[string]string,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	sanitizedAttrs := SanitizeAttributes(rawAttrs, e.extraCanaries...)
 	sanitizedBody := SanitizeString(body, e.extraCanaries...)
 	ts := e.now()
@@ -440,8 +448,20 @@ func (e *Emitter) emitBundle(
 	return nil
 }
 
+// baseAttrs returns caller-supplied extra attributes (minus any reserved stable key)
+// overlaid with the stable workload identity attributes. Callers then set the
+// signal-specific stable keys, so extras can never spoof openclaw.*, gen_ai.*,
+// http.response.status_code, or error.type.
 func (e *Emitter) baseAttrs(extra ...map[string]string) map[string]string {
 	attrs := map[string]string{}
+	for _, m := range extra {
+		for k, v := range m {
+			if isReservedAttrKey(k) {
+				continue
+			}
+			attrs[k] = v
+		}
+	}
 	if e.ref.Name != "" {
 		attrs[AttrOpenClawName] = e.ref.Name
 	}
@@ -454,10 +474,11 @@ func (e *Emitter) baseAttrs(extra ...map[string]string) map[string]string {
 	if e.ref.Generation > 0 {
 		attrs[AttrOpenClawGeneration] = strconv.FormatInt(e.ref.Generation, 10)
 	}
-	for _, m := range extra {
-		for k, v := range m {
-			attrs[k] = v
-		}
-	}
 	return attrs
+}
+
+func isReservedAttrKey(k string) bool {
+	lower := strings.ToLower(strings.TrimSpace(k))
+	return strings.HasPrefix(lower, "openclaw.") || strings.HasPrefix(lower, "gen_ai.") ||
+		lower == AttrHTTPStatusCode || lower == AttrErrorType || lower == AttrServiceName
 }

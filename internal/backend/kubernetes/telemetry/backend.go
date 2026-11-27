@@ -3,7 +3,7 @@ package telemetry
 import (
 	"context"
 	"fmt"
-	"strings"
+	"slices"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/intent"
@@ -16,26 +16,24 @@ var _ backend.TelemetryBackend = (*Telemetry)(nil)
 type Options struct {
 	// Applier persists workload telemetry ConfigMaps (defaults to MemoryApplier).
 	Applier Applier
-	// AllowPlaintextNonClusterHTTP permits http:// to non-cluster endpoints when explicitly requested.
-	// Defaults to false (fail-closed: external endpoints must use https://).
+	// AllowPlaintextNonClusterHTTP permits http:// to non-cluster endpoints when explicitly
+	// requested. Defaults to false (external endpoints must use https://).
 	AllowPlaintextNonClusterHTTP bool
+	// ClusterServiceNamespaces overrides DefaultClusterServiceNamespaces for "<svc>.<ns>" endpoints.
+	ClusterServiceNamespaces []string
 	// HeaderSecretRefs binds optional Secret-backed OTLP export headers (never literal tokens).
 	HeaderSecretRefs []HeaderSecretRef
-	// ExtraSecretCanaries lists synthetic test secret canaries that must never leak.
+	// ExtraSecretCanaries lists literal values that must never appear in telemetry output.
 	ExtraSecretCanaries []string
-	// Sink receives normalized audit/security telemetry signals emitted on configuration changes.
-	Sink Sink
 }
 
 // Telemetry implements backend.TelemetryBackend for Kubernetes using OpenTelemetry
 // OTLP (4317 gRPC / 4318 HTTP) and gen_ai.* semantic conventions without requiring
 // ClickStack, HyperDX, or any bundled storage UI (ADR-014, W4-P09).
 type Telemetry struct {
-	applier                      Applier
-	allowPlaintextNonClusterHTTP bool
-	headerSecretRefs             []HeaderSecretRef
-	extraSecretCanaries          []string
-	sink                         Sink
+	applier          Applier
+	valOpts          ValidationOptions
+	headerSecretRefs []HeaderSecretRef
 }
 
 // New constructs a validated production Telemetry backend.
@@ -43,26 +41,30 @@ func New(opts Options) (*Telemetry, error) {
 	if err := ValidateHeaderSecretRefs(opts.HeaderSecretRefs, opts.ExtraSecretCanaries...); err != nil {
 		return nil, err
 	}
+	for _, ns := range opts.ClusterServiceNamespaces {
+		if !rfc1123LabelRegex.MatchString(ns) {
+			return nil, policyErr("ClusterServiceNamespaces entries must be RFC 1123 namespace names", "use lowercase namespace names")
+		}
+	}
 	applier := opts.Applier
 	if applier == nil {
 		applier = NewMemoryApplier()
 	}
-	sink := opts.Sink
-	if sink == nil {
-		sink = NoopSink{}
-	}
 	return &Telemetry{
-		applier:                      applier,
-		allowPlaintextNonClusterHTTP: opts.AllowPlaintextNonClusterHTTP,
-		headerSecretRefs:             opts.HeaderSecretRefs,
-		extraSecretCanaries:          opts.ExtraSecretCanaries,
-		sink:                         sink,
+		applier: applier,
+		valOpts: ValidationOptions{
+			AllowPlaintextNonClusterHTTP: opts.AllowPlaintextNonClusterHTTP,
+			ClusterServiceNamespaces:     slices.Clone(opts.ClusterServiceNamespaces),
+			ExtraSecretCanaries:          slices.Clone(opts.ExtraSecretCanaries),
+		},
+		headerSecretRefs: slices.Clone(opts.HeaderSecretRefs),
 	}, nil
 }
 
 // ConfigureTelemetry validates OTLP export settings, renders secret-free workload
 // telemetry configuration with stable openclaw.* and gen_ai.* attributes, and
-// applies it idempotently via the configured Applier.
+// applies it idempotently via the configured Applier. Disabling telemetry removes
+// the workload wiring.
 func (t *Telemetry) ConfigureTelemetry(
 	ctx context.Context,
 	desired *intent.OpenClawIntent,
@@ -75,30 +77,37 @@ func (t *Telemetry) ConfigureTelemetry(
 	if desired == nil {
 		return backend.TelemetryStatus{}, policyErr("desired intent must not be nil", "provide a normalized OpenClawIntent")
 	}
-
 	ref := backend.WorkloadRefFromIntent(desired)
 	if err := ref.Validate(); err != nil {
 		return backend.TelemetryStatus{}, err
 	}
-
-	valOpts := ValidationOptions{
-		AllowPlaintextNonClusterHTTP: t.allowPlaintextNonClusterHTTP,
-		ExtraSecretCanaries:          t.extraSecretCanaries,
+	if ref.Target != intent.TargetKubernetes {
+		return backend.TelemetryStatus{}, backend.NewError(
+			ref.Target,
+			backend.ComponentTelemetry,
+			backend.ErrorCodeCapabilityUnsupported,
+			fmt.Sprintf("kubernetes telemetry backend cannot serve runtime target %q", ref.Target),
+			"use the telemetry backend registered for this runtime target",
+			backend.ErrCapabilityUnsupported,
+		)
+	}
+	if desired.Namespace == "" {
+		return backend.TelemetryStatus{}, policyErr("desired intent namespace must not be empty", "set the OpenClaw namespace")
 	}
 
-	workloadCfg, err := BuildWorkloadTelemetryConfig(desired, cfg, t.headerSecretRefs, opts, valOpts)
+	workloadCfg, err := BuildWorkloadTelemetryConfig(desired, cfg, t.headerSecretRefs, opts, t.valOpts)
 	if err != nil {
 		return backend.TelemetryStatus{}, err
 	}
 
 	var warnings []string
 	if cfg.Enabled {
-		parsed, _, err := ValidateConfig(cfg, valOpts)
+		parsed, _, err := ValidateConfig(cfg, t.valOpts)
 		if err != nil {
 			return backend.TelemetryStatus{}, err
 		}
 		if parsed.Plaintext && !parsed.ClusterLocal {
-			warnings = append(warnings, fmt.Sprintf("Plaintext HTTP OTLP endpoint %q targeting non-cluster host %q is explicitly allowed.", parsed.Raw, parsed.Host))
+			warnings = append(warnings, fmt.Sprintf("Plaintext HTTP OTLP export to non-cluster host %q is explicitly allowed.", parsed.Host))
 		}
 	}
 
@@ -106,7 +115,6 @@ func (t *Telemetry) ConfigureTelemetry(
 	if !cfg.Enabled {
 		msg = "OpenTelemetry OTLP export disabled."
 	}
-
 	status := backend.TelemetryStatus{
 		Ref:            ref,
 		Configured:     cfg.Enabled,
@@ -119,26 +127,18 @@ func (t *Telemetry) ConfigureTelemetry(
 		Warnings:       warnings,
 	}
 
-	if err := ValidateNoSecretLeaks(status.Message+" "+status.Endpoint, t.extraSecretCanaries...); err != nil {
-		return backend.TelemetryStatus{}, err
+	if opts.DryRun {
+		return status, nil
 	}
-
-	if !opts.DryRun {
-		if !cfg.Enabled {
-			if err := t.applier.Delete(ctx, ref); err != nil {
-				return backend.TelemetryStatus{}, err
-			}
-		} else if err := t.applier.Apply(ctx, ref, workloadCfg, status); err != nil {
+	if !cfg.Enabled {
+		if err := t.applier.Delete(ctx, ref); err != nil {
 			return backend.TelemetryStatus{}, err
 		}
-		emitter := NewEmitter(ref, t.sink, t.extraSecretCanaries...)
-		state := backend.WorkloadStateProvisioning
-		if s := strings.TrimSpace(workloadCfg.ResourceAttrs[AttrRuntimeState]); s != "" {
-			state = backend.WorkloadState(s)
-		}
-		_ = emitter.EmitRuntimeState(ctx, state, msg)
+		return status, nil
 	}
-
+	if err := t.applier.Apply(ctx, ref, workloadCfg, status); err != nil {
+		return backend.TelemetryStatus{}, err
+	}
 	return status, nil
 }
 
