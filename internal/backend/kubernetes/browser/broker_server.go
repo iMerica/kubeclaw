@@ -33,13 +33,19 @@ type CDPVersionInfo struct {
 	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 }
 
-// CDPCommandRequest models a JSON-RPC CDP command sent over `/cdp` or WebSocket.
+// CDPCommandRequest is the canonical, broker-validated CDP command forwarded upstream. It is only
+// ever produced by BrokerEvaluator.CanonicalizeCDPCommand: Params holds canonical re-marshaled JSON
+// (never the client's raw bytes) and TargetID is the broker routing key for a session-owned target.
 type CDPCommandRequest struct {
-	ID               int64           `json:"id"`
-	Method           string          `json:"method"`
-	Params           json.RawMessage `json:"params,omitempty"`
-	TargetID         string          `json:"targetId,omitempty"`
-	BrowserContextID string          `json:"browserContextId,omitempty"`
+	ID       int64           `json:"id"`
+	Method   string          `json:"method"`
+	Params   json.RawMessage `json:"params,omitempty"`
+	TargetID string          `json:"-"`
+}
+
+// WireJSON returns the exact JSON-RPC frame an upstream adapter sends to Chromium for this command.
+func (r CDPCommandRequest) WireJSON() ([]byte, error) {
+	return marshalCanonicalJSON(r)
 }
 
 // CDPCommandResponse models a JSON-RPC CDP response returned by the broker.
@@ -86,8 +92,8 @@ type sessionRuntime struct {
 
 // CDPBroker implements the hardened :9443 HTTP + CDP JSON-RPC broker in front of
 // loopback-only Chromium (127.0.0.1:9222), enforcing per-session mTLS SPIFFE / short-lived
-// Bearer authentication, Host/Origin checks, URL scheme + SSRF filtering, CDP method
-// denylisting, isolated BrowserContext/user-data-dir scoping, and :9222 URL scrubbing.
+// Bearer authentication, Host/Origin checks, URL scheme + SSRF filtering, the CDP method
+// allowlist, isolated BrowserContext/user-data-dir scoping, and :9222 URL scrubbing.
 type CDPBroker struct {
 	upstreamAddr string
 	upstream     CDPUpstream
@@ -129,9 +135,14 @@ func NewCDPBroker(cfg BrokerServerConfig) (*CDPBroker, error) {
 	}
 	usedContexts := make(map[string]string, len(cfg.Sessions))
 	usedDirs := make(map[string]string, len(cfg.Sessions))
+	usedSPIFFE := make(map[string]string, len(cfg.Sessions))
+	usedTokens := make(map[string]string, len(cfg.Sessions))
 	for _, sp := range cfg.Sessions {
 		if err := validateSessionID(sp.SessionID); err != nil {
 			return nil, err
+		}
+		if _, dup := b.sessions[sp.SessionID]; dup {
+			return nil, auditViolation(fmt.Sprintf("duplicate broker session %q", sp.SessionID))
 		}
 		if strings.TrimSpace(sp.BrowserContextID) == "" {
 			return nil, auditViolation(fmt.Sprintf("session %q missing isolated BrowserContextID", sp.SessionID))
@@ -140,6 +151,21 @@ func NewCDPBroker(cfg BrokerServerConfig) (*CDPBroker, error) {
 			return nil, auditViolation(fmt.Sprintf("duplicate BrowserContextID %q shared between sessions %q and %q", sp.BrowserContextID, owner, sp.SessionID))
 		}
 		usedContexts[sp.BrowserContextID] = sp.SessionID
+
+		// Credentials must identify exactly one session; otherwise session selection without an
+		// X-KubeClaw-Session header would depend on map iteration order.
+		if id := strings.TrimSpace(sp.Auth.AllowedSPIFFEID); id != "" {
+			if owner, dup := usedSPIFFE[id]; dup {
+				return nil, auditViolation(fmt.Sprintf("SPIFFE ID shared between sessions %q and %q", owner, sp.SessionID))
+			}
+			usedSPIFFE[id] = sp.SessionID
+		}
+		if tok := sp.Auth.BearerToken; strings.TrimSpace(tok) != "" {
+			if owner, dup := usedTokens[tok]; dup {
+				return nil, auditViolation(fmt.Sprintf("bearer token shared between sessions %q and %q", owner, sp.SessionID))
+			}
+			usedTokens[tok] = sp.SessionID
+		}
 
 		if strings.TrimSpace(sp.UserDataDir) != "" {
 			cleaned := filepath.Clean(sp.UserDataDir)
@@ -164,62 +190,60 @@ func NewCDPBroker(cfg BrokerServerConfig) (*CDPBroker, error) {
 	return b, nil
 }
 
+// Generic client-facing upstream error messages. Raw upstream errors are never returned because they
+// may reveal the loopback 127.0.0.1:9222 endpoint or other internal details.
+const (
+	msgUpstreamUnavailable = "upstream cdp unavailable"
+	msgTargetNotOwned      = "target not owned by session"
+)
+
 // ServeHTTP enforces fail-closed authentication, Host/Origin validation, policy filtering,
 // session-scoped BrowserContext routing, and raw :9222 scrubbing.
 func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
+	if r.URL.Path == "/healthz" && r.Method == http.MethodGet && r.URL.RawQuery == "" {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		return
 	}
 
-	authIn := AuthInput{
-		Authorization: r.Header.Get("Authorization"),
-	}
-	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
-		authIn.PeerCertificates = r.TLS.PeerCertificates
+	info, sessionHeader, err := RequestInfoFromHTTP(r)
+	if err != nil {
+		writeJSON(w, httpStatusForPolicyError(err), map[string]string{"error": err.Error()})
+		return
 	}
 
-	sess, statusCode, err := b.authenticateSession(r.Header.Get("X-KubeClaw-Session"), authIn)
+	sess, statusCode, err := b.authenticateSession(sessionHeader, info.Auth)
 	if err != nil {
 		writeJSON(w, statusCode, map[string]string{"error": err.Error()})
 		return
 	}
 
-	reqInfo := HTTPRequestInfo{
-		Method:     r.Method,
-		Path:       r.URL.Path,
-		RawQuery:   r.URL.RawQuery,
-		Host:       r.Host,
-		Origin:     r.Header.Get("Origin"),
-		Auth:       authIn,
-		Upgrade:    r.Header.Get("Upgrade"),
-		Connection: r.Header.Get("Connection"),
-	}
-	if err := sess.evaluator.EvaluateHTTPRequest(r.Context(), reqInfo); err != nil {
+	d, err := sess.evaluator.evaluateHTTP(r.Context(), info)
+	if err != nil {
 		writeJSON(w, httpStatusForPolicyError(err), map[string]string{"error": err.Error()})
 		return
 	}
+	bc := sess.policy.BrowserContextID
 
-	switch {
-	case r.URL.Path == "/json/version":
-		info, err := b.upstream.Version(r.Context())
+	switch d.route {
+	case routeVersion:
+		ver, err := b.upstream.Version(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream cdp unavailable"})
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": msgUpstreamUnavailable})
 			return
 		}
 		// Never leak 127.0.0.1:9222 to callers.
-		info.WebSocketDebuggerURL = scrubDebuggerURL(info.WebSocketDebuggerURL, r.Host)
-		writeJSON(w, http.StatusOK, info)
+		ver.WebSocketDebuggerURL = scrubDebuggerURL(ver.WebSocketDebuggerURL, r.Host)
+		writeJSON(w, http.StatusOK, ver)
 
-	case r.URL.Path == "/json" || r.URL.Path == "/json/list":
-		targets, err := b.upstream.ListTargets(r.Context(), sess.policy.BrowserContextID)
+	case routeList:
+		targets, err := b.upstream.ListTargets(r.Context(), bc)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream cdp unavailable"})
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": msgUpstreamUnavailable})
 			return
 		}
 		out := make([]CDPTarget, 0, len(targets))
 		for _, t := range targets {
-			if t.BrowserContextID != sess.policy.BrowserContextID {
+			if t.BrowserContextID != bc || !isSafeTargetID(t.ID) {
 				continue
 			}
 			t.WebSocketDebuggerURL = scrubDebuggerURL(t.WebSocketDebuggerURL, r.Host)
@@ -227,34 +251,44 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, out)
 
-	case r.URL.Path == "/json/new":
-		targetURL := extractJSONNewURL(r.URL.RawQuery)
-		t, err := b.upstream.CreateTarget(r.Context(), sess.policy.BrowserContextID, targetURL)
+	case routeNew:
+		// d.targetURL is the canonical URL validated by policy; the raw query is never forwarded.
+		t, err := b.upstream.CreateTarget(r.Context(), bc, d.targetURL)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			writeUpstreamError(w, err)
+			return
+		}
+		if t.BrowserContextID != bc || !isSafeTargetID(t.ID) {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": msgUpstreamUnavailable})
 			return
 		}
 		t.WebSocketDebuggerURL = scrubDebuggerURL(t.WebSocketDebuggerURL, r.Host)
 		writeJSON(w, http.StatusOK, t)
 
-	case strings.HasPrefix(r.URL.Path, "/json/activate/"):
-		id := strings.TrimPrefix(r.URL.Path, "/json/activate/")
-		if err := b.upstream.ActivateTarget(r.Context(), sess.policy.BrowserContextID, id); err != nil {
-			writeJSON(w, httpStatusForUpstreamError(err), map[string]string{"error": err.Error()})
+	case routeActivate, routeClose:
+		if !b.ownsTarget(r.Context(), bc, d.targetID) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": msgTargetNotOwned})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "activated", "id": id})
-
-	case strings.HasPrefix(r.URL.Path, "/json/close/"):
-		id := strings.TrimPrefix(r.URL.Path, "/json/close/")
-		if err := b.upstream.CloseTarget(r.Context(), sess.policy.BrowserContextID, id); err != nil {
-			writeJSON(w, httpStatusForUpstreamError(err), map[string]string{"error": err.Error()})
+		op, status := b.upstream.ActivateTarget, "activated"
+		if d.route == routeClose {
+			op, status = b.upstream.CloseTarget, "closed"
+		}
+		if err := op(r.Context(), bc, d.targetID); err != nil {
+			writeUpstreamError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "closed", "id": id})
+		writeJSON(w, http.StatusOK, map[string]string{"status": status, "id": d.targetID})
 
-	case r.URL.Path == "/cdp":
+	case routeCDP:
 		b.handleCDPCommand(w, r, sess)
+
+	case routeDevtoolsPage, routeDevtoolsBrowser:
+		if d.route == routeDevtoolsPage && !b.ownsTarget(r.Context(), bc, d.targetID) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": msgTargetNotOwned})
+			return
+		}
+		b.handleWebSocket(w, r, sess, d)
 
 	default:
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "path denied"})
@@ -272,37 +306,41 @@ func (b *CDPBroker) handleCDPCommand(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 
-	if err := sess.evaluator.EvaluateCDPMessage(r.Context(), body); err != nil {
+	// Only the canonical command is forwarded; the raw body is discarded after this point.
+	cmd, err := sess.evaluator.CanonicalizeCDPCommand(r.Context(), body)
+	if err != nil {
 		writeJSON(w, httpStatusForPolicyError(err), map[string]string{"error": err.Error()})
 		return
 	}
-
-	var cmd CDPCommandRequest
-	if err := json.Unmarshal(body, &cmd); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed CDP command"})
+	if cmd.TargetID != "" && !b.ownsTarget(r.Context(), sess.policy.BrowserContextID, cmd.TargetID) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": msgTargetNotOwned})
 		return
 	}
-	// Reject cross-session top-level browserContextId override as well.
-	if cmd.BrowserContextID != "" && cmd.BrowserContextID != sess.policy.BrowserContextID {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-session browserContextId denied"})
-		return
-	}
-	if cmd.TargetID == "" && len(cmd.Params) > 0 {
-		var p struct {
-			TargetID string `json:"targetId"`
-		}
-		if json.Unmarshal(cmd.Params, &p) == nil && p.TargetID != "" {
-			cmd.TargetID = p.TargetID
-		}
-	}
-	cmd.BrowserContextID = sess.policy.BrowserContextID
 
 	resp, err := b.upstream.ExecuteCDP(r.Context(), sess.policy.BrowserContextID, cmd)
 	if err != nil {
-		writeJSON(w, httpStatusForUpstreamError(err), map[string]string{"error": err.Error()})
+		writeUpstreamError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// ownsTarget verifies at the broker (independently of the upstream) that targetID belongs to the
+// session's BrowserContext.
+func (b *CDPBroker) ownsTarget(ctx context.Context, browserContextID, targetID string) bool {
+	if targetID == "" || browserContextID == "" {
+		return false
+	}
+	targets, err := b.upstream.ListTargets(ctx, browserContextID)
+	if err != nil {
+		return false
+	}
+	for _, t := range targets {
+		if t.ID == targetID && t.BrowserContextID == browserContextID {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *CDPBroker) authenticateSession(requestedSession string, authIn AuthInput) (*sessionRuntime, int, error) {
@@ -333,7 +371,8 @@ func (b *CDPBroker) authenticateSession(requestedSession string, authIn AuthInpu
 		return rt, http.StatusOK, nil
 	}
 
-	// No explicit X-KubeClaw-Session header: match the single session whose credentials validate.
+	// No explicit X-KubeClaw-Session header: credentials are unique per session (enforced by
+	// NewCDPBroker), so at most one session can match.
 	var lastErr error
 	for _, rt := range b.sessions {
 		if err := rt.evaluator.ValidateAuth(authIn); err == nil {
@@ -361,16 +400,16 @@ func validateLoopbackUpstream(raw string) error {
 }
 
 func scrubDebuggerURL(rawURL, brokerHost string) string {
-	if rawURL == "" {
-		return ""
-	}
 	u, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || u.Scheme != "ws" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return ""
 	}
-	u.Scheme = "wss"
-	u.Host = brokerHost
-	return u.String()
+	parts, err := validateBrokerPath(u.Path, u.EscapedPath())
+	if err != nil || len(parts) != 3 || parts[0] != "devtools" ||
+		(parts[1] != "browser" && parts[1] != "page") || !isSafeTargetID(parts[2]) {
+		return ""
+	}
+	return (&url.URL{Scheme: "wss", Host: brokerHost, Path: u.Path}).String()
 }
 
 func httpStatusForPolicyError(err error) int {
@@ -406,12 +445,26 @@ type Cookie struct {
 	Path   string `json:"path,omitempty"`
 }
 
-// FakeCDPUpstream is a thread-safe in-memory CDPUpstream modeling isolated per-session
-// BrowserContexts, target lists, and isolated cookie jars for deterministic NT-11 testing.
+// writeUpstreamError maps upstream failures to a status code with a generic message only.
+func writeUpstreamError(w http.ResponseWriter, err error) {
+	status := httpStatusForUpstreamError(err)
+	msg := msgUpstreamUnavailable
+	if status == http.StatusForbidden {
+		msg = msgTargetNotOwned
+	}
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// FakeCDPUpstream is a thread-safe in-memory CDPUpstream modeling Chromium semantics for
+// deterministic NT-11 testing. It is deliberately faithful where the broker's safety depends on it:
+//   - params are decoded with the same strict, exact-case decoder (no case-insensitive struct decoding);
+//   - context-scoped commands (Target.createTarget, Storage.*) use params.browserContextId and fall
+//     back to Chromium's shared DEFAULT context ("") when it is omitted;
+//   - target-scoped commands act on the routed target's own BrowserContext.
 type FakeCDPUpstream struct {
 	mu      sync.RWMutex
 	targets map[string]CDPTarget
-	cookies map[string][]Cookie // browserContextID -> cookies
+	cookies map[string][]Cookie // browserContextID ("" = default context) -> cookies
 	seq     int
 }
 
@@ -423,6 +476,26 @@ func NewFakeCDPUpstream() *FakeCDPUpstream {
 		targets: make(map[string]CDPTarget),
 		cookies: make(map[string][]Cookie),
 	}
+}
+
+// SeedCookie stores a cookie directly in browserContextID ("" = Chromium default context).
+func (f *FakeCDPUpstream) SeedCookie(browserContextID string, c Cookie) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cookies[browserContextID] = append(f.cookies[browserContextID], c)
+}
+
+// TargetsInContext returns the targets currently bound to browserContextID ("" = default context).
+func (f *FakeCDPUpstream) TargetsInContext(browserContextID string) []CDPTarget {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var out []CDPTarget
+	for _, t := range f.targets {
+		if t.BrowserContextID == browserContextID {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // Version returns simulated Chromium 159 version info pointing at loopback 127.0.0.1:9222
@@ -437,23 +510,12 @@ func (f *FakeCDPUpstream) Version(ctx context.Context) (CDPVersionInfo, error) {
 
 // ListTargets returns only targets belonging to browserContextID.
 func (f *FakeCDPUpstream) ListTargets(ctx context.Context, browserContextID string) ([]CDPTarget, error) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	var out []CDPTarget
-	for _, t := range f.targets {
-		if t.BrowserContextID == browserContextID {
-			out = append(out, t)
-		}
-	}
-	return out, nil
+	return f.TargetsInContext(browserContextID), nil
 }
 
-// CreateTarget creates a new target bound strictly to browserContextID.
-func (f *FakeCDPUpstream) CreateTarget(ctx context.Context, browserContextID, targetURL string) (CDPTarget, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *FakeCDPUpstream) newTargetLocked(browserContextID, targetURL string) CDPTarget {
 	f.seq++
-	id := fmt.Sprintf("target-%s-%d", browserContextID, f.seq)
+	id := fmt.Sprintf("target-%d", f.seq)
 	t := CDPTarget{
 		ID:                   id,
 		Type:                 "page",
@@ -462,7 +524,14 @@ func (f *FakeCDPUpstream) CreateTarget(ctx context.Context, browserContextID, ta
 		WebSocketDebuggerURL: fmt.Sprintf("ws://%s:%d/devtools/page/%s", RawCDPAddress, RawCDPPort, id),
 	}
 	f.targets[id] = t
-	return t, nil
+	return t
+}
+
+// CreateTarget creates a new target bound strictly to browserContextID.
+func (f *FakeCDPUpstream) CreateTarget(ctx context.Context, browserContextID, targetURL string) (CDPTarget, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.newTargetLocked(browserContextID, targetURL), nil
 }
 
 // ActivateTarget activates targetID only if owned by browserContextID.
@@ -488,73 +557,117 @@ func (f *FakeCDPUpstream) CloseTarget(ctx context.Context, browserContextID, tar
 	return nil
 }
 
-// ExecuteCDP executes a broker-validated CDP command strictly within browserContextID.
+func decodeFakeCookie(v any) (Cookie, bool) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return Cookie{}, false
+	}
+	c := Cookie{}
+	c.Name, _ = m["name"].(string)
+	c.Value, _ = m["value"].(string)
+	c.Domain, _ = m["domain"].(string)
+	c.Path, _ = m["path"].(string)
+	return c, c.Name != ""
+}
+
+// ExecuteCDP executes a CDP command. Target routing (req.TargetID) is verified against
+// browserContextID, modelling the upstream adapter's attach step.
 func (f *FakeCDPUpstream) ExecuteCDP(ctx context.Context, browserContextID string, req CDPCommandRequest) (CDPCommandResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	params := map[string]any{}
+	if len(req.Params) > 0 {
+		p, err := decodeStrictJSONObject(req.Params)
+		if err != nil {
+			return CDPCommandResponse{ID: req.ID, Error: &CDPRPCError{Code: -32700, Message: "invalid params JSON"}}, nil
+		}
+		params = p
+	}
+
+	var routed CDPTarget
 	if req.TargetID != "" {
 		t, ok := f.targets[req.TargetID]
 		if !ok || t.BrowserContextID != browserContextID {
 			return CDPCommandResponse{}, fmt.Errorf("%w: target %q not owned by session BrowserContext", ErrBrokerForbidden, req.TargetID)
 		}
+		routed = t
 	}
-
-	switch strings.ToLower(req.Method) {
-	case "target.createtarget":
-		var params struct {
-			URL string `json:"url"`
-		}
-		_ = json.Unmarshal(req.Params, &params)
-		f.seq++
-		id := fmt.Sprintf("target-%s-%d", browserContextID, f.seq)
-		f.targets[id] = CDPTarget{
-			ID:                   id,
-			Type:                 "page",
-			URL:                  params.URL,
-			BrowserContextID:     browserContextID,
-			WebSocketDebuggerURL: fmt.Sprintf("ws://%s:%d/devtools/page/%s", RawCDPAddress, RawCDPPort, id),
-		}
-		res, _ := json.Marshal(map[string]string{"targetId": id, "browserContextId": browserContextID})
+	ok := func(v any) (CDPCommandResponse, error) {
+		res, _ := json.Marshal(v)
 		return CDPCommandResponse{ID: req.ID, Result: res}, nil
+	}
+	needTarget := func() (CDPCommandResponse, error) {
+		return CDPCommandResponse{ID: req.ID, Error: &CDPRPCError{Code: -32000, Message: "command requires a page target"}}, nil
+	}
+	// Chromium semantics: an omitted browserContextId means the shared default context.
+	paramContext, _ := params["browserContextId"].(string)
 
-	case "page.navigate":
-		var params struct {
-			URL string `json:"url"`
-		}
-		_ = json.Unmarshal(req.Params, &params)
-		if req.TargetID != "" {
-			t := f.targets[req.TargetID]
-			t.URL = params.URL
-			f.targets[req.TargetID] = t
-		}
-		res, _ := json.Marshal(map[string]string{"frameId": "frame-1", "url": params.URL})
-		return CDPCommandResponse{ID: req.ID, Result: res}, nil
+	switch req.Method {
+	case "Target.createTarget":
+		u, _ := params["url"].(string)
+		t := f.newTargetLocked(paramContext, u)
+		return ok(map[string]string{"targetId": t.ID})
 
-	case "network.setcookie":
-		var c Cookie
-		if err := json.Unmarshal(req.Params, &c); err != nil {
+	case "Target.closeTarget":
+		id, _ := params["targetId"].(string)
+		delete(f.targets, id)
+		return ok(map[string]bool{"success": true})
+
+	case "Page.navigate":
+		if req.TargetID == "" {
+			return needTarget()
+		}
+		u, _ := params["url"].(string)
+		routed.URL = u
+		f.targets[routed.ID] = routed
+		return ok(map[string]string{"frameId": "frame-" + routed.ID})
+
+	case "Network.setCookie":
+		if req.TargetID == "" {
+			return needTarget()
+		}
+		c, valid := decodeFakeCookie(params)
+		if !valid {
 			return CDPCommandResponse{ID: req.ID, Error: &CDPRPCError{Code: -32602, Message: "invalid cookie params"}}, nil
 		}
-		f.cookies[browserContextID] = append(f.cookies[browserContextID], c)
-		res, _ := json.Marshal(map[string]bool{"success": true})
-		return CDPCommandResponse{ID: req.ID, Result: res}, nil
+		f.cookies[routed.BrowserContextID] = append(f.cookies[routed.BrowserContextID], c)
+		return ok(map[string]bool{"success": true})
 
-	case "network.getallcookies", "network.getcookies", "storage.getcookies":
-		// Strictly scoped to browserContextID — never leaks another session's cookies.
-		jar := slices.Clone(f.cookies[browserContextID])
-		if jar == nil {
-			jar = []Cookie{}
+	case "Network.getCookies":
+		if req.TargetID == "" {
+			return needTarget()
 		}
-		res, _ := json.Marshal(map[string]any{"cookies": jar})
-		return CDPCommandResponse{ID: req.ID, Result: res}, nil
+		return ok(map[string]any{"cookies": cookieJar(f.cookies[routed.BrowserContextID])})
 
-	case "runtime.evaluate":
-		res, _ := json.Marshal(map[string]any{"result": map[string]any{"type": "string", "value": "ok"}})
-		return CDPCommandResponse{ID: req.ID, Result: res}, nil
+	case "Storage.setCookies":
+		arr, _ := params["cookies"].([]any)
+		for _, v := range arr {
+			if c, valid := decodeFakeCookie(v); valid {
+				f.cookies[paramContext] = append(f.cookies[paramContext], c)
+			}
+		}
+		return ok(map[string]any{})
+
+	case "Storage.getCookies":
+		return ok(map[string]any{"cookies": cookieJar(f.cookies[paramContext])})
+
+	case "Storage.clearCookies":
+		delete(f.cookies, paramContext)
+		return ok(map[string]any{})
+
+	case "Runtime.evaluate":
+		return ok(map[string]any{"result": map[string]any{"type": "string", "value": "ok"}})
 
 	default:
-		res, _ := json.Marshal(map[string]any{"ok": true})
-		return CDPCommandResponse{ID: req.ID, Result: res}, nil
+		return ok(map[string]any{})
 	}
+}
+
+func cookieJar(in []Cookie) []Cookie {
+	out := slices.Clone(in)
+	if out == nil {
+		out = []Cookie{}
+	}
+	return out
 }

@@ -36,6 +36,9 @@ const (
 	// GVisorRuntimeClassName is the mandatory Kubernetes RuntimeClass for alternative Pod topology.
 	GVisorRuntimeClassName = "gvisor"
 
+	// GVisorRuntimeHandler is the only RuntimeClass handler accepted for the browser sandbox (never runc).
+	GVisorRuntimeHandler = "runsc"
+
 	// HeadlessShellBinary invokes Chromium directly, bypassing /headless-shell/run.sh which
 	// hardcodes --no-sandbox and socat 0.0.0.0:9222 (W0-P08 / NT-10).
 	HeadlessShellBinary = "/headless-shell/headless-shell"
@@ -48,6 +51,10 @@ const (
 
 	// RawCDPPort is Chromium's internal loopback CDP port (never exposed outside the sandbox).
 	RawCDPPort int32 = 9222
+
+	// ChromiumRemoteAllowOrigin is the single exact --remote-allow-origins value (the loopback DevTools
+	// origin used by the in-sandbox broker). Wildcards or any other origin are forbidden (NT-10).
+	ChromiumRemoteAllowOrigin = "http://127.0.0.1:9222"
 
 	// BrokerPort is the authenticated, policy-filtering CDP Broker listener port (ADR-012 / C-08).
 	BrokerPort int32 = 9443

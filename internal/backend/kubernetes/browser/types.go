@@ -132,23 +132,23 @@ type BrowserRuntimeProbe interface {
 // It never fabricates live cluster proof results: C-08 live proof in an ateworker-gvisor ActorTemplate
 // is explicitly reported as deferred to W4-P10 until live cluster execution completes.
 type CapabilityReport struct {
-	Supported                  bool
-	PreferredTopology          Topology
-	ActiveTopology             Topology
-	SandboxVerified            bool
-	SeparateSandbox            bool
-	WithoutNoSandbox           bool
-	FallbackRuncAllowed        bool
-	SilentNoSandboxAllowed     bool
-	BrokerPort                 int32
-	RawCDPExposed              bool
-	AtenetEgressRouting        bool
-	LiveC08ProofStatus         string
-	LiveC08ProofNote           string
-	Reason                     string
-	Remediation                string
-	Checks                     []backend.PreflightCheck
-	CheckedAt                  time.Time
+	Supported              bool
+	PreferredTopology      Topology
+	ActiveTopology         Topology
+	SandboxVerified        bool
+	SeparateSandbox        bool
+	WithoutNoSandbox       bool
+	FallbackRuncAllowed    bool
+	SilentNoSandboxAllowed bool
+	BrokerPort             int32
+	RawCDPExposed          bool
+	AtenetEgressRouting    bool
+	LiveC08ProofStatus     string
+	LiveC08ProofNote       string
+	Reason                 string
+	Remediation            string
+	Checks                 []backend.PreflightCheck
+	CheckedAt              time.Time
 }
 
 // BrowserEgressRule represents a compiled default-deny outbound allow rule for the browser sandbox.
@@ -266,10 +266,10 @@ type CompiledBrowser struct {
 	Session  SessionSpec
 
 	// Preferred Agent Substrate Actor topology resources (non-nil iff Enabled && Topology==TopologySubstrateActor).
-	Atespace           *substrate.Atespace
-	WorkerPool         *substrate.WorkerPool
-	ActorTemplate      *BrowserActorTemplate
-	Actor              *BrowserActor
+	Atespace            *substrate.Atespace
+	WorkerPool          *substrate.WorkerPool
+	ActorTemplate       *BrowserActorTemplate
+	Actor               *BrowserActor
 	WorkerNetworkPolicy *networkingv1.NetworkPolicy
 
 	// Alternative RuntimeClass:gvisor Pod topology resources (non-nil iff Enabled && Topology==TopologyRuntimeClassPod).
@@ -316,10 +316,10 @@ type ClientCall struct {
 
 // FakeBrowserClient is a thread-safe in-memory BrowserClient enforcing NT-10 audit invariants.
 type FakeBrowserClient struct {
-	mu      sync.RWMutex
-	specs   map[string]*CompiledBrowser
-	status  map[string]BrowserStatus
-	calls   []ClientCall
+	mu        sync.RWMutex
+	specs     map[string]*CompiledBrowser
+	status    map[string]BrowserStatus
+	calls     []ClientCall
 	ApplyErr  error
 	DeleteErr error
 	StatusErr error

@@ -4,10 +4,11 @@ import (
 	"context"
 	"crypto/subtle"
 	"crypto/x509"
-	"encoding/json"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -39,6 +40,7 @@ var (
 
 	spiffeTrustDomainLabelRegex = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	spiffePathSegmentRegex      = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	dnsHostnameRegex            = regexp.MustCompile(`^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$`)
 )
 
 var allowedHTTPSchemes = map[string]struct{}{
@@ -64,46 +66,40 @@ var blockedURLSchemes = map[string]struct{}{
 	"gopher":           {},
 }
 
-var deniedCDPMethods = map[string]string{
-	"dom.setfileinputfiles":                 "DOM.setFileInputFiles is blocked (prevents sandbox/host file exfiltration)",
-	"browser.setdownloadbehavior":           "Browser.setDownloadBehavior is blocked (prevents arbitrary filesystem writes)",
-	"page.setdownloadbehavior":              "Page.setDownloadBehavior is blocked (prevents arbitrary filesystem writes)",
-	"security.setignorecertificateerrors":   "Security.setIgnoreCertificateErrors is blocked (TLS verification cannot be disabled)",
-	"security.setoverridecertificateerrors": "Security.setOverrideCertificateErrors is blocked (TLS verification cannot be disabled)",
-	"browser.close":                         "Browser.close is blocked (sessions cannot terminate the shared browser daemon)",
-	"browser.crash":                         "Browser.crash is blocked (DoS protection)",
-	"browser.crashgpuprocess":               "Browser.crashGpuProcess is blocked (DoS protection)",
-	"target.createbrowsercontext":           "Target.createBrowserContext is blocked (BrowserContexts are broker-managed per session)",
-	"target.getbrowsercontexts":             "Target.getBrowserContexts is blocked (prevents cross-session enumeration)",
-	"target.disposebrowsercontext":          "Target.disposeBrowserContext is blocked (BrowserContext lifecycle is broker-managed)",
-}
-
 var blockedIPv4Prefixes = mustParsePrefixes(
-	"0.0.0.0/8",      // Unspecified ("this network")
-	"10.0.0.0/8",     // RFC 1918 private
-	"100.64.0.0/10",  // CGNAT (RFC 6598)
-	"127.0.0.0/8",    // Loopback
-	"169.254.0.0/16", // Link-local & cloud metadata (169.254.169.254)
-	"172.16.0.0/12",  // RFC 1918 private
-	"192.0.0.0/24",   // IETF protocol assignments
-	"192.168.0.0/16", // RFC 1918 private
-	"198.18.0.0/15",  // Benchmarking
-	"224.0.0.0/4",    // Multicast
-	"240.0.0.0/4",    // Reserved / broadcast
+	"0.0.0.0/8",       // Unspecified ("this network")
+	"10.0.0.0/8",      // RFC 1918 private
+	"100.64.0.0/10",   // CGNAT (RFC 6598)
+	"127.0.0.0/8",     // Loopback
+	"169.254.0.0/16",  // Link-local & cloud metadata (169.254.169.254)
+	"172.16.0.0/12",   // RFC 1918 private
+	"192.0.0.0/24",    // IETF protocol assignments
+	"192.0.2.0/24",    // TEST-NET-1
+	"192.88.99.0/24",  // Deprecated 6to4 relay anycast
+	"192.168.0.0/16",  // RFC 1918 private
+	"198.18.0.0/15",   // Benchmarking
+	"198.51.100.0/24", // TEST-NET-2
+	"203.0.113.0/24",  // TEST-NET-3
+	"224.0.0.0/4",     // Multicast
+	"240.0.0.0/4",     // Reserved / broadcast
 )
 
 var blockedIPv6Prefixes = mustParsePrefixes(
-	"::/128",         // Unspecified
-	"::1/128",        // Loopback
-	"::ffff:0:0/96",  // IPv4-mapped IPv6 (also unmapped explicitly)
-	"::/96",          // Deprecated IPv4-compatible IPv6
-	"64:ff9b::/96",   // NAT64 well-known prefix
-	"64:ff9b:1::/48", // NAT64 local-use
-	"100::/64",       // Discard-only
-	"2002::/16",      // 6to4
-	"fc00::/7",       // IPv6 ULA
-	"fe80::/10",      // Link-local
-	"ff00::/8",       // Multicast
+	"::/128",          // Unspecified
+	"::1/128",         // Loopback
+	"::ffff:0:0/96",   // IPv4-mapped IPv6 (also unmapped explicitly)
+	"::ffff:0:0:0/96", // IPv4-translated IPv6 (RFC 2765 / SIIT)
+	"::/96",           // Deprecated IPv4-compatible IPv6
+	"64:ff9b::/96",    // NAT64 well-known prefix
+	"64:ff9b:1::/48",  // NAT64 local-use
+	"100::/64",        // Discard-only
+	"2001::/32",       // Teredo (embeds IPv4)
+	"2001:db8::/32",   // Documentation
+	"2002::/16",       // 6to4 (embeds IPv4)
+	"fc00::/7",        // IPv6 ULA
+	"fe80::/10",       // Link-local
+	"fec0::/10",       // Deprecated site-local
+	"ff00::/8",        // Multicast
 )
 
 func mustParsePrefixes(cidrs ...string) []netip.Prefix {
@@ -119,7 +115,7 @@ type HostResolver interface {
 	LookupIPs(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
-// NetHostResolver uses Go's standard DNS resolver.
+// NetHostResolver uses Go's standard DNS resolver. It is the default when BrokerPolicy.Resolver is nil.
 type NetHostResolver struct{}
 
 // LookupIPs resolves host via net.DefaultResolver.
@@ -130,7 +126,7 @@ func (NetHostResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr
 // SessionAuth configures per-session authentication credentials for the :9443 CDP Broker.
 // At least one of AllowedSPIFFEID or BearerToken MUST be configured (fail-closed).
 type SessionAuth struct {
-	// AllowedSPIFFEID authorizes mTLS client certificates carrying this exact URI SAN.
+	// AllowedSPIFFEID authorizes mTLS client certificates carrying this exact (single) URI SAN.
 	AllowedSPIFFEID string
 
 	// BearerToken authorizes short-lived per-session HTTP Bearer tokens (constant-time compare).
@@ -141,19 +137,22 @@ type SessionAuth struct {
 }
 
 // BrokerPolicy configures fail-closed authentication, Host/Origin validation, URL scheme/SSRF
-// filtering, CDP method denylisting, and BrowserContext isolation for a single session.
+// filtering, CDP method allowlisting, and BrowserContext isolation for a single session.
 type BrokerPolicy struct {
-	SessionID               string
-	BrowserContextID        string
-	UserDataDir             string
-	Auth                    SessionAuth
-	AllowedHosts            []string
-	AllowedOrigins          []string
-	RequireOrigin           bool
-	AllowedTargetHosts      []string
-	BlockedTargetHosts      []string
-	Resolver                HostResolver
-	Now                     func() time.Time
+	SessionID        string
+	BrowserContextID string
+	UserDataDir      string
+	Auth             SessionAuth
+	AllowedHosts     []string
+	AllowedOrigins   []string
+	RequireOrigin    bool
+	// AllowedTargetHosts mirrors spec.network.allow hosts. Empty means default-deny: no navigation
+	// or target creation is permitted at all.
+	AllowedTargetHosts []string
+	BlockedTargetHosts []string
+	// Resolver resolves target hostnames for SSRF checks. Nil defaults to NetHostResolver{}.
+	Resolver HostResolver
+	Now      func() time.Time
 }
 
 // AuthInput carries presented credentials from an incoming HTTP/TLS request.
@@ -164,15 +163,88 @@ type AuthInput struct {
 }
 
 // HTTPRequestInfo describes an incoming HTTP or WebSocket upgrade request to the CDP Broker.
+// Multi-valued headers are carried as slices so policy can reject ambiguity instead of picking one.
 type HTTPRequestInfo struct {
-	Method     string
-	Path       string
-	RawQuery   string
-	Host       string
-	Origin     string
-	Auth       AuthInput
-	Upgrade    string
-	Connection string
+	Method string
+	// Path is the decoded request path. EscapedPath, when set, is the on-the-wire path and MUST equal
+	// Path (percent-encoded paths are rejected to avoid decode differentials).
+	Path                string
+	EscapedPath         string
+	RawQuery            string
+	Host                string
+	Origin              string
+	Auth                AuthInput
+	Upgrade             []string
+	Connection          []string
+	SecWebSocketKey     string
+	SecWebSocketVersion string
+}
+
+// RequestInfoFromHTTP extracts HTTPRequestInfo from r, rejecting multi-valued Origin, Authorization,
+// X-KubeClaw-Session, Sec-WebSocket-Key and Sec-WebSocket-Version headers. It returns the single
+// X-KubeClaw-Session value.
+func RequestInfoFromHTTP(r *http.Request) (HTTPRequestInfo, string, error) {
+	single := func(name string) (string, error) {
+		vals := r.Header.Values(name)
+		if len(vals) > 1 {
+			return "", fmt.Errorf("%w: multiple %s headers are forbidden", ErrBrokerForbidden, name)
+		}
+		if len(vals) == 0 {
+			return "", nil
+		}
+		return vals[0], nil
+	}
+	info := HTTPRequestInfo{
+		Method:      r.Method,
+		Path:        r.URL.Path,
+		EscapedPath: r.URL.EscapedPath(),
+		RawQuery:    r.URL.RawQuery,
+		Host:        r.Host,
+		Upgrade:     r.Header.Values("Upgrade"),
+		Connection:  r.Header.Values("Connection"),
+	}
+	var err error
+	if info.Origin, err = single("Origin"); err != nil {
+		return HTTPRequestInfo{}, "", err
+	}
+	if info.Auth.Authorization, err = single("Authorization"); err != nil {
+		return HTTPRequestInfo{}, "", err
+	}
+	if info.SecWebSocketKey, err = single("Sec-WebSocket-Key"); err != nil {
+		return HTTPRequestInfo{}, "", err
+	}
+	if info.SecWebSocketVersion, err = single("Sec-WebSocket-Version"); err != nil {
+		return HTTPRequestInfo{}, "", err
+	}
+	sessionHeader, err := single("X-KubeClaw-Session")
+	if err != nil {
+		return HTTPRequestInfo{}, "", err
+	}
+	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
+		info.Auth.PeerCertificates = r.TLS.PeerCertificates
+	}
+	return info, sessionHeader, nil
+}
+
+// brokerRoute identifies the single endpoint an evaluated request is permitted to reach.
+type brokerRoute int
+
+const (
+	routeVersion brokerRoute = iota + 1
+	routeList
+	routeNew
+	routeActivate
+	routeClose
+	routeCDP
+	routeDevtoolsPage
+	routeDevtoolsBrowser
+)
+
+// httpDecision is the canonical result of HTTP policy evaluation. ServeHTTP forwards only these values.
+type httpDecision struct {
+	route     brokerRoute
+	targetID  string
+	targetURL string
 }
 
 // BrokerEvaluator enforces fail-closed :9443 CDP Broker policy in pure testable Go.
@@ -181,6 +253,7 @@ type BrokerEvaluator struct {
 	allowedHosts   map[string]struct{}
 	allowedOrigins map[string]struct{}
 	blockedHosts   map[string]struct{}
+	resolver       HostResolver
 	now            func() time.Time
 }
 
@@ -201,58 +274,42 @@ func NewBrokerEvaluator(policy BrokerPolicy) (*BrokerEvaluator, error) {
 			return nil, err
 		}
 	}
+	if hasBearer && (policy.Auth.BearerToken != strings.TrimSpace(policy.Auth.BearerToken) || strings.ContainsAny(policy.Auth.BearerToken, " \t\r\n")) {
+		return nil, policyConfigError("bearer token must not contain whitespace", "use an opaque token without whitespace")
+	}
 
 	if len(policy.AllowedHosts) == 0 {
-		return nil, backend.NewError(
-			intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
-			"cdp broker requires explicit AllowedHosts (never allow arbitrary Host headers)",
-			"configure exact broker host:9443 allowlist",
-			intent.ErrValidation,
-		)
+		return nil, policyConfigError("cdp broker requires explicit AllowedHosts (never allow arbitrary Host headers)", "configure exact broker host:9443 allowlist")
 	}
 	hostSet := make(map[string]struct{}, len(policy.AllowedHosts))
 	for _, h := range policy.AllowedHosts {
-		norm := strings.ToLower(strings.TrimSpace(h))
-		if norm == "" || strings.Contains(norm, "*") {
-			return nil, backend.NewError(
-				intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
-				fmt.Sprintf("invalid AllowedHost %q in CDP broker policy", h),
-				"use explicit host:port entries without wildcards",
-				intent.ErrValidation,
-			)
+		norm := strings.ToLower(h)
+		if norm == "" || norm != strings.TrimSpace(norm) || strings.Contains(norm, "*") {
+			return nil, policyConfigError(fmt.Sprintf("invalid AllowedHost %q in CDP broker policy", h), "use explicit host:port entries without wildcards")
 		}
 		if strings.HasSuffix(norm, fmt.Sprintf(":%d", RawCDPPort)) {
-			return nil, backend.NewError(
-				intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
-				fmt.Sprintf("raw CDP port %d must not be listed in broker AllowedHosts (%q)", RawCDPPort, h),
-				"bind broker exclusively to port 9443",
-				intent.ErrValidation,
-			)
+			return nil, policyConfigError(fmt.Sprintf("raw CDP port %d must not be listed in broker AllowedHosts (%q)", RawCDPPort, h), "bind broker exclusively to port 9443")
 		}
 		hostSet[norm] = struct{}{}
 	}
 
 	originSet := make(map[string]struct{}, len(policy.AllowedOrigins))
 	for _, o := range policy.AllowedOrigins {
-		norm := strings.ToLower(strings.TrimSpace(o))
-		if norm == "" || strings.Contains(norm, "*") {
-			return nil, backend.NewError(
-				intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
-				fmt.Sprintf("wildcard or empty AllowedOrigin %q is forbidden in CDP broker policy", o),
-				"specify exact http(s)://host[:port] origins",
-				intent.ErrValidation,
-			)
+		norm, err := canonicalOrigin(o)
+		if err != nil {
+			return nil, policyConfigError(fmt.Sprintf("invalid AllowedOrigin %q in CDP broker policy: %v", o, err), "use exact http(s)://host[:port] origins without path, query, fragment, userinfo or wildcards")
 		}
-		u, err := url.Parse(norm)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-			return nil, backend.NewError(
-				intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
-				fmt.Sprintf("invalid AllowedOrigin %q in CDP broker policy", o),
-				"use exact http:// or https:// origins without userinfo",
-				intent.ErrValidation,
-			)
+		originSet[norm] = struct{}{}
+	}
+
+	for _, th := range policy.AllowedTargetHosts {
+		norm := strings.ToLower(strings.TrimSuffix(th, "."))
+		bare := strings.TrimPrefix(norm, "*.")
+		if norm == "" || norm == "*" || bare == "" || strings.Contains(bare, "*") || !dnsHostnameRegex.MatchString(bare) {
+			if _, ipErr := netip.ParseAddr(norm); ipErr != nil {
+				return nil, policyConfigError(fmt.Sprintf("invalid AllowedTargetHost %q", th), "use explicit FQDNs or single-label *.domain entries (never bare '*')")
+			}
 		}
-		originSet[strings.ToLower(u.Scheme)+"://"+strings.ToLower(u.Host)] = struct{}{}
 	}
 
 	blockedHostSet := make(map[string]struct{}, len(policy.BlockedTargetHosts))
@@ -266,14 +323,57 @@ func NewBrokerEvaluator(policy BrokerPolicy) (*BrokerEvaluator, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	resolver := policy.Resolver
+	if resolver == nil {
+		// Fail closed: DNS SSRF checks are never silently skipped.
+		resolver = NetHostResolver{}
+	}
 
 	return &BrokerEvaluator{
 		policy:         policy,
 		allowedHosts:   hostSet,
 		allowedOrigins: originSet,
 		blockedHosts:   blockedHostSet,
+		resolver:       resolver,
 		now:            nowFn,
 	}, nil
+}
+
+func policyConfigError(msg, remediation string) error {
+	return backend.NewError(
+		intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
+		msg, remediation, intent.ErrValidation,
+	)
+}
+
+// canonicalOrigin parses an Origin value strictly: http(s) scheme, non-empty host, and NOTHING else
+// (no path, query, fragment, userinfo, wildcard or surrounding whitespace).
+func canonicalOrigin(raw string) (string, error) {
+	if raw == "" || raw != strings.TrimSpace(raw) {
+		return "", errors.New("empty or whitespace-padded origin")
+	}
+	if strings.Contains(raw, "*") {
+		return "", errors.New("wildcard origin")
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] <= 0x20 || raw[i] >= 0x7f {
+			return "", errors.New("origin contains control, space or non-ASCII characters")
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" || u.User != nil || u.Opaque != "" ||
+		u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+		return "", errors.New("origin must be exactly scheme://host[:port]")
+	}
+	norm := scheme + "://" + strings.ToLower(u.Host)
+	if !strings.EqualFold(raw, norm) {
+		return "", errors.New("origin is not in canonical scheme://host[:port] form")
+	}
+	return norm, nil
 }
 
 // ValidateAuth validates per-session SPIFFE mTLS identity or constant-time short-lived Bearer token.
@@ -281,7 +381,10 @@ func NewBrokerEvaluator(policy BrokerPolicy) (*BrokerEvaluator, error) {
 // ErrBrokerForbidden (403) when a valid SPIFFE identity belongs to a different session/tenant.
 func (e *BrokerEvaluator) ValidateAuth(in AuthInput) error {
 	// 1. Check SPIFFE mTLS identity if presented.
-	presentedSPIFFE, spiffePresent := extractSPIFFEID(in)
+	presentedSPIFFE, spiffePresent, err := extractSPIFFEID(in)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrBrokerUnauthorized, err)
+	}
 	if spiffePresent {
 		if strings.TrimSpace(e.policy.Auth.AllowedSPIFFEID) == "" {
 			return fmt.Errorf("%w: mTLS SPIFFE auth not enabled for session", ErrBrokerForbidden)
@@ -295,21 +398,17 @@ func (e *BrokerEvaluator) ValidateAuth(in AuthInput) error {
 		return nil
 	}
 
-	// 2. Check Bearer token if presented.
-	rawAuth := strings.TrimSpace(in.Authorization)
+	// 2. Check Bearer token if presented. Exact "Bearer <token>" form only.
+	rawAuth := in.Authorization
 	if rawAuth == "" {
 		return fmt.Errorf("%w: missing per-session mTLS identity or Bearer token", ErrBrokerUnauthorized)
 	}
 	if strings.TrimSpace(e.policy.Auth.BearerToken) == "" {
 		return fmt.Errorf("%w: bearer auth not enabled for session (mTLS SPIFFE required)", ErrBrokerUnauthorized)
 	}
-	parts := strings.SplitN(rawAuth, " ", 2)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+	scheme, presented, found := strings.Cut(rawAuth, " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") || presented == "" || strings.ContainsAny(presented, " \t\r\n,") {
 		return fmt.Errorf("%w: malformed Authorization header", ErrBrokerUnauthorized)
-	}
-	presented := strings.TrimSpace(parts[1])
-	if presented == "" {
-		return fmt.Errorf("%w: empty Bearer token", ErrBrokerUnauthorized)
 	}
 	if !e.policy.Auth.TokenExpiresAt.IsZero() && !e.now().Before(e.policy.Auth.TokenExpiresAt) {
 		return fmt.Errorf("%w: session bearer token expired", ErrBrokerUnauthorized)
@@ -322,270 +421,379 @@ func (e *BrokerEvaluator) ValidateAuth(in AuthInput) error {
 
 // ValidateHostHeader enforces strict Host header allowlisting (blocks DNS rebinding & Pod-IP bypass).
 func (e *BrokerEvaluator) ValidateHostHeader(host string) error {
-	norm := strings.ToLower(strings.TrimSpace(host))
-	if norm == "" {
+	if host == "" {
 		return fmt.Errorf("%w: missing Host header", ErrBrokerForbidden)
 	}
-	if _, ok := e.allowedHosts[norm]; !ok {
+	if _, ok := e.allowedHosts[strings.ToLower(host)]; !ok {
 		return fmt.Errorf("%w: Host header %q is not in broker allowlist", ErrBrokerForbidden, host)
 	}
 	return nil
 }
 
-// ValidateOriginHeader rejects unauthorized or wildcard Origin headers.
+// ValidateOriginHeader rejects unauthorized, wildcard, or non-canonical Origin headers.
 func (e *BrokerEvaluator) ValidateOriginHeader(origin string) error {
-	trimmed := strings.TrimSpace(origin)
-	if trimmed == "" {
+	if origin == "" {
 		if e.policy.RequireOrigin {
 			return fmt.Errorf("%w: Origin header is required", ErrBrokerForbidden)
 		}
 		return nil
 	}
-	if strings.Contains(trimmed, "*") {
-		return fmt.Errorf("%w: wildcard Origin %q is forbidden", ErrBrokerForbidden, origin)
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return fmt.Errorf("%w: invalid Origin %q", ErrBrokerForbidden, origin)
+	norm, err := canonicalOrigin(origin)
+	if err != nil {
+		return fmt.Errorf("%w: invalid Origin %q: %v", ErrBrokerForbidden, origin, err)
 	}
 	if len(e.allowedOrigins) == 0 {
 		return fmt.Errorf("%w: Origin %q rejected because no allowed origins are configured", ErrBrokerForbidden, origin)
 	}
-	normalized := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
-	if _, ok := e.allowedOrigins[normalized]; !ok {
+	if _, ok := e.allowedOrigins[norm]; !ok {
 		return fmt.Errorf("%w: Origin %q is not in allowlist", ErrBrokerForbidden, origin)
 	}
 	return nil
 }
 
-// EvaluateHTTPRequest validates auth, Host, Origin, HTTP endpoint allowlist, and `/json/new` target URL.
+// EvaluateHTTPRequest validates auth, Host, Origin, the exact HTTP endpoint allowlist and the
+// `/json/new` target URL. `/devtools/*` paths are only accepted as WebSocket upgrades.
 func (e *BrokerEvaluator) EvaluateHTTPRequest(ctx context.Context, req HTTPRequestInfo) error {
-	if err := e.ValidateAuth(req.Auth); err != nil {
-		return err
-	}
-	if err := e.ValidateHostHeader(req.Host); err != nil {
-		return err
-	}
-	if err := e.ValidateOriginHeader(req.Origin); err != nil {
-		return err
-	}
-
-	method := strings.ToUpper(strings.TrimSpace(req.Method))
-	path := strings.TrimSpace(req.Path)
-	switch {
-	case path == "/json" || path == "/json/list" || path == "/json/version" || path == "/json/protocol":
-		if method != "GET" {
-			return fmt.Errorf("%w: method %s not allowed on %s", ErrBrokerPolicyDenied, method, path)
-		}
-		return nil
-	case path == "/json/new":
-		if method != "PUT" && method != "POST" && method != "GET" {
-			return fmt.Errorf("%w: method %s not allowed on /json/new", ErrBrokerPolicyDenied, method)
-		}
-		targetURL := extractJSONNewURL(req.RawQuery)
-		if targetURL == "" {
-			return fmt.Errorf("%w: /json/new requires an explicit http(s) target URL", ErrBrokerPolicyDenied)
-		}
-		return e.EvaluateURL(ctx, targetURL)
-	case strings.HasPrefix(path, "/json/activate/") || strings.HasPrefix(path, "/json/close/"):
-		if method != "GET" {
-			return fmt.Errorf("%w: method %s not allowed on %s", ErrBrokerPolicyDenied, method, path)
-		}
-		idPart := strings.TrimPrefix(strings.TrimPrefix(path, "/json/activate/"), "/json/close/")
-		if !isSafeTargetID(idPart) {
-			return fmt.Errorf("%w: invalid target id %q", ErrBrokerPolicyDenied, idPart)
-		}
-		return nil
-	case path == "/cdp":
-		if method != "POST" {
-			return fmt.Errorf("%w: /cdp requires POST", ErrBrokerPolicyDenied)
-		}
-		return nil
-	case strings.HasPrefix(path, "/devtools/browser/") || strings.HasPrefix(path, "/devtools/page/"):
-		if method != "GET" {
-			return fmt.Errorf("%w: WebSocket upgrade requires GET", ErrBrokerPolicyDenied)
-		}
-		return nil
-	default:
-		return fmt.Errorf("%w: unsupported CDP HTTP path %q", ErrBrokerPolicyDenied, path)
-	}
+	_, err := e.evaluateHTTP(ctx, req)
+	return err
 }
 
-// EvaluateWebSocketUpgrade validates auth, Host/Origin, upgrade headers, and `/devtools/` path.
+// EvaluateWebSocketUpgrade validates a WebSocket upgrade: auth, Host/Origin, a `/devtools/{page,browser}/<id>`
+// path, and RFC 6455 upgrade headers.
 func (e *BrokerEvaluator) EvaluateWebSocketUpgrade(ctx context.Context, req HTTPRequestInfo) error {
-	if err := e.EvaluateHTTPRequest(ctx, req); err != nil {
+	d, err := e.evaluateHTTP(ctx, req)
+	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(req.Path, "/devtools/browser/") && !strings.HasPrefix(req.Path, "/devtools/page/") {
-		return fmt.Errorf("%w: WebSocket upgrade only permitted on /devtools/browser/ or /devtools/page/", ErrBrokerPolicyDenied)
-	}
-	if !strings.EqualFold(strings.TrimSpace(req.Upgrade), "websocket") {
-		return fmt.Errorf("%w: missing Upgrade: websocket header", ErrBrokerForbidden)
-	}
-	if !containsHeaderToken(req.Connection, "upgrade") {
-		return fmt.Errorf("%w: missing Connection: Upgrade header", ErrBrokerForbidden)
+	if d.route != routeDevtoolsPage && d.route != routeDevtoolsBrowser {
+		return fmt.Errorf("%w: WebSocket upgrade only permitted on /devtools/browser/<id> or /devtools/page/<id>", ErrBrokerPolicyDenied)
 	}
 	return nil
 }
 
-// EvaluateURL enforces http/https scheme allowlisting, exhaustive SSRF blocklisting
-// (loopback, 169.254.0.0/16, RFC1918, CGNAT, link-local, IPv6 ULA/link-local, IPv4-mapped IPv6,
-// decimal/hex/octal/shorthand IP forms, internal cluster/metadata hostnames, DNS names resolving
-// to internal IPs via injected HostResolver), and optional target host allowlisting.
+func (e *BrokerEvaluator) evaluateHTTP(ctx context.Context, req HTTPRequestInfo) (httpDecision, error) {
+	if err := e.ValidateAuth(req.Auth); err != nil {
+		return httpDecision{}, err
+	}
+	if err := e.ValidateHostHeader(req.Host); err != nil {
+		return httpDecision{}, err
+	}
+	if err := e.ValidateOriginHeader(req.Origin); err != nil {
+		return httpDecision{}, err
+	}
+	segs, err := validateBrokerPath(req.Path, req.EscapedPath)
+	if err != nil {
+		return httpDecision{}, err
+	}
+
+	wsRequested, err := evaluateUpgradeHeaders(req)
+	if err != nil {
+		return httpDecision{}, err
+	}
+
+	method := req.Method
+	requireNoQuery := func() error {
+		if req.RawQuery != "" {
+			return fmt.Errorf("%w: query string not permitted on %s", ErrBrokerPolicyDenied, req.Path)
+		}
+		return nil
+	}
+	requireMethod := func(want string) error {
+		if method != want {
+			return fmt.Errorf("%w: method %q not allowed on %s (requires %s)", ErrBrokerPolicyDenied, method, req.Path, want)
+		}
+		return nil
+	}
+
+	isDevtools := len(segs) >= 1 && segs[0] == "devtools"
+	if isDevtools && !wsRequested {
+		return httpDecision{}, fmt.Errorf("%w: /devtools/* is only reachable via WebSocket upgrade", ErrBrokerPolicyDenied)
+	}
+	if !isDevtools && wsRequested {
+		return httpDecision{}, fmt.Errorf("%w: WebSocket upgrade only permitted on /devtools/*", ErrBrokerPolicyDenied)
+	}
+
+	var d httpDecision
+	switch {
+	case len(segs) == 1 && segs[0] == "json", len(segs) == 2 && segs[0] == "json" && segs[1] == "list":
+		d.route = routeList
+		err = errors.Join(requireMethod(http.MethodGet), requireNoQuery())
+	case len(segs) == 2 && segs[0] == "json" && segs[1] == "version":
+		d.route = routeVersion
+		err = errors.Join(requireMethod(http.MethodGet), requireNoQuery())
+	case len(segs) == 2 && segs[0] == "json" && segs[1] == "new":
+		// Chromium only honours PUT (GET is disabled for CSRF since Chromium 111).
+		if err = requireMethod(http.MethodPut); err == nil {
+			d.route = routeNew
+			d.targetURL, err = e.JSONNewTargetURL(ctx, req.RawQuery)
+		}
+	case len(segs) == 3 && segs[0] == "json" && (segs[1] == "activate" || segs[1] == "close"):
+		d.route = routeActivate
+		if segs[1] == "close" {
+			d.route = routeClose
+		}
+		d.targetID = segs[2]
+		err = errors.Join(requireMethod(http.MethodGet), requireNoQuery())
+		if !isSafeTargetID(d.targetID) {
+			err = fmt.Errorf("%w: invalid target id %q", ErrBrokerPolicyDenied, d.targetID)
+		}
+	case len(segs) == 1 && segs[0] == "cdp":
+		d.route = routeCDP
+		err = errors.Join(requireMethod(http.MethodPost), requireNoQuery())
+	case len(segs) == 3 && segs[0] == "devtools" && (segs[1] == "page" || segs[1] == "browser"):
+		d.route = routeDevtoolsPage
+		if segs[1] == "browser" {
+			d.route = routeDevtoolsBrowser
+		}
+		d.targetID = segs[2]
+		err = errors.Join(requireMethod(http.MethodGet), requireNoQuery())
+		if !isSafeTargetID(d.targetID) {
+			err = fmt.Errorf("%w: invalid DevTools target id %q", ErrBrokerPolicyDenied, d.targetID)
+		}
+	default:
+		err = fmt.Errorf("%w: unsupported CDP HTTP path %q", ErrBrokerPolicyDenied, req.Path)
+	}
+	if err != nil {
+		return httpDecision{}, err
+	}
+	return d, nil
+}
+
+// validateBrokerPath rejects (never trims) paths with percent-encoding, whitespace, control or
+// non-ASCII characters, empty segments, or dot segments, and returns the path segments.
+func validateBrokerPath(path, escaped string) ([]string, error) {
+	if path == "" || path[0] != '/' {
+		return nil, fmt.Errorf("%w: invalid request path", ErrBrokerPolicyDenied)
+	}
+	if escaped != "" && escaped != path {
+		return nil, fmt.Errorf("%w: percent-encoded request paths are forbidden", ErrBrokerPolicyDenied)
+	}
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		ok := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '/' || c == '-' || c == '_' || c == '.'
+		if !ok {
+			return nil, fmt.Errorf("%w: request path contains forbidden character 0x%02x", ErrBrokerPolicyDenied, c)
+		}
+	}
+	segs := strings.Split(path[1:], "/")
+	for _, s := range segs {
+		if s == "" || s == "." || s == ".." {
+			return nil, fmt.Errorf("%w: request path contains empty or dot segment", ErrBrokerPolicyDenied)
+		}
+	}
+	return segs, nil
+}
+
+// evaluateUpgradeHeaders inspects every Upgrade/Connection value. It returns true for a well-formed
+// RFC 6455 WebSocket upgrade, false when no upgrade is requested, and an error for anything ambiguous.
+func evaluateUpgradeHeaders(req HTTPRequestInfo) (bool, error) {
+	var upgradeTokens []string
+	for _, v := range req.Upgrade {
+		for _, tok := range strings.Split(v, ",") {
+			if t := strings.TrimSpace(tok); t != "" {
+				upgradeTokens = append(upgradeTokens, t)
+			}
+		}
+	}
+	connUpgrade := false
+	for _, v := range req.Connection {
+		if containsHeaderToken(v, "upgrade") {
+			connUpgrade = true
+		}
+	}
+	if len(upgradeTokens) == 0 && !connUpgrade && req.SecWebSocketKey == "" && req.SecWebSocketVersion == "" {
+		return false, nil
+	}
+	if len(upgradeTokens) != 1 || !strings.EqualFold(upgradeTokens[0], "websocket") {
+		return false, fmt.Errorf("%w: Upgrade must be exactly one 'websocket' token", ErrBrokerForbidden)
+	}
+	if !connUpgrade {
+		return false, fmt.Errorf("%w: missing Connection: Upgrade header", ErrBrokerForbidden)
+	}
+	if req.SecWebSocketVersion != "13" {
+		return false, fmt.Errorf("%w: Sec-WebSocket-Version must be 13", ErrBrokerForbidden)
+	}
+	key, err := base64.StdEncoding.DecodeString(req.SecWebSocketKey)
+	if err != nil || len(key) != 16 {
+		return false, fmt.Errorf("%w: invalid Sec-WebSocket-Key", ErrBrokerForbidden)
+	}
+	return true, nil
+}
+
+// JSONNewTargetURL derives the `/json/new` target exactly as Chromium does (the ENTIRE raw query,
+// percent-decoded, with no key=value parsing) and returns its validated canonical form.
+func (e *BrokerEvaluator) JSONNewTargetURL(ctx context.Context, rawQuery string) (string, error) {
+	if rawQuery == "" {
+		return "", fmt.Errorf("%w: /json/new requires an explicit http(s) target URL", ErrBrokerPolicyDenied)
+	}
+	decoded, err := url.PathUnescape(rawQuery)
+	if err != nil {
+		return "", fmt.Errorf("%w: malformed /json/new query", ErrBrokerPolicyDenied)
+	}
+	return e.CanonicalTargetURL(ctx, decoded)
+}
+
+// EvaluateURL enforces http/https scheme allowlisting, exhaustive SSRF blocklisting, DNS resolution
+// checks, and default-deny target host allowlisting. See CanonicalTargetURL.
 func (e *BrokerEvaluator) EvaluateURL(ctx context.Context, rawURL string) error {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return fmt.Errorf("%w: target URL must not be empty", ErrBrokerPolicyDenied)
+	_, err := e.CanonicalTargetURL(ctx, rawURL)
+	return err
+}
+
+// CanonicalTargetURL validates rawURL and returns the canonical URL string the broker forwards.
+// It rejects (never trims) whitespace, control, backslash and non-ASCII characters, non-http(s)
+// schemes, userinfo, percent-encoded or non-DNS hosts, loopback/link-local/metadata/RFC1918/CGNAT/
+// IPv6 internal ranges (including IPv4-mapped/translated, NAT64, 6to4, Teredo), non-canonical numeric
+// IPv4 forms, internal cluster hostnames, hosts outside AllowedTargetHosts (empty list = deny all),
+// and DNS names resolving to any blocked address.
+//
+// Residual TOCTOU (tracked for W4-P10): the broker's DNS lookup does NOT defeat DNS rebinding.
+// Chromium re-resolves names independently after this check and follows HTTP redirects (for example
+// a public host answering `302 Location: http://127.0.0.1:9222/json/version`), and sandbox-local
+// loopback is not mediated by atenet-egress. Closing this requires `--remote-debugging-pipe` (no
+// loopback CDP listener) and/or Fetch-domain redirect filtering inside the broker, which W4-P10 owns.
+func (e *BrokerEvaluator) CanonicalTargetURL(ctx context.Context, rawURL string) (string, error) {
+	if rawURL == "" {
+		return "", fmt.Errorf("%w: target URL must not be empty", ErrBrokerPolicyDenied)
 	}
-	if len(trimmed) > MaxTargetURLLength {
-		return fmt.Errorf("%w: target URL exceeds %d byte limit", ErrBrokerPolicyDenied, MaxTargetURLLength)
+	if len(rawURL) > MaxTargetURLLength {
+		return "", fmt.Errorf("%w: target URL exceeds %d byte limit", ErrBrokerPolicyDenied, MaxTargetURLLength)
 	}
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
-			return fmt.Errorf("%w: target URL contains control characters", ErrBrokerPolicyDenied)
+	for i := 0; i < len(rawURL); i++ {
+		c := rawURL[i]
+		if c <= 0x20 || c >= 0x7f {
+			return "", fmt.Errorf("%w: target URL contains whitespace, control or non-ASCII characters", ErrBrokerPolicyDenied)
+		}
+		if c == '\\' {
+			return "", fmt.Errorf("%w: target URL contains a backslash", ErrBrokerPolicyDenied)
 		}
 	}
 
 	// Pre-check opaque schemes before url.Parse (e.g., view-source:https://..., javascript:..., file://...).
-	if colon := strings.IndexByte(trimmed, ':'); colon > 0 {
-		rawScheme := strings.ToLower(trimmed[:colon])
+	if colon := strings.IndexByte(rawURL, ':'); colon > 0 {
+		rawScheme := strings.ToLower(rawURL[:colon])
 		if _, blocked := blockedURLSchemes[rawScheme]; blocked {
-			return fmt.Errorf("%w: URL scheme %q is blocked", ErrBrokerPolicyDenied, rawScheme)
+			return "", fmt.Errorf("%w: URL scheme %q is blocked", ErrBrokerPolicyDenied, rawScheme)
 		}
 	}
 
-	u, err := url.Parse(trimmed)
+	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("%w: malformed URL: %v", ErrBrokerPolicyDenied, err)
+		return "", fmt.Errorf("%w: malformed URL: %v", ErrBrokerPolicyDenied, err)
 	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	scheme := strings.ToLower(u.Scheme)
 	if _, ok := allowedHTTPSchemes[scheme]; !ok {
-		return fmt.Errorf("%w: URL scheme %q is not allowed (only http and https are permitted)", ErrBrokerPolicyDenied, scheme)
+		return "", fmt.Errorf("%w: URL scheme %q is not allowed (only http and https are permitted)", ErrBrokerPolicyDenied, scheme)
+	}
+	if u.Opaque != "" {
+		return "", fmt.Errorf("%w: opaque URLs are forbidden", ErrBrokerPolicyDenied)
 	}
 	if u.User != nil {
-		return fmt.Errorf("%w: embedded userinfo in target URL is forbidden", ErrBrokerPolicyDenied)
+		return "", fmt.Errorf("%w: embedded userinfo in target URL is forbidden", ErrBrokerPolicyDenied)
 	}
-	host := strings.TrimSpace(u.Hostname())
+	if authority := rawAuthority(rawURL); strings.ContainsAny(authority, "%@") {
+		return "", fmt.Errorf("%w: percent-encoded or userinfo authority is forbidden", ErrBrokerPolicyDenied)
+	}
+	host := u.Hostname()
 	if host == "" {
-		return fmt.Errorf("%w: target URL must include a host", ErrBrokerPolicyDenied)
+		return "", fmt.Errorf("%w: target URL must include a host", ErrBrokerPolicyDenied)
 	}
 	if strings.ContainsRune(host, '%') {
-		return fmt.Errorf("%w: IPv6 zone IDs in target host %q are forbidden", ErrBrokerPolicyDenied, host)
+		return "", fmt.Errorf("%w: IPv6 zone IDs in target host %q are forbidden", ErrBrokerPolicyDenied, host)
 	}
-
-	if err := checkHostSSRF(host); err != nil {
-		return err
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("%w: invalid port %q", ErrBrokerPolicyDenied, p)
+		}
 	}
 
 	normHost := strings.ToLower(strings.TrimSuffix(host, "."))
+	_, ipErr := netip.ParseAddr(normHost)
+	isIP := ipErr == nil
+	if !isIP && !dnsHostnameRegex.MatchString(normHost) {
+		return "", fmt.Errorf("%w: target host %q is not a valid DNS hostname", ErrBrokerPolicyDenied, host)
+	}
+
+	if err := checkHostSSRF(normHost); err != nil {
+		return "", err
+	}
+
 	if _, blocked := e.blockedHosts[normHost]; blocked {
-		return fmt.Errorf("%w: target host %q is explicitly denied", ErrBrokerPolicyDenied, host)
+		return "", fmt.Errorf("%w: target host %q is explicitly denied", ErrBrokerPolicyDenied, host)
 	}
 
-	if len(e.policy.AllowedTargetHosts) > 0 && !matchesAllowedHostList(normHost, e.policy.AllowedTargetHosts) {
-		return fmt.Errorf("%w: target host %q is not permitted by network policy", ErrBrokerPolicyDenied, host)
+	if len(e.policy.AllowedTargetHosts) == 0 {
+		return "", fmt.Errorf("%w: no target hosts are permitted (spec.network.allow is empty: default-deny)", ErrBrokerPolicyDenied)
+	}
+	if !matchesAllowedHostList(normHost, e.policy.AllowedTargetHosts) {
+		return "", fmt.Errorf("%w: target host %q is not permitted by network policy", ErrBrokerPolicyDenied, host)
 	}
 
-	// Resolve DNS names via injected HostResolver to defeat DNS-rebinding SSRF.
-	if e.policy.Resolver != nil {
-		if _, parseErr := netip.ParseAddr(normHost); parseErr != nil {
-			addrs, err := e.policy.Resolver.LookupIPs(ctx, normHost)
-			if err != nil {
-				return fmt.Errorf("%w: DNS lookup failed for %q (fail-closed): %v", ErrBrokerPolicyDenied, host, err)
-			}
-			if len(addrs) == 0 {
-				return fmt.Errorf("%w: DNS lookup returned zero addresses for %q (fail-closed)", ErrBrokerPolicyDenied, host)
-			}
-			for _, addr := range addrs {
-				if err := checkAddrSSRF(addr, host); err != nil {
-					return err
-				}
+	// Resolve DNS names and reject any blocked address. This is a point-in-time check only; see the
+	// TOCTOU note above (Chromium re-resolves and follows redirects).
+	if !isIP {
+		addrs, err := e.resolver.LookupIPs(ctx, normHost)
+		if err != nil {
+			return "", fmt.Errorf("%w: DNS lookup failed for %q (fail-closed): %v", ErrBrokerPolicyDenied, host, err)
+		}
+		if len(addrs) == 0 {
+			return "", fmt.Errorf("%w: DNS lookup returned zero addresses for %q (fail-closed)", ErrBrokerPolicyDenied, host)
+		}
+		for _, addr := range addrs {
+			if err := checkAddrSSRF(addr, host); err != nil {
+				return "", err
 			}
 		}
 	}
 
-	return nil
+	return u.String(), nil
 }
 
-// EvaluateCDPMessage evaluates a single JSON-RPC CDP request against the method denylist,
-// Target.createTarget / Page.navigate URL policy, and strict per-session BrowserContext isolation.
+// rawAuthority returns the authority component of a hierarchical URL string as written on the wire.
+func rawAuthority(raw string) string {
+	i := strings.Index(raw, "//")
+	if i < 0 {
+		return ""
+	}
+	rest := raw[i+2:]
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	return rest
+}
+
+// EvaluateCDPMessage evaluates a single JSON-RPC CDP request. See CanonicalizeCDPCommand.
 func (e *BrokerEvaluator) EvaluateCDPMessage(ctx context.Context, payload []byte) error {
-	if len(payload) == 0 {
-		return fmt.Errorf("%w: empty CDP message", ErrBrokerPolicyDenied)
-	}
-	if len(payload) > MaxCDPMessageBytes {
-		return fmt.Errorf("%w: CDP message exceeds %d bytes", ErrBrokerPolicyDenied, MaxCDPMessageBytes)
-	}
-
-	var msg struct {
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
-	if err := json.Unmarshal(payload, &msg); err != nil {
-		return fmt.Errorf("%w: malformed CDP JSON: %v", ErrBrokerPolicyDenied, err)
-	}
-	method := strings.TrimSpace(msg.Method)
-	if method == "" {
-		return fmt.Errorf("%w: CDP message missing method", ErrBrokerPolicyDenied)
-	}
-
-	lowerMethod := strings.ToLower(method)
-	if reason, denied := deniedCDPMethods[lowerMethod]; denied {
-		return fmt.Errorf("%w: %s", ErrBrokerPolicyDenied, reason)
-	}
-
-	var params map[string]any
-	if len(msg.Params) > 0 && strings.TrimSpace(string(msg.Params)) != "null" {
-		if err := json.Unmarshal(msg.Params, &params); err != nil {
-			return fmt.Errorf("%w: CDP params must be a JSON object: %v", ErrBrokerPolicyDenied, err)
-		}
-	}
-
-	// Cross-session BrowserContext isolation check.
-	if e.policy.BrowserContextID != "" && params != nil {
-		if bcRaw, exists := params["browserContextId"]; exists {
-			bc, _ := bcRaw.(string)
-			if bc != e.policy.BrowserContextID {
-				return fmt.Errorf("%w: cross-session browserContextId %q denied", ErrBrokerPolicyDenied, bc)
-			}
-		}
-	}
-
-	switch lowerMethod {
-	case "target.createtarget":
-		rawURL, _ := params["url"].(string)
-		if strings.TrimSpace(rawURL) == "" {
-			return fmt.Errorf("%w: Target.createTarget requires an explicit http(s) url", ErrBrokerPolicyDenied)
-		}
-		if err := e.EvaluateURL(ctx, rawURL); err != nil {
-			return fmt.Errorf("%w (Target.createTarget): %v", ErrBrokerPolicyDenied, err)
-		}
-	case "page.navigate":
-		rawURL, _ := params["url"].(string)
-		if strings.TrimSpace(rawURL) == "" {
-			return fmt.Errorf("%w: Page.navigate requires an explicit http(s) url", ErrBrokerPolicyDenied)
-		}
-		if err := e.EvaluateURL(ctx, rawURL); err != nil {
-			return fmt.Errorf("%w (Page.navigate): %v", ErrBrokerPolicyDenied, err)
-		}
-	}
-
-	return nil
+	_, err := e.CanonicalizeCDPCommand(ctx, payload)
+	return err
 }
 
-func extractSPIFFEID(in AuthInput) (string, bool) {
+// extractSPIFFEID returns the peer SPIFFE ID. Per the X.509-SVID spec a certificate MUST carry
+// exactly one URI SAN; certificates with several URI SANs are rejected rather than picking one.
+func extractSPIFFEID(in AuthInput) (string, bool, error) {
 	if id := strings.TrimSpace(in.PeerSPIFFEID); id != "" {
-		return id, true
+		return id, true, nil
 	}
 	if len(in.PeerCertificates) == 0 || in.PeerCertificates[0] == nil {
-		return "", false
+		return "", false, nil
 	}
-	for _, u := range in.PeerCertificates[0].URIs {
+	uris := in.PeerCertificates[0].URIs
+	spiffeCount := 0
+	var id string
+	for _, u := range uris {
 		if u != nil && strings.EqualFold(u.Scheme, "spiffe") {
-			return u.String(), true
+			spiffeCount++
+			id = u.String()
 		}
 	}
-	return "", false
+	switch {
+	case spiffeCount == 0:
+		return "", false, nil
+	case spiffeCount > 1 || len(uris) != 1:
+		return "", false, errors.New("X.509-SVID must contain exactly one URI SAN")
+	}
+	return id, true, nil
 }
 
 func validateSPIFFEID(raw string) error {
@@ -771,22 +979,6 @@ func matchesAllowedHostList(host string, rules []string) bool {
 		}
 	}
 	return false
-}
-
-func extractJSONNewURL(rawQuery string) string {
-	if rawQuery == "" {
-		return ""
-	}
-	if vals, err := url.ParseQuery(rawQuery); err == nil {
-		if u := strings.TrimSpace(vals.Get("url")); u != "" {
-			return u
-		}
-	}
-	decoded, err := url.QueryUnescape(rawQuery)
-	if err == nil && strings.TrimSpace(decoded) != "" {
-		return strings.TrimSpace(decoded)
-	}
-	return strings.TrimSpace(rawQuery)
 }
 
 func isSafeTargetID(id string) bool {

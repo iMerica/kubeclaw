@@ -648,7 +648,9 @@ func TestNT11BrokerURLSchemeAndSSRFBlocklist(t *testing.T) {
 		BrowserContextID: "bc-a",
 		Auth:             SessionAuth{BearerToken: "short-lived-token-a"},
 		AllowedHosts:     []string{"kc-browser.ns.svc.cluster.local:9443"},
-		Resolver:         resolver,
+		// Wildcard lets rebind-*.evil reach the DNS-resolution check (not just the allowlist).
+		AllowedTargetHosts: []string{"example.com", "*.evil"},
+		Resolver:           resolver,
 	})
 	if err != nil {
 		t.Fatalf("NewBrokerEvaluator failed: %v", err)
@@ -782,10 +784,10 @@ func TestNT11BrokerLiveServerAuthHostOriginMethodsAndCrossSessionCookieIsolation
 
 	verifiedTLS := func(c tls.Certificate) *tls.ConnectionState {
 		return &tls.ConnectionState{
-			Version:          tls.VersionTLS13,
+			Version:           tls.VersionTLS13,
 			HandshakeComplete: true,
-			PeerCertificates: []*x509.Certificate{c.Leaf},
-			VerifiedChains:   [][]*x509.Certificate{{c.Leaf, caCert}},
+			PeerCertificates:  []*x509.Certificate{c.Leaf},
+			VerifiedChains:    [][]*x509.Certificate{{c.Leaf, caCert}},
 		}
 	}
 
@@ -924,36 +926,40 @@ func TestNT11BrokerLiveServerAuthHostOriginMethodsAndCrossSessionCookieIsolation
 		t.Fatalf("raw :9222 leaked in target webSocketDebuggerUrl: %q", targetA.WebSocketDebuggerURL)
 	}
 
+	// Session A sets a cookie in ITS context via Storage.setCookies (broker injects browserContextId).
 	rec = doReq(verifiedTLS(certA), http.MethodPost, "/cdp", nil, map[string]any{
 		"id":     10,
-		"method": "Network.setCookie",
-		"params": map[string]any{"name": "session_a_secret", "value": "canary-cookie-alpha", "domain": "example.com"},
+		"method": "Storage.setCookies",
+		"params": map[string]any{"cookies": []map[string]any{{"name": "session_a_secret", "value": "canary-cookie-alpha", "domain": "example.com"}}},
 	}, "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("Session A Network.setCookie failed: %d", rec.Code)
+		t.Fatalf("Session A Storage.setCookies failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(upstream.cookies["bc-sess-a"]) != 1 || len(upstream.cookies[""]) != 0 {
+		t.Fatalf("Storage.setCookies must land in bc-sess-a, never the default context: %+v", upstream.cookies)
 	}
 
 	// Session A reads its own cookies -> sees canary-cookie-alpha.
-	rec = doReq(verifiedTLS(certA), http.MethodPost, "/cdp", nil, map[string]any{"id": 11, "method": "Network.getAllCookies"}, "")
+	rec = doReq(verifiedTLS(certA), http.MethodPost, "/cdp", nil, map[string]any{"id": 11, "method": "Storage.getCookies"}, "")
 	var respA CDPCommandResponse
 	_ = json.NewDecoder(rec.Body).Decode(&respA)
 	if !strings.Contains(string(respA.Result), "canary-cookie-alpha") {
 		t.Fatalf("Session A should read its own cookie, got %s", string(respA.Result))
 	}
 
-	// Session B reads cookies via Network.getAllCookies -> MUST see ZERO Session A cookies!
+	// Session B reads cookies -> MUST see ZERO Session A cookies.
 	headersB := map[string]string{"Authorization": "Bearer tok-session-b-valid"}
-	rec = doReq(nil, http.MethodPost, "/cdp", headersB, map[string]any{"id": 12, "method": "Network.getAllCookies"}, "")
+	rec = doReq(nil, http.MethodPost, "/cdp", headersB, map[string]any{"id": 12, "method": "Storage.getCookies"}, "")
 	var respB CDPCommandResponse
 	_ = json.NewDecoder(rec.Body).Decode(&respB)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("Session B Network.getAllCookies failed: %d", rec.Code)
+		t.Fatalf("Session B Storage.getCookies failed: %d", rec.Code)
 	}
 	if strings.Contains(string(respB.Result), "canary-cookie-alpha") {
 		t.Fatalf("CROSS-SESSION COOKIE LEAK: Session B observed Session A cookie: %s", string(respB.Result))
 	}
 
-	// Session B attempting to pass Session A's browserContextId or targetId -> 403 Forbidden!
+	// Session B attempting to pass Session A's browserContextId or targetId -> 403 Forbidden.
 	rec = doReq(nil, http.MethodPost, "/cdp", headersB, map[string]any{
 		"id":     13,
 		"method": "Storage.getCookies",
@@ -971,6 +977,17 @@ func TestNT11BrokerLiveServerAuthHostOriginMethodsAndCrossSessionCookieIsolation
 	}, "")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("Session B cross-session targetId: expected 403, got %d", rec.Code)
+	}
+
+	// Session A may drive its own target.
+	rec = doReq(verifiedTLS(certA), http.MethodPost, "/cdp", nil, map[string]any{
+		"id":       15,
+		"method":   "Page.navigate",
+		"targetId": targetA.ID,
+		"params":   map[string]any{"url": "https://example.com/next"},
+	}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Session A Page.navigate on own target: expected 200, got %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Session B /json/list must not see Session A's target.

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,9 +274,9 @@ func compileActorTopology(
 	}
 
 	actorTemplate := &BrowserActorTemplate{
-		Atespace:                     atespaceName,
-		Name:                         templateName,
-		Labels:                       cloneStringMap(baseLabels),
+		Atespace: atespaceName,
+		Name:     templateName,
+		Labels:   cloneStringMap(baseLabels),
 		Annotations: map[string]string{
 			ownership.AnnotationGeneration: strconv.FormatInt(desired.Generation, 10),
 			AnnotationLiveC08Proof:         LiveC08ProofStatusDeferred,
@@ -551,6 +553,7 @@ func buildChromiumArgs(userDataDir string) []string {
 		"--disable-gpu",
 		"--remote-debugging-address=" + RawCDPAddress,
 		fmt.Sprintf("--remote-debugging-port=%d", RawCDPPort),
+		"--remote-allow-origins=" + ChromiumRemoteAllowOrigin,
 		"--user-data-dir=" + userDataDir,
 	}
 }
@@ -599,8 +602,11 @@ func compileBrowserEgressPolicy(
 		"kubernetes.default.svc",
 		"kubernetes.default.svc.cluster.local",
 	}
+	denyRegionalVertex := false
 	if desired.Model.Gateway.Required && !desired.Model.Gateway.UnsafeAllowDirectEgress {
-		deniedHosts = append(deniedHosts, directModelProviderHosts(desired.Model.Provider)...)
+		var providerHosts []string
+		providerHosts, denyRegionalVertex = gatewayProviderHosts(desired.Model)
+		deniedHosts = append(deniedHosts, providerHosts...)
 	}
 	slices.Sort(deniedHosts)
 	deniedHosts = slices.Compact(deniedHosts)
@@ -616,13 +622,8 @@ func compileBrowserEgressPolicy(
 				intent.ErrValidation,
 			)
 		}
-		if slices.Contains(deniedHosts, host) {
-			return nil, backend.NewError(
-				intent.TargetKubernetes, backend.ComponentNetworkPolicy, backend.ErrorCodePolicyViolation,
-				fmt.Sprintf("browser egress allow rule %q conflicts with explicitly denied internal/model-provider host (C-02 / ADR-012)", host),
-				"remove internal or direct model-provider hosts from spec.network.allow",
-				intent.ErrValidation,
-			)
+		if err := validateBrowserAllowHost(host, deniedHosts, denyRegionalVertex); err != nil {
+			return nil, err
 		}
 		proto := strings.ToLower(strings.TrimSpace(r.Protocol))
 		if proto == "" {
@@ -1083,6 +1084,76 @@ func compileAllowedTargetHosts(desired *intent.OpenClawIntent) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// vertexRegionalHostRegex matches regional Vertex AI endpoints (`<region>-aiplatform.googleapis.com`).
+var vertexRegionalHostRegex = regexp.MustCompile(`^[a-z0-9-]+-aiplatform\.googleapis\.com$`)
+
+// vertexRegionalSampleHost is a representative regional Vertex host used for wildcard coverage checks.
+const vertexRegionalSampleHost = "us-central1-aiplatform.googleapis.com"
+
+// gatewayProviderHosts returns every direct upstream host of the primary and fallback providers plus
+// the custom Model.BaseURL host (C-02), and whether regional Vertex endpoints must be denied.
+func gatewayProviderHosts(model intent.ModelIntent) ([]string, bool) {
+	providers := []intent.ModelProvider{model.Provider}
+	for _, fb := range model.Fallbacks {
+		providers = append(providers, fb.Provider)
+	}
+	var hosts []string
+	regionalVertex := false
+	for _, p := range providers {
+		hosts = append(hosts, directModelProviderHosts(p)...)
+		if p == intent.ModelProviderVertex {
+			regionalVertex = true
+		}
+	}
+	if base := strings.TrimSpace(model.BaseURL); base != "" {
+		if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
+			hosts = append(hosts, strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")))
+		}
+	}
+	return hosts, regionalVertex
+}
+
+// allowHostCovers reports whether allow rule host (exact FQDN or `*.suffix`) matches or wildcard-covers host.
+func allowHostCovers(rule, host string) bool {
+	if rule == host {
+		return true
+	}
+	if strings.HasPrefix(rule, "*.") {
+		return strings.HasSuffix(host, rule[1:])
+	}
+	return false
+}
+
+// validateBrowserAllowHost rejects allow rules that are malformed wildcards, internal/SSRF hosts, or
+// that match or wildcard-cover any denied internal or direct model-provider host (C-02).
+func validateBrowserAllowHost(host string, deniedHosts []string, denyRegionalVertex bool) error {
+	reject := func(msg string) error {
+		return backend.NewError(
+			intent.TargetKubernetes, backend.ComponentNetworkPolicy, backend.ErrorCodePolicyViolation,
+			msg, "remove internal or direct model-provider hosts from spec.network.allow", intent.ErrValidation,
+		)
+	}
+	if strings.Count(host, "*") > 1 || (strings.Contains(host, "*") && !strings.HasPrefix(host, "*.")) {
+		return reject(fmt.Sprintf("browser egress allow host %q must be an FQDN or single leading *.domain wildcard (C-01)", host))
+	}
+	sample := host
+	if strings.HasPrefix(host, "*.") {
+		sample = "x" + host[1:]
+	}
+	if err := checkHostSSRF(sample); err != nil || isNonCanonicalNumericHost(sample) {
+		return reject(fmt.Sprintf("browser egress allow host %q targets an internal or SSRF-sensitive destination (ADR-012)", host))
+	}
+	for _, d := range deniedHosts {
+		if allowHostCovers(host, d) {
+			return reject(fmt.Sprintf("browser egress allow rule %q matches or covers denied internal/model-provider host %q (C-02 / ADR-012)", host, d))
+		}
+	}
+	if denyRegionalVertex && (vertexRegionalHostRegex.MatchString(host) || allowHostCovers(host, vertexRegionalSampleHost)) {
+		return reject(fmt.Sprintf("browser egress allow rule %q matches or covers regional Vertex AI hosts *-aiplatform.googleapis.com (C-02)", host))
+	}
+	return nil
 }
 
 func directModelProviderHosts(provider intent.ModelProvider) []string {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
@@ -142,7 +141,7 @@ func (b *Backend) Capabilities(ctx context.Context) (CapabilityReport, error) {
 				report.Reason, report.Remediation, err,
 			)
 		}
-		rcPassed := st.RuntimeClassPresent && st.RuntimeClassName == GVisorRuntimeClassName && strings.TrimSpace(st.RuntimeClassHandler) != ""
+		rcPassed := st.RuntimeClassPresent && st.RuntimeClassName == GVisorRuntimeClassName && st.RuntimeClassHandler == GVisorRuntimeHandler
 		egressPassed := st.AtenetEgressRoutingActive
 		report.Checks = []backend.PreflightCheck{
 			{
