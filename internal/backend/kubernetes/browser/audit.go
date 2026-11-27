@@ -112,15 +112,24 @@ const (
 )
 
 type mountBinding struct {
-	volume string
-	path   string
+	volume   string
+	path     string
+	readOnly bool
 }
 
-// expectedContainerMounts is the exact volume binding per container (NT-10): Chromium gets the
-// Memory-backed dshm volume at /dev/shm and tmp at /tmp; the broker gets only tmp at /tmp.
+// expectedContainerMounts is the exact volume binding per container (NT-10): Chromium gets dshm at
+// /dev/shm, tmp (profile) at /tmp and the FIFO volume; the broker gets ONLY the FIFO volume and its
+// read-only projected TLS volume (never the shared tmp that holds the Chromium profile).
 var expectedContainerMounts = map[string][]mountBinding{
-	ChromiumContainerName: {{DevShmVolumeName, DevShmMountPath}, {TmpVolumeName, TmpMountPath}},
-	BrokerContainerName:   {{TmpVolumeName, TmpMountPath}},
+	ChromiumContainerName: {
+		{DevShmVolumeName, DevShmMountPath, false},
+		{TmpVolumeName, TmpMountPath, false},
+		{CDPPipeVolumeName, CDPPipeMountPath, false},
+	},
+	BrokerContainerName: {
+		{CDPPipeVolumeName, CDPPipeMountPath, false},
+		{BrokerTLSVolumeName, BrokerTLSMountPath, true},
+	},
 }
 
 // allowedContainerEnv is the exact env allowlist per container (name -> required value).
@@ -139,7 +148,11 @@ var forbiddenChromiumFlags = map[string]string{
 	"disable-gpu-sandbox":            "disables the GPU sandbox",
 	"no-zygote":                      "disables the zygote (sandbox) process",
 	"single-process":                 "collapses renderer isolation",
-	"remote-allow-origins":           "widens DevTools Origin checks (only the exact loopback broker origin is permitted)",
+	"remote-allow-origins":           "widens DevTools Origin checks",
+	"remote-debugging-port":          "opens a TCP DevTools listener reachable from page JavaScript (use --remote-debugging-pipe)",
+	"remote-debugging-address":       "configures a TCP DevTools listener (use --remote-debugging-pipe)",
+	"remote-debugging-socket-name":   "opens an abstract-socket DevTools listener",
+	"remote-debugging-targets":       "configures remote DevTools target discovery",
 	"disable-web-security":           "disables same-origin policy",
 	"ignore-certificate-errors":      "disables TLS verification",
 	"allow-running-insecure-content": "allows mixed content",
@@ -331,6 +344,9 @@ func AuditActorTemplate(tpl *BrowserActorTemplate) error {
 
 	if err := auditEphemeralVolumes(tpl.EphemeralVolumes); err != nil {
 		return err
+	}
+	if tpl.BrokerTLS == nil || !reflect.DeepEqual(*tpl.BrokerTLS, *brokerTLSVolume()) {
+		return auditViolation("browser ActorTemplate broker-tls must be exactly the read-only PodCertificate + ClusterTrustBundle projection (NT-10)")
 	}
 
 	names := make([]string, 0, len(tpl.Containers))
@@ -664,6 +680,9 @@ func auditContainerCommandArgsPorts(name, image string, command, args []string, 
 		if len(command) != 0 {
 			return auditViolation(fmt.Sprintf("cdp-broker must use the digest-pinned image entrypoint (command override %v forbidden)", command))
 		}
+		if err := validateBrokerImage(image); err != nil {
+			return err
+		}
 		return auditBrokerArgsAndPorts(args, ports)
 	default:
 		return auditViolation(fmt.Sprintf("unexpected container %q in browser sandbox", name))
@@ -797,15 +816,14 @@ func validUserDataDir(dir string) bool {
 // once, in canonical `--name[=value]` form. Anything else (single-dash, space-separated values,
 // duplicates/last-wins overrides, positional args, unknown switches) is rejected.
 func auditChromiumCommandAndArgs(image string, command, args []string, ports []corev1.ContainerPort) error {
-	if !strings.HasPrefix(image, "chromedp/headless-shell@sha256:") &&
-		!strings.Contains(image, "/chromedp/headless-shell@sha256:") {
-		return auditViolation(fmt.Sprintf("chromium container must use digest-pinned chromedp/headless-shell, got %q (NT-10)", image))
+	if image != PinnedChromiumImage {
+		return auditViolation(fmt.Sprintf("chromium container image must be exactly %s, got %q (NT-10 / C-10)", PinnedChromiumImage, image))
 	}
-	if len(command) != 1 || command[0] != HeadlessShellBinary {
-		return auditViolation(fmt.Sprintf("chromium command must invoke %q directly (never run.sh or shell wrapper, got %v, NT-10)", HeadlessShellBinary, command))
+	if !slices.Equal(command, ChromiumLauncherCommand) {
+		return auditViolation(fmt.Sprintf("chromium command must be exactly the FIFO launcher for --remote-debugging-pipe (never run.sh, never a TCP listener), got %v (NT-10)", command))
 	}
 	if len(ports) > 0 {
-		return auditViolation("chromium container must not declare any exposed containerPorts (CDP bound 127.0.0.1:9222 only, NT-10)")
+		return auditViolation("chromium container must not declare any containerPorts (no DevTools TCP listener, NT-10)")
 	}
 
 	seen := map[string]bool{}
@@ -820,8 +838,7 @@ func auditChromiumCommandAndArgs(image string, command, args []string, ports []c
 		if !isFlag {
 			return auditViolation(fmt.Sprintf("positional chromium arg %q is forbidden (NT-10)", arg))
 		}
-		exactLoopbackOrigin := arg == "--remote-allow-origins="+ChromiumRemoteAllowOrigin
-		if reason, bad := forbiddenChromiumFlags[name]; bad && !exactLoopbackOrigin {
+		if reason, bad := forbiddenChromiumFlags[name]; bad {
 			return auditViolation(fmt.Sprintf("forbidden flag %q in chromium args: %s (NT-10 / C-08)", arg, reason))
 		}
 		if seen[name] {
@@ -830,9 +847,7 @@ func auditChromiumCommandAndArgs(image string, command, args []string, ports []c
 		seen[name] = true
 		switch {
 		case arg == "--disable-gpu":
-		case arg == "--remote-debugging-address="+RawCDPAddress:
-		case arg == fmt.Sprintf("--remote-debugging-port=%d", RawCDPPort):
-		case exactLoopbackOrigin:
+		case arg == "--remote-debugging-pipe":
 		case strings.HasPrefix(arg, "--user-data-dir="):
 			if !validUserDataDir(strings.TrimPrefix(arg, "--user-data-dir=")) {
 				return auditViolation(fmt.Sprintf("chromium --user-data-dir %q must be a single isolated subdirectory under /tmp", arg))
@@ -841,8 +856,8 @@ func auditChromiumCommandAndArgs(image string, command, args []string, ports []c
 			return auditViolation(fmt.Sprintf("chromium arg %q is not on the exact allowlist (NT-10)", arg))
 		}
 	}
-	if !seen["remote-debugging-address"] || !seen["remote-debugging-port"] {
-		return auditViolation("chromium args must bind CDP strictly to --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 (NT-10)")
+	if !seen["remote-debugging-pipe"] {
+		return auditViolation("chromium args must serve CDP only over --remote-debugging-pipe (NT-10)")
 	}
 	if !seen["user-data-dir"] {
 		return auditViolation("chromium args must set an isolated per-session --user-data-dir under /tmp (ADR-012)")
@@ -855,7 +870,7 @@ func auditChromiumCommandAndArgs(image string, command, args []string, ports []c
 var (
 	brokerFixedFlags = map[string]string{
 		"listen":       fmt.Sprintf("0.0.0.0:%d", BrokerPort),
-		"upstream":     fmt.Sprintf("http://%s:%d", RawCDPAddress, RawCDPPort),
+		"cdp-pipe-dir": CDPPipeMountPath,
 		"require-auth": "true",
 	}
 	brokerRequiredFlags   = []string{"session-id", "browser-context-id", "allowed-host", "allowed-spiffe-id"}
@@ -893,7 +908,7 @@ func auditBrokerArgsAndPorts(args []string, ports []corev1.ContainerPort) error 
 	}
 	for key := range brokerFixedFlags {
 		if seen[key] != 1 {
-			return auditViolation("cdp-broker must listen on :9443, upstream to 127.0.0.1:9222, and enforce --require-auth=true")
+			return auditViolation("cdp-broker must listen on :9443, use the cdp-pipe FIFOs, and enforce --require-auth=true")
 		}
 	}
 	for _, key := range brokerRequiredFlags {
@@ -905,8 +920,8 @@ func auditBrokerArgsAndPorts(args []string, ports []corev1.ContainerPort) error 
 }
 
 func auditEphemeralVolumes(vols []BrowserEphemeralVolume) error {
-	if len(vols) != 2 {
-		return auditViolation("browser sandbox must define exactly the /tmp (256Mi) and /dev/shm (512Mi Memory) ephemeral volumes")
+	if len(vols) != 3 {
+		return auditViolation("browser sandbox must define exactly the tmp (256Mi), dshm (512Mi Memory) and cdp-pipe (1Mi Memory) ephemeral volumes")
 	}
 	seen := map[string]bool{}
 	for _, v := range vols {
@@ -923,16 +938,20 @@ func auditEphemeralVolumes(vols []BrowserEphemeralVolume) error {
 			if v.MountPath != DevShmMountPath || v.Medium != corev1.StorageMediumMemory || v.SizeBytes != DevShmSizeLimitBytes || v.SizeLimit != DevShmSizeLimit {
 				return auditViolation(fmt.Sprintf("browser dshm volume must be Memory %s at /dev/shm, got path=%q medium=%q size=%s", DevShmSizeLimit, v.MountPath, v.Medium, v.SizeLimit))
 			}
+		case CDPPipeVolumeName:
+			if v.MountPath != CDPPipeMountPath || v.Medium != corev1.StorageMediumMemory || v.SizeBytes != CDPPipeSizeLimitBytes || v.SizeLimit != CDPPipeSizeLimit {
+				return auditViolation(fmt.Sprintf("browser cdp-pipe volume must be Memory %s at %s", CDPPipeSizeLimit, CDPPipeMountPath))
+			}
 		default:
-			return auditViolation(fmt.Sprintf("unexpected ephemeral volume %q (%q) in browser sandbox (only tmp and dshm permitted, NT-10)", v.Name, v.MountPath))
+			return auditViolation(fmt.Sprintf("unexpected ephemeral volume %q (%q) in browser sandbox (only tmp, dshm and cdp-pipe permitted, NT-10)", v.Name, v.MountPath))
 		}
 	}
 	return nil
 }
 
 func auditPodVolumes(vols []corev1.Volume) error {
-	if len(vols) != 2 {
-		return auditViolation("browser Pod must define exactly the tmp (256Mi) and dshm (512Mi Memory) emptyDir volumes")
+	if len(vols) != 4 {
+		return auditViolation("browser Pod must define exactly the tmp, dshm and cdp-pipe emptyDir volumes plus the broker-tls projected volume")
 	}
 	seen := map[string]bool{}
 	for _, v := range vols {
@@ -940,6 +959,12 @@ func auditPodVolumes(vols []corev1.Volume) error {
 			return auditViolation(fmt.Sprintf("duplicate browser Pod volume %q", v.Name))
 		}
 		seen[v.Name] = true
+		if v.Name == BrokerTLSVolumeName {
+			if !reflect.DeepEqual(v, brokerTLSPodVolume()) {
+				return auditViolation("browser Pod broker-tls volume must be exactly the read-only PodCertificate + ClusterTrustBundle projection (NT-10)")
+			}
+			continue
+		}
 		other := v.VolumeSource
 		other.EmptyDir = nil
 		if v.EmptyDir == nil || !reflect.DeepEqual(other, corev1.VolumeSource{}) {
@@ -956,6 +981,10 @@ func auditPodVolumes(vols []corev1.Volume) error {
 		case DevShmVolumeName:
 			if v.EmptyDir.Medium != corev1.StorageMediumMemory || v.EmptyDir.SizeLimit.Value() != DevShmSizeLimitBytes {
 				return auditViolation(fmt.Sprintf("browser Pod /dev/shm emptyDir must be Memory %s", DevShmSizeLimit))
+			}
+		case CDPPipeVolumeName:
+			if v.EmptyDir.Medium != corev1.StorageMediumMemory || v.EmptyDir.SizeLimit.Value() != CDPPipeSizeLimitBytes {
+				return auditViolation(fmt.Sprintf("browser Pod cdp-pipe emptyDir must be Memory %s", CDPPipeSizeLimit))
 			}
 		default:
 			return auditViolation(fmt.Sprintf("unexpected Pod volume %q in browser sandbox (NT-10)", v.Name))
@@ -980,7 +1009,7 @@ func auditMounts(containerName string, mounts []substrate.VolumeMount) error {
 	}
 	got := map[mountBinding]bool{}
 	for _, m := range mounts {
-		b := mountBinding{volume: m.Name, path: m.MountPath}
+		b := mountBinding{volume: m.Name, path: m.MountPath, readOnly: m.ReadOnly}
 		if got[b] || !slices.Contains(want, b) {
 			return auditViolation(fmt.Sprintf("container %q has unexpected mount %q -> %q (only %v permitted, NT-10)", containerName, m.Name, m.MountPath, want))
 		}

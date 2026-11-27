@@ -292,18 +292,19 @@ func compileActorTopology(
 			{
 				Name:    "chromium",
 				Image:   cfg.ChromiumImage,
-				Command: []string{HeadlessShellBinary},
+				Command: slices.Clone(ChromiumLauncherCommand),
 				Args:    chromiumArgs,
 				Env: []substrate.EnvVar{
 					{Name: "HOME", Value: TmpMountPath},
 					{Name: "XDG_CACHE_HOME", Value: TmpMountPath},
 					{Name: "XDG_CONFIG_HOME", Value: TmpMountPath},
 				},
-				// Raw CDP :9222 is bound strictly to 127.0.0.1 and NEVER declared as an exposed container port.
+				// No DevTools TCP listener exists at all (--remote-debugging-pipe only).
 				Ports: nil,
 				VolumeMounts: []substrate.VolumeMount{
 					{Name: DevShmVolumeName, MountPath: DevShmMountPath},
 					{Name: TmpVolumeName, MountPath: TmpMountPath},
+					{Name: CDPPipeVolumeName, MountPath: CDPPipeMountPath},
 				},
 				SecurityContext: hardenedSC,
 			},
@@ -318,8 +319,10 @@ func compileActorTopology(
 						Protocol:      corev1.ProtocolTCP,
 					},
 				},
+				// The broker never mounts the shared tmp volume that holds the Chromium profile.
 				VolumeMounts: []substrate.VolumeMount{
-					{Name: TmpVolumeName, MountPath: TmpMountPath},
+					{Name: CDPPipeVolumeName, MountPath: CDPPipeMountPath},
+					{Name: BrokerTLSVolumeName, MountPath: BrokerTLSMountPath, ReadOnly: true},
 				},
 				SecurityContext: hardenedSC,
 				WakeupProbe: &substrate.HTTPProbe{
@@ -344,7 +347,15 @@ func compileActorTopology(
 				SizeLimit: TmpSizeLimit,
 				SizeBytes: TmpSizeLimitBytes,
 			},
+			{
+				Name:      CDPPipeVolumeName,
+				MountPath: CDPPipeMountPath,
+				Medium:    corev1.StorageMediumMemory,
+				SizeLimit: CDPPipeSizeLimit,
+				SizeBytes: CDPPipeSizeLimitBytes,
+			},
 		},
+		BrokerTLS: brokerTLSVolume(),
 		Resources: substrate.ActorResourceRequirements{
 			CPUMillicores: cfg.ActorCPUMillicores,
 			MemoryBytes:   cfg.ActorMemoryBytes,
@@ -435,6 +446,7 @@ func compilePodTopology(
 
 	dshmLimit := resource.MustParse(DevShmSizeLimit)
 	tmpLimit := resource.MustParse(TmpSizeLimit)
+	pipeLimit := resource.MustParse(CDPPipeSizeLimit)
 
 	pod := &corev1.Pod{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
@@ -470,7 +482,7 @@ func compilePodTopology(
 					Name:            "chromium",
 					Image:           cfg.ChromiumImage,
 					ImagePullPolicy: corev1.PullIfNotPresent,
-					Command:         []string{HeadlessShellBinary},
+					Command:         slices.Clone(ChromiumLauncherCommand),
 					Args:            buildChromiumArgs(compiled.Session.UserDataDir),
 					Env: []corev1.EnvVar{
 						{Name: "HOME", Value: TmpMountPath},
@@ -481,6 +493,7 @@ func compilePodTopology(
 					VolumeMounts: []corev1.VolumeMount{
 						{Name: DevShmVolumeName, MountPath: DevShmMountPath},
 						{Name: TmpVolumeName, MountPath: TmpMountPath},
+						{Name: CDPPipeVolumeName, MountPath: CDPPipeMountPath},
 					},
 					Resources: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{
@@ -507,7 +520,8 @@ func compilePodTopology(
 					},
 					SecurityContext: containerSC.DeepCopy(),
 					VolumeMounts: []corev1.VolumeMount{
-						{Name: TmpVolumeName, MountPath: TmpMountPath},
+						{Name: CDPPipeVolumeName, MountPath: CDPPipeMountPath},
+						{Name: BrokerTLSVolumeName, MountPath: BrokerTLSMountPath, ReadOnly: true},
 					},
 					Resources: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{
@@ -539,6 +553,16 @@ func compilePodTopology(
 						},
 					},
 				},
+				{
+					Name: CDPPipeVolumeName,
+					VolumeSource: corev1.VolumeSource{
+						EmptyDir: &corev1.EmptyDirVolumeSource{
+							Medium:    corev1.StorageMediumMemory,
+							SizeLimit: &pipeLimit,
+						},
+					},
+				},
+				brokerTLSPodVolume(),
 			},
 		},
 	}
@@ -548,12 +572,11 @@ func compilePodTopology(
 }
 
 func buildChromiumArgs(userDataDir string) []string {
-	// Zero --no-sandbox, zero --disable-setuid-sandbox, zero 0.0.0.0 binding.
+	// Zero --no-sandbox and zero TCP DevTools listener: CDP is served only over fds 3/4
+	// (--remote-debugging-pipe) bound by ChromiumLauncherScript to FIFOs on the cdp-pipe volume.
 	return []string{
 		"--disable-gpu",
-		"--remote-debugging-address=" + RawCDPAddress,
-		fmt.Sprintf("--remote-debugging-port=%d", RawCDPPort),
-		"--remote-allow-origins=" + ChromiumRemoteAllowOrigin,
+		"--remote-debugging-pipe",
 		"--user-data-dir=" + userDataDir,
 	}
 }
@@ -561,7 +584,7 @@ func buildChromiumArgs(userDataDir string) []string {
 func buildBrokerArgs(session SessionSpec) []string {
 	args := []string{
 		fmt.Sprintf("--listen=0.0.0.0:%d", BrokerPort),
-		fmt.Sprintf("--upstream=http://%s:%d", RawCDPAddress, RawCDPPort),
+		"--cdp-pipe-dir=" + CDPPipeMountPath,
 		"--session-id=" + session.SessionID,
 		"--browser-context-id=" + session.BrowserContextID,
 		"--allowed-host=" + session.BrokerHost,
@@ -972,6 +995,14 @@ func normalizeAndValidateConfig(cfg Config) (Config, error) {
 	if strings.TrimSpace(out.ChromiumImage) == "" {
 		out.ChromiumImage = PinnedChromiumImage
 	}
+	if out.ChromiumImage != PinnedChromiumImage {
+		return Config{}, backend.NewError(
+			intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
+			fmt.Sprintf("browser image %q must be exactly the pinned %s (ADR-012 / C-10)", out.ChromiumImage, PinnedChromiumImage),
+			"leave ChromiumImage empty to use PinnedChromiumImage",
+			intent.ErrValidation,
+		)
+	}
 	if err := bootstrap.ValidateImageReference(out.ChromiumImage, true); err != nil {
 		return Config{}, err
 	}
@@ -986,9 +1017,20 @@ func normalizeAndValidateConfig(cfg Config) (Config, error) {
 	}
 
 	if strings.TrimSpace(out.BrokerImage) == "" {
-		out.BrokerImage = DefaultCDPBrokerImage
+		out.BrokerImage = PinnedBrokerImage()
+	}
+	if out.BrokerImage == "" {
+		return Config{}, backend.NewError(
+			intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeCapabilityUnsupported,
+			"CDP Broker image digest is not pinned yet (required pin, C-10)",
+			"set Config.BrokerImage to a signed "+BrokerImageRepository+"@sha256:<digest> or set PinnedBrokerImageDigest at release",
+			nil,
+		)
 	}
 	if err := bootstrap.ValidateImageReference(out.BrokerImage, true); err != nil {
+		return Config{}, err
+	}
+	if err := validateBrokerImage(out.BrokerImage); err != nil {
 		return Config{}, err
 	}
 
@@ -1270,4 +1312,47 @@ func maxInt64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+// brokerTLSVolume is the projected broker TLS volume for the Actor topology.
+func brokerTLSVolume() *BrowserProjectedTLSVolume {
+	return &BrowserProjectedTLSVolume{
+		Name:            BrokerTLSVolumeName,
+		MountPath:       BrokerTLSMountPath,
+		SignerName:      BrokerTLSSignerName,
+		KeyType:         "ECDSAP256",
+		KeyPath:         BrokerTLSKeyFile,
+		CertChainPath:   BrokerTLSCertFile,
+		TrustSignerName: BrokerClientTrustSignerName,
+		TrustBundlePath: BrokerTLSCAFile,
+		DefaultMode:     0o440,
+	}
+}
+
+// brokerTLSPodVolume renders brokerTLSVolume as a read-only projected Pod volume
+// (PodCertificate serving key/chain + ClusterTrustBundle client CA).
+func brokerTLSPodVolume() corev1.Volume {
+	v := brokerTLSVolume()
+	mode := v.DefaultMode
+	return corev1.Volume{
+		Name: v.Name,
+		VolumeSource: corev1.VolumeSource{
+			Projected: &corev1.ProjectedVolumeSource{
+				DefaultMode: &mode,
+				Sources: []corev1.VolumeProjection{
+					{PodCertificate: &corev1.PodCertificateProjection{
+						SignerName:           v.SignerName,
+						KeyType:              v.KeyType,
+						KeyPath:              v.KeyPath,
+						CertificateChainPath: v.CertChainPath,
+					}},
+					{ClusterTrustBundle: &corev1.ClusterTrustBundleProjection{
+						SignerName:    &v.TrustSignerName,
+						LabelSelector: &metav1.LabelSelector{},
+						Path:          v.TrustBundlePath,
+					}},
+				},
+			},
+		},
+	}
 }

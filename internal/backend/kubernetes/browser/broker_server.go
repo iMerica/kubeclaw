@@ -61,7 +61,7 @@ type CDPRPCError struct {
 	Message string `json:"message"`
 }
 
-// CDPUpstream abstracts the loopback-only (127.0.0.1:9222) Chromium DevTools upstream
+// CDPUpstream abstracts the Chromium DevTools upstream (--remote-debugging-pipe, never TCP)
 // so the :9443 CDP Broker can be tested deterministically without launching Chromium.
 type CDPUpstream interface {
 	Version(ctx context.Context) (CDPVersionInfo, error)
@@ -74,10 +74,7 @@ type CDPUpstream interface {
 
 // BrokerServerConfig configures a runnable/testable :9443 CDPBroker HTTP handler.
 type BrokerServerConfig struct {
-	// UpstreamAddr must always be a loopback address (127.0.0.1:9222); non-loopback fails closed.
-	UpstreamAddr string
-
-	// Upstream executes validated CDP operations against 127.0.0.1:9222.
+	// Upstream executes validated CDP operations over the Chromium DevTools pipe.
 	Upstream CDPUpstream
 
 	// Sessions maps sessionID -> BrokerPolicy for multi-session isolation on the broker.
@@ -91,12 +88,11 @@ type sessionRuntime struct {
 }
 
 // CDPBroker implements the hardened :9443 HTTP + CDP JSON-RPC broker in front of
-// loopback-only Chromium (127.0.0.1:9222), enforcing per-session mTLS SPIFFE / short-lived
+// Chromium (reached only via --remote-debugging-pipe, no TCP listener), enforcing per-session mTLS SPIFFE / short-lived
 // Bearer authentication, Host/Origin checks, URL scheme + SSRF filtering, the CDP method
 // allowlist, isolated BrowserContext/user-data-dir scoping, and :9222 URL scrubbing.
 type CDPBroker struct {
-	upstreamAddr string
-	upstream     CDPUpstream
+	upstream CDPUpstream
 
 	mu       sync.RWMutex
 	sessions map[string]*sessionRuntime
@@ -104,18 +100,11 @@ type CDPBroker struct {
 
 // NewCDPBroker validates configuration fail-closed and constructs a CDPBroker http.Handler.
 func NewCDPBroker(cfg BrokerServerConfig) (*CDPBroker, error) {
-	addr := strings.TrimSpace(cfg.UpstreamAddr)
-	if addr == "" {
-		addr = fmt.Sprintf("http://%s:%d", RawCDPAddress, RawCDPPort)
-	}
-	if err := validateLoopbackUpstream(addr); err != nil {
-		return nil, err
-	}
 	if cfg.Upstream == nil {
 		return nil, backend.NewError(
 			intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
 			"cdp broker requires a non-nil CDPUpstream",
-			"provide a loopback 127.0.0.1:9222 CDPUpstream",
+			"provide a pipe-backed CDPUpstream",
 			intent.ErrValidation,
 		)
 	}
@@ -129,9 +118,8 @@ func NewCDPBroker(cfg BrokerServerConfig) (*CDPBroker, error) {
 	}
 
 	b := &CDPBroker{
-		upstreamAddr: addr,
-		upstream:     cfg.Upstream,
-		sessions:     make(map[string]*sessionRuntime, len(cfg.Sessions)),
+		upstream: cfg.Upstream,
+		sessions: make(map[string]*sessionRuntime, len(cfg.Sessions)),
 	}
 	usedContexts := make(map[string]string, len(cfg.Sessions))
 	usedDirs := make(map[string]string, len(cfg.Sessions))
@@ -191,7 +179,7 @@ func NewCDPBroker(cfg BrokerServerConfig) (*CDPBroker, error) {
 }
 
 // Generic client-facing upstream error messages. Raw upstream errors are never returned because they
-// may reveal the loopback 127.0.0.1:9222 endpoint or other internal details.
+// may reveal internal details.
 const (
 	msgUpstreamUnavailable = "upstream cdp unavailable"
 	msgTargetNotOwned      = "target not owned by session"
@@ -231,8 +219,7 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": msgUpstreamUnavailable})
 			return
 		}
-		// Never leak 127.0.0.1:9222 to callers.
-		ver.WebSocketDebuggerURL = scrubDebuggerURL(ver.WebSocketDebuggerURL, r.Host)
+		ver.WebSocketDebuggerURL = brokerDebuggerURL(r.Host, "browser", "browser")
 		writeJSON(w, http.StatusOK, ver)
 
 	case routeList:
@@ -246,7 +233,7 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if t.BrowserContextID != bc || !isSafeTargetID(t.ID) {
 				continue
 			}
-			t.WebSocketDebuggerURL = scrubDebuggerURL(t.WebSocketDebuggerURL, r.Host)
+			t.WebSocketDebuggerURL = brokerDebuggerURL(r.Host, "page", t.ID)
 			out = append(out, t)
 		}
 		writeJSON(w, http.StatusOK, out)
@@ -262,7 +249,7 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": msgUpstreamUnavailable})
 			return
 		}
-		t.WebSocketDebuggerURL = scrubDebuggerURL(t.WebSocketDebuggerURL, r.Host)
+		t.WebSocketDebuggerURL = brokerDebuggerURL(r.Host, "page", t.ID)
 		writeJSON(w, http.StatusOK, t)
 
 	case routeActivate, routeClose:
@@ -387,29 +374,10 @@ func (b *CDPBroker) authenticateSession(requestedSession string, authIn AuthInpu
 	return nil, httpStatusForPolicyError(lastErr), lastErr
 }
 
-func validateLoopbackUpstream(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return auditViolation(fmt.Sprintf("invalid CDP upstream URL %q", raw))
-	}
-	host := strings.ToLower(u.Hostname())
-	if host != "127.0.0.1" && host != "::1" && host != "localhost" {
-		return auditViolation(fmt.Sprintf("CDP upstream %q must be loopback-only (127.0.0.1:9222, NT-10)", raw))
-	}
-	return nil
-}
-
-func scrubDebuggerURL(rawURL, brokerHost string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "ws" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
-		return ""
-	}
-	parts, err := validateBrokerPath(u.Path, u.EscapedPath())
-	if err != nil || len(parts) != 3 || parts[0] != "devtools" ||
-		(parts[1] != "browser" && parts[1] != "page") || !isSafeTargetID(parts[2]) {
-		return ""
-	}
-	return (&url.URL{Scheme: "wss", Host: brokerHost, Path: u.Path}).String()
+// brokerDebuggerURL builds the only DevTools URL clients ever see: the authenticated :9443 broker.
+// Chromium has no TCP DevTools listener, so there is no upstream URL to scrub.
+func brokerDebuggerURL(brokerHost, kind, id string) string {
+	return (&url.URL{Scheme: "wss", Host: brokerHost, Path: "/devtools/" + kind + "/" + id}).String()
 }
 
 func httpStatusForPolicyError(err error) int {
@@ -498,13 +466,11 @@ func (f *FakeCDPUpstream) TargetsInContext(browserContextID string) []CDPTarget 
 	return out
 }
 
-// Version returns simulated Chromium 159 version info pointing at loopback 127.0.0.1:9222
-// (which the broker MUST scrub to :9443 before returning to clients).
+// Version returns simulated Chromium 159 version info.
 func (f *FakeCDPUpstream) Version(ctx context.Context) (CDPVersionInfo, error) {
 	return CDPVersionInfo{
-		Browser:              "HeadlessChrome/" + PinnedChromiumVersion,
-		ProtocolVersion:      "1.3",
-		WebSocketDebuggerURL: fmt.Sprintf("ws://%s:%d/devtools/browser/fake-browser-id", RawCDPAddress, RawCDPPort),
+		Browser:         "HeadlessChrome/" + PinnedChromiumVersion,
+		ProtocolVersion: "1.3",
 	}, nil
 }
 
@@ -517,11 +483,10 @@ func (f *FakeCDPUpstream) newTargetLocked(browserContextID, targetURL string) CD
 	f.seq++
 	id := fmt.Sprintf("target-%d", f.seq)
 	t := CDPTarget{
-		ID:                   id,
-		Type:                 "page",
-		URL:                  targetURL,
-		BrowserContextID:     browserContextID,
-		WebSocketDebuggerURL: fmt.Sprintf("ws://%s:%d/devtools/page/%s", RawCDPAddress, RawCDPPort, id),
+		ID:               id,
+		Type:             "page",
+		URL:              targetURL,
+		BrowserContextID: browserContextID,
 	}
 	f.targets[id] = t
 	return t

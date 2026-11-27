@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,7 +158,7 @@ func sampleBrowserIntent(browserEnabled bool) *intent.OpenClawIntent {
 
 func TestCompileAndAuditPreferredActorTopology_NT10(t *testing.T) {
 	desired := sampleBrowserIntent(true)
-	compiled, err := Compile(desired, Config{}, backend.ApplyOptions{})
+	compiled, err := Compile(desired, Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
 	if err != nil {
 		t.Fatalf("Compile(Actor topology) failed: %v", err)
 	}
@@ -205,8 +206,8 @@ func TestCompileAndAuditPreferredActorTopology_NT10(t *testing.T) {
 	if chromium.Image != PinnedChromiumImage {
 		t.Fatalf("expected pinned Chromium 159 image %q, got %q", PinnedChromiumImage, chromium.Image)
 	}
-	if len(chromium.Command) != 1 || chromium.Command[0] != HeadlessShellBinary {
-		t.Fatalf("chromium must invoke %q directly, got %v", HeadlessShellBinary, chromium.Command)
+	if !slices.Equal(chromium.Command, ChromiumLauncherCommand) {
+		t.Fatalf("chromium must use the FIFO pipe launcher, got %v", chromium.Command)
 	}
 	for _, arg := range chromium.Args {
 		if strings.Contains(arg, "no-sandbox") || strings.Contains(arg, "run.sh") || strings.Contains(arg, "0.0.0.0") {
@@ -226,6 +227,7 @@ func TestCompileAndAuditAlternativeRuntimeClassPodTopology_NT10(t *testing.T) {
 
 	// Without AtenetEgressRoutingAsserted, alternative Pod topology MUST fail closed.
 	_, err := Compile(desired, Config{
+		BrokerImage:                 testBrokerImage,
 		Topology:                    TopologyRuntimeClassPod,
 		AtenetEgressRoutingAsserted: false,
 	}, backend.ApplyOptions{})
@@ -235,6 +237,7 @@ func TestCompileAndAuditAlternativeRuntimeClassPodTopology_NT10(t *testing.T) {
 
 	// With AtenetEgressRoutingAsserted=true, compiles and passes NT-10 audit.
 	compiled, err := Compile(desired, Config{
+		BrokerImage:                 testBrokerImage,
 		Topology:                    TopologyRuntimeClassPod,
 		AtenetEgressRoutingAsserted: true,
 	}, backend.ApplyOptions{})
@@ -257,7 +260,7 @@ func TestCompileAndAuditAlternativeRuntimeClassPodTopology_NT10(t *testing.T) {
 
 func TestNT10StaticAuditRejectsEveryForbiddenMutation(t *testing.T) {
 	baseActor := func() *CompiledBrowser {
-		c, err := Compile(sampleBrowserIntent(true), Config{}, backend.ApplyOptions{})
+		c, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
 		if err != nil {
 			t.Fatalf("base actor compile failed: %v", err)
 		}
@@ -265,6 +268,7 @@ func TestNT10StaticAuditRejectsEveryForbiddenMutation(t *testing.T) {
 	}
 	basePod := func() *CompiledBrowser {
 		c, err := Compile(sampleBrowserIntent(true), Config{
+			BrokerImage:                 testBrokerImage,
 			Topology:                    TopologyRuntimeClassPod,
 			AtenetEgressRoutingAsserted: true,
 		}, backend.ApplyOptions{})
@@ -509,6 +513,7 @@ func TestToolsBrowserFalseLaunchesNothing(t *testing.T) {
 	ctx := context.Background()
 	fakeClient := NewFakeBrowserClient()
 	b, err := New(Config{
+		BrokerImage:  testBrokerImage,
 		Client:       fakeClient,
 		ClusterProbe: healthyClusterProbe(),
 	})
@@ -518,7 +523,7 @@ func TestToolsBrowserFalseLaunchesNothing(t *testing.T) {
 
 	// 1. Compile with tools.browser=false emits zero resources.
 	disabledIntent := sampleBrowserIntent(false)
-	compiled, err := Compile(disabledIntent, Config{}, backend.ApplyOptions{})
+	compiled, err := Compile(disabledIntent, Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
 	if err != nil {
 		t.Fatalf("Compile(browser=false) failed: %v", err)
 	}
@@ -530,6 +535,7 @@ func TestToolsBrowserFalseLaunchesNothing(t *testing.T) {
 
 	// 2. Ensure with tools.browser=false launches NOTHING even if cluster probe would fail.
 	bUnhealthy, err := New(Config{
+		BrokerImage:  testBrokerImage,
 		Client:       fakeClient,
 		ClusterProbe: &fakeClusterProbe{}, // gVisor unavailable
 	})
@@ -566,6 +572,7 @@ func TestFailClosedWhenGVisorUnavailableAndExplicitC08CapabilityReport(t *testin
 	probeNoGVisor.subStatus.WorkerPoolSandboxClassResolved = false
 
 	b, err := New(Config{
+		BrokerImage:  testBrokerImage,
 		Client:       fakeClient,
 		ClusterProbe: probeNoGVisor,
 	})
@@ -594,6 +601,7 @@ func TestFailClosedWhenGVisorUnavailableAndExplicitC08CapabilityReport(t *testin
 
 	// Healthy Agent Substrate cluster reports Supported=true AND explicitly states C-08 live proof deferred to W4-P10.
 	bHealthy, err := New(Config{
+		BrokerImage:  testBrokerImage,
 		Client:       fakeClient,
 		ClusterProbe: healthyClusterProbe(),
 	})
@@ -610,6 +618,7 @@ func TestFailClosedWhenGVisorUnavailableAndExplicitC08CapabilityReport(t *testin
 
 	// Alternative Pod topology missing RuntimeClass:gvisor fails closed.
 	bPodMissingRC, err := New(Config{
+		BrokerImage:                 testBrokerImage,
 		Client:                      fakeClient,
 		Topology:                    TopologyRuntimeClassPod,
 		AtenetEgressRoutingAsserted: true,
@@ -751,8 +760,7 @@ func TestNT11BrokerLiveServerAuthHostOriginMethodsAndCrossSessionCookieIsolation
 	brokerHost := "kc-browser-personal.kubeclaw-browser-workers-team-alpha.svc.cluster.local:9443"
 
 	broker, err := NewCDPBroker(BrokerServerConfig{
-		UpstreamAddr: fmt.Sprintf("http://%s:%d", RawCDPAddress, RawCDPPort),
-		Upstream:     upstream,
+		Upstream: upstream,
 		Sessions: []BrokerPolicy{
 			{
 				SessionID:          "sess-a",
@@ -1006,24 +1014,10 @@ func TestNT11BrokerLiveServerAuthHostOriginMethodsAndCrossSessionCookieIsolation
 	}
 }
 
-func TestNewCDPBrokerRejectsNonLoopbackUpstreamAndSharedContexts(t *testing.T) {
-	_, err := NewCDPBroker(BrokerServerConfig{
-		UpstreamAddr: "http://0.0.0.0:9222",
-		Upstream:     NewFakeCDPUpstream(),
-		Sessions: []BrokerPolicy{{
-			SessionID:        "s1",
-			BrowserContextID: "bc-1",
-			Auth:             SessionAuth{BearerToken: "tok"},
-			AllowedHosts:     []string{"broker:9443"},
-		}},
-	})
-	if err == nil {
-		t.Fatalf("expected non-loopback upstream 0.0.0.0:9222 to be rejected")
-	}
-
+func TestNewCDPBrokerRejectsSharedContexts(t *testing.T) {
+	var err error
 	_, err = NewCDPBroker(BrokerServerConfig{
-		UpstreamAddr: "http://127.0.0.1:9222",
-		Upstream:     NewFakeCDPUpstream(),
+		Upstream: NewFakeCDPUpstream(),
 		Sessions: []BrokerPolicy{
 			{
 				SessionID:        "s1",

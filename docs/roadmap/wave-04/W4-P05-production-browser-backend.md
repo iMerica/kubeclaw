@@ -155,3 +155,54 @@ Existing tests were updated for the stricter semantics (`browser_test.go`: targe
 - Broker TLS material: `cmd/cdp-broker` reads `/var/run/kubeclaw/broker-tls/*`, but the audited sandbox permits only the `tmp`/`dshm` mounts. A projected PodCertificate/ClusterTrustBundle volume still has to be added to the compiler and the audit allowlist (W4-P10 / W7).
 - `golang.org/x/net/websocket` is imported directly while `go.mod` lists `golang.org/x/net` as `// indirect`. It builds, but `go mod tidy` will flip the marker. `go.mod` is outside this phase's ownership.
 - `C-08` live ActorTemplate proof and the signed broker digest (`C-10`) remain deferred to W4-P10 / Wave 7.
+
+## Revision 3
+
+Addresses the coordinator's Revision 2 review (B1 plus the follow-up items). Base `2543af4`. Status stays `review`.
+
+### B1: page JavaScript reached the loopback DevTools origin
+
+Root cause: Chromium ran a TCP DevTools listener on `127.0.0.1:9222` inside the pages' network namespace. Page JS (navigation, a `302`, `fetch`, `new WebSocket`) could reach it, and Chromium 159 accepts a DevTools WebSocket whose Origin equals its Host.
+
+Fix: the TCP DevTools listener is gone.
+- Chromium runs with `--remote-debugging-pipe`. The container command is exactly `ChromiumLauncherCommand`: `/bin/sh -c ChromiumLauncherScript`. The script creates two FIFOs on the Memory-backed `cdp-pipe` volume (`/run/kubeclaw/cdp/{in,out}`, mode 0600), binds them to fds 3 and 4, and `exec`s `/headless-shell/headless-shell "$@"`. Nothing else runs: no `run.sh`, no socat, no listener. Web content cannot open FIFOs.
+- The broker (`chromium.go`, `Chromium`) speaks NUL-delimited CDP over the FIFOs (`OpenChromiumPipe` refuses symlinks and regular files). `chromiumBrokerOrigin`, `ChromiumRemoteAllowOrigin`, the `x/net/websocket` upstream dial and `BrokerServerConfig.UpstreamAddr` are removed. Clients only ever see broker-synthesized `wss://<broker>/devtools/...` URLs.
+- The audit forbids `--remote-debugging-port`, `--remote-debugging-address`, `--remote-allow-origins`, `--remote-debugging-socket-name` and `--remote-debugging-targets` outright, in any form. It requires exactly one `--remote-debugging-pipe` and the exact launcher command.
+- This does not depend on checking the page URL before JS commands.
+
+### Other fixes
+
+| Item | Fix |
+|------|-----|
+| Broker TLS (blocking for acceptance) | `broker-tls` read-only projected volume (PodCertificate `kubeclaw.ai/browser-broker` ECDSAP256 `tls.key`/`tls.crt` + ClusterTrustBundle `kubeclaw.ai/session-identity` `ca.crt`, mode 0440) mounted only in `cdp-broker` at `/var/run/kubeclaw/broker-tls`. Pod: the audit requires `reflect.DeepEqual` with `brokerTLSPodVolume()`. Actor: `BrowserActorTemplate.BrokerTLS` must equal `brokerTLSVolume()`. |
+| Broker volume isolation | The broker mounts only `cdp-pipe` and `broker-tls` (RO), never `tmp` (Chromium profile). Mount bindings include `readOnly` and are audited exactly. |
+| Fake broker digest | `DefaultCDPBrokerImage` (sha256 of empty input) removed. `PinnedBrokerImageDigest` is an empty required pin. While it is empty, Compile requires `Config.BrokerImage` (`ErrCapabilityUnsupported` otherwise), and `ValidateReleaseReadiness()` fails. **C-10 follow-up:** set the signed release digest. The empty-input digest is always rejected. |
+| Image pins | The audit and Compile require the Chromium image to equal `PinnedChromiumImage` exactly. The broker image must be `ghcr.io/imerica/kubeclaw-cdp-broker[:tag]@sha256:<64 lowercase hex>`, not the empty digest, and equal to the release pin once set (`validateBrokerImage`). |
+| Per-command page WebSocket | Replaced by one persistent flat session per page target (`Target.attachToTarget{flatten:true}` once, reused; dropped on close, detach or destroy), so `objectId`/`nodeId` chains work. Client ids are mapped back. Target ownership is re-verified upstream. Logical BrowserContext IDs are translated to Chromium-assigned IDs and never exposed. |
+| `main.go` | Honors `--browser-context-id` (binds it to a Chromium-created context). New `--cdp-pipe-dir` (replaces `--upstream`). Read/write/header/idle timeouts, a 16 KiB header cap, and `MaxBytesHandler` body cap. `GetConfigForClient` reloads the serving keypair and client CA on rotation, keeping the last good pair during a partial rotation. Stops serving when the Chromium pipe closes. |
+| Dockerfile | `GO_IMAGE` is a required build arg with no default; the build fails unless it is `@sha256:`-pinned. I could not verify a golang digest here, so it is recorded as a required pin. |
+
+### Tests (new: `revision3_test.go`, `cmd/cdp-broker/main_test.go`)
+
+- `TestR3B1NoTCPDevToolsListenerConfigured`: both topologies have no chromium ports, the launcher command, `--remote-debugging-pipe`, and no port, address, allow-origins, `9222`, socat or `run.sh`. Negative subtests cover each forbidden flag form, a missing pipe flag, a direct `headless-shell` without fds, a launcher with an appended socat bridge, and a declared port 9222.
+- `TestR3B1LauncherScriptLiveFIFOs`: runs the real launcher script with `/bin/sh` and real FIFOs against a fake `headless-shell` that echoes fd 3 to fd 4, and completes a CDP round trip through `OpenChromiumPipe`.
+- `TestR3OpenChromiumPipeRejectsNonFIFOs`: a regular file or symlink in place of a FIFO is refused.
+- `TestR3PipeClientPersistentSessionAndContextScoping`: one attach for chained `Runtime.*` calls, id mapping, logical-to-real context translation, foreign target rejected before any command is sent, non-allowlisted methods rejected upstream, unbound context rejected.
+- `TestR3BrokerTLSVolumeAndVolumeIsolation`: broker mounting `tmp`, chromium mounting `broker-tls`, RW `broker-tls`, an added Secret source, a swapped signer, a Secret volume replacement, `cdp-pipe` on disk, actor `BrokerTLS` missing or altered, missing `cdp-pipe` mount.
+- `TestR3ImagePins`: the attacker `chromedp/headless-shell` repo is rejected by both the audit and Compile; broker empty-input digest, foreign repo, tag only, repo prefix and uppercase hex are rejected; Compile fails without a broker image while the pin is unset; `ValidateReleaseReadiness` fails.
+- `TestTLSReloaderPicksUpRotation`, `TestTLSReloaderFailsClosedWithoutMaterial`.
+
+### Verification (Revision 3)
+
+- `go build ./internal/backend/kubernetes/browser/...`: PASS
+- `go vet ./internal/backend/kubernetes/browser/...`: PASS
+- `go test -race -count=1 ./internal/backend/kubernetes/browser/...`: PASS (273 passing tests and subtests, 0 failures, 0 skips)
+- `git diff --check`, `gofmt -l`: clean
+
+### Unresolved risks (Revision 3)
+
+- Live proof on Chromium 159 under gVisor (W4-P10) still needs to confirm three things: the chromedp image provides `/bin/sh` and `mkfifo`; cross-container FIFOs work on a Memory `emptyDir` in one gVisor sandbox; and the B1 reproduction now fails (nothing listening on any loopback port).
+- If the broker restarts, Chromium may get `EPIPE` on fd 4 and exit, and the Pod topology uses `RestartPolicy: Never`. The session then fails closed and needs relaunch.
+- CDP events are not forwarded to clients (responses only).
+- Required pins still open: `PinnedBrokerImageDigest` (C-10, Wave 7) and the Dockerfile `GO_IMAGE` digest.
+- The PodCertificate signer `kubeclaw.ai/browser-broker` and trust-bundle signer `kubeclaw.ai/session-identity` need controllers or issuers provisioned (Wave 5 identity).

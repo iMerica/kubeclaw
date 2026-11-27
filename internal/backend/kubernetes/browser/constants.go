@@ -1,8 +1,13 @@
 package browser
 
 import (
+	"fmt"
+	"regexp"
+
+	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/bootstrap"
 	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/substrate"
+	"github.com/iMerica/kubeclaw/internal/intent"
 )
 
 // Exact approved production browser & sandbox constants sourced from
@@ -14,9 +19,16 @@ const (
 	// PinnedChromiumImage is the immutable digest-pinned chromedp/headless-shell image (ADR-012 / C-10).
 	PinnedChromiumImage = bootstrap.ChromiumImage
 
-	// DefaultCDPBrokerImage is the digest-pinned reference for the KubeClaw :9443 CDP Broker sidecar.
-	// Replaced by the signed release digest published in Wave 7 (C-10); must always carry @sha256:.
-	DefaultCDPBrokerImage = "ghcr.io/imerica/kubeclaw-cdp-broker:v1.0.0-dev@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	// BrokerImageRepository is the only accepted repository for the :9443 CDP Broker image.
+	BrokerImageRepository = "ghcr.io/imerica/kubeclaw-cdp-broker"
+
+	// PinnedBrokerImageDigest is the signed release digest of the CDP Broker image. It is a REQUIRED
+	// pin that is intentionally empty until the Wave 7 signed release (C-10): Compile then requires
+	// Config.BrokerImage explicitly and ValidateReleaseReadiness fails. Never set a placeholder.
+	PinnedBrokerImageDigest = ""
+
+	// emptySHA256 is the digest of zero bytes; it is never a real image and is always rejected.
+	emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 	// PinnedWorkerImage is the digest-pinned Agent Substrate gVisor worker image (C-10).
 	PinnedWorkerImage = bootstrap.SubstrateAteWorkerGVisorImage
@@ -46,15 +58,62 @@ const (
 	// ForbiddenRunScript is the upstream wrapper script that injects --no-sandbox and socat.
 	ForbiddenRunScript = "/headless-shell/run.sh"
 
-	// RawCDPAddress binds Chromium's DevTools listener strictly to loopback inside the sandbox.
+	// RawCDPAddress is the loopback address a TCP DevTools listener would use. No TCP DevTools
+	// listener is ever configured (Revision 3): CDP runs over --remote-debugging-pipe only.
 	RawCDPAddress = "127.0.0.1"
 
-	// RawCDPPort is Chromium's internal loopback CDP port (never exposed outside the sandbox).
+	// RawCDPPort is Chromium's default TCP DevTools port. It must never be configured or exposed.
 	RawCDPPort int32 = 9222
 
-	// ChromiumRemoteAllowOrigin is the single exact --remote-allow-origins value (the loopback DevTools
-	// origin used by the in-sandbox broker). Wildcards or any other origin are forbidden (NT-10).
-	ChromiumRemoteAllowOrigin = "http://127.0.0.1:9222"
+	// CDPPipeVolumeName is the Memory-backed volume holding the two DevTools FIFOs. It is mounted
+	// by the chromium launcher and the broker only, and never holds browser profile data.
+	CDPPipeVolumeName = "cdp-pipe"
+
+	// CDPPipeMountPath is where the DevTools FIFOs live.
+	CDPPipeMountPath = "/run/kubeclaw/cdp"
+
+	// CDPPipeSizeLimit bounds the FIFO volume (FIFOs hold no data on disk).
+	CDPPipeSizeLimit = "1Mi"
+
+	// CDPPipeSizeLimitBytes is 1 MiB in bytes.
+	CDPPipeSizeLimitBytes int64 = 1024 * 1024
+
+	// CDPPipeToChromium is the FIFO the broker writes and Chromium reads as fd 3.
+	CDPPipeToChromium = CDPPipeMountPath + "/in"
+
+	// CDPPipeFromChromium is the FIFO Chromium writes as fd 4 and the broker reads.
+	CDPPipeFromChromium = CDPPipeMountPath + "/out"
+
+	// ChromiumLauncherScript creates the FIFOs if absent, binds them to fds 3/4, and execs Chromium
+	// with --remote-debugging-pipe. It is the only permitted Chromium entrypoint: no TCP listener,
+	// no run.sh, no extra processes. Page JavaScript cannot open FIFOs, unlike a loopback TCP port.
+	ChromiumLauncherScript = `set -eu
+d=` + CDPPipeMountPath + `
+[ -p "$d/in" ] || mkfifo -m 600 "$d/in"
+[ -p "$d/out" ] || mkfifo -m 600 "$d/out"
+exec 3<"$d/in" 4>"$d/out"
+exec ` + HeadlessShellBinary + ` "$@"`
+
+	// ChromiumLauncherName is $0 for the launcher shell.
+	ChromiumLauncherName = "kubeclaw-chromium-launcher"
+
+	// BrokerTLSVolumeName is the read-only projected volume with the broker's serving certificate
+	// and client trust bundle. Mounted in the cdp-broker container only.
+	BrokerTLSVolumeName = "broker-tls"
+
+	// BrokerTLSMountPath is where the broker reads its TLS material.
+	BrokerTLSMountPath = "/var/run/kubeclaw/broker-tls"
+
+	// BrokerTLSSignerName issues the broker's serving certificate via PodCertificateRequest.
+	BrokerTLSSignerName = "kubeclaw.ai/browser-broker"
+
+	// BrokerClientTrustSignerName names the ClusterTrustBundle that issues owning-session SPIFFE client certs.
+	BrokerClientTrustSignerName = "kubeclaw.ai/session-identity"
+
+	// BrokerTLSKeyFile, BrokerTLSCertFile and BrokerTLSCAFile are the projected file names.
+	BrokerTLSKeyFile  = "tls.key"
+	BrokerTLSCertFile = "tls.crt"
+	BrokerTLSCAFile   = "ca.crt"
 
 	// BrokerPort is the authenticated, policy-filtering CDP Broker listener port (ADR-012 / C-08).
 	BrokerPort int32 = 9443
@@ -183,4 +242,45 @@ var ExplicitDeniedServicePorts = []DeniedServiceTarget{
 	{Name: "model-gateway", Namespace: DefaultModelGatewayNamespace, Ports: []int32{DefaultModelGatewayPort, DefaultModelGatewayAdminPort}},
 	{Name: "credential-provider", Namespace: SubstrateNamespace, Ports: []int32{DefaultCredentialProviderPort}},
 	{Name: "raw-cdp", CIDRs: []string{"127.0.0.0/8", "::1/128"}, Ports: []int32{RawCDPPort}},
+}
+
+// ChromiumLauncherCommand is the exact Chromium container command (args follow as "$@").
+var ChromiumLauncherCommand = []string{"/bin/sh", "-c", ChromiumLauncherScript, ChromiumLauncherName}
+
+var brokerImageRegex = regexp.MustCompile(`^` + regexp.QuoteMeta(BrokerImageRepository) + `(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:([0-9a-f]{64})$`)
+
+// PinnedBrokerImage returns the release-pinned broker image, or "" while the pin is unset.
+func PinnedBrokerImage() string {
+	if PinnedBrokerImageDigest == "" {
+		return ""
+	}
+	return BrokerImageRepository + "@sha256:" + PinnedBrokerImageDigest
+}
+
+// validateBrokerImage requires the KubeClaw broker repository, a real-looking sha256 digest (never the
+// empty-input digest) and, once the release pin is set, exactly that digest.
+func validateBrokerImage(image string) error {
+	m := brokerImageRegex.FindStringSubmatch(image)
+	if m == nil {
+		return auditViolation(fmt.Sprintf("cdp-broker image %q must be %s@sha256:<digest> (C-10)", image, BrokerImageRepository))
+	}
+	if m[1] == emptySHA256 {
+		return auditViolation("cdp-broker image digest is the sha256 of empty input (placeholder digests are forbidden, C-10)")
+	}
+	if PinnedBrokerImageDigest != "" && m[1] != PinnedBrokerImageDigest {
+		return auditViolation(fmt.Sprintf("cdp-broker image digest must equal the release pin %s (C-10)", PinnedBrokerImageDigest))
+	}
+	return nil
+}
+
+// ValidateReleaseReadiness fails until the signed CDP Broker release digest is pinned (C-10 follow-up).
+func ValidateReleaseReadiness() error {
+	if PinnedBrokerImageDigest == "" {
+		return backend.NewError(
+			intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeCapabilityUnsupported,
+			"CDP Broker release digest is not pinned (PinnedBrokerImageDigest is empty)",
+			"publish and sign kubeclaw-cdp-broker, then set PinnedBrokerImageDigest (C-10)", nil,
+		)
+	}
+	return validateBrokerImage(PinnedBrokerImage())
 }

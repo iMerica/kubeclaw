@@ -63,7 +63,7 @@ type Config struct {
 	ChromiumImage string
 
 	// BrokerImage is the immutable digest-pinned :9443 CDP Broker image (C-10).
-	// Defaults to DefaultCDPBrokerImage.
+	// Defaults to PinnedBrokerImage(); while that release pin is empty, it is REQUIRED (C-10).
 	BrokerImage string
 
 	// WorkerImage is the immutable digest-pinned ateworker-gvisor image (Actor topology).
@@ -225,6 +225,22 @@ type BrowserActorTemplate struct {
 	SnapshotConfig               substrate.SnapshotConfig
 	IngressAllowedSPIFFEIDs      []string
 	IngressPort                  int32
+	// BrokerTLS is the read-only projected TLS volume mounted only into the cdp-broker container.
+	BrokerTLS *BrowserProjectedTLSVolume
+}
+
+// BrowserProjectedTLSVolume models the broker's read-only projected TLS volume: a PodCertificate
+// serving key/chain and a ClusterTrustBundle for owning-session client certificates.
+type BrowserProjectedTLSVolume struct {
+	Name            string
+	MountPath       string
+	SignerName      string
+	KeyType         string
+	KeyPath         string
+	CertChainPath   string
+	TrustSignerName string
+	TrustBundlePath string
+	DefaultMode     int32
 }
 
 // BrowserActor models the compiled Agent Substrate Actor instance for a browser session.

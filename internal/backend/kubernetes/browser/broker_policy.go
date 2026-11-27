@@ -647,11 +647,10 @@ func (e *BrokerEvaluator) EvaluateURL(ctx context.Context, rawURL string) error 
 // IPv4 forms, internal cluster hostnames, hosts outside AllowedTargetHosts (empty list = deny all),
 // and DNS names resolving to any blocked address.
 //
-// Residual TOCTOU (tracked for W4-P10): the broker's DNS lookup does NOT defeat DNS rebinding.
-// Chromium re-resolves names independently after this check and follows HTTP redirects (for example
-// a public host answering `302 Location: http://127.0.0.1:9222/json/version`), and sandbox-local
-// loopback is not mediated by atenet-egress. Closing this requires `--remote-debugging-pipe` (no
-// loopback CDP listener) and/or Fetch-domain redirect filtering inside the broker, which W4-P10 owns.
+// DNS note: this lookup is a point-in-time check. Chromium re-resolves names and follows redirects
+// after it, so it does not defeat DNS rebinding or a `302` to an internal address. Since Revision 3
+// that no longer reaches CDP: Chromium has no TCP DevTools listener (--remote-debugging-pipe only),
+// and non-loopback internal destinations remain blocked by atenet-egress / NetworkPolicy.
 func (e *BrokerEvaluator) CanonicalTargetURL(ctx context.Context, rawURL string) (string, error) {
 	if rawURL == "" {
 		return "", fmt.Errorf("%w: target URL must not be empty", ErrBrokerPolicyDenied)

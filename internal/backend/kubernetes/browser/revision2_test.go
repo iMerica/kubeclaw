@@ -549,14 +549,14 @@ func TestR2Finding4ResolverDefaultAndIPv6Prefixes(t *testing.T) {
 
 func TestR2Finding5StaticAuditHardening(t *testing.T) {
 	baseActor := func() *CompiledBrowser {
-		c, err := Compile(sampleBrowserIntent(true), Config{}, backend.ApplyOptions{})
+		c, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
 		if err != nil {
 			t.Fatalf("compile actor: %v", err)
 		}
 		return c
 	}
 	basePod := func() *CompiledBrowser {
-		c, err := Compile(sampleBrowserIntent(true), Config{Topology: TopologyRuntimeClassPod, AtenetEgressRoutingAsserted: true}, backend.ApplyOptions{})
+		c, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage, Topology: TopologyRuntimeClassPod, AtenetEgressRoutingAsserted: true}, backend.ApplyOptions{})
 		if err != nil {
 			t.Fatalf("compile pod: %v", err)
 		}
@@ -847,6 +847,7 @@ func TestR2Finding5RuntimeClassHandlerMustBeRunsc(t *testing.T) {
 	}{{"runc", false}, {"kata", false}, {"runsc-debug", false}, {" runsc", false}, {"runsc", true}} {
 		t.Run("handler "+tc.handler, func(t *testing.T) {
 			b, err := New(Config{
+				BrokerImage:                 testBrokerImage,
 				Client:                      NewFakeBrowserClient(),
 				Topology:                    TopologyRuntimeClassPod,
 				AtenetEgressRoutingAsserted: true,
@@ -978,7 +979,7 @@ func TestR2Finding7EmptyAllowlistAndC02Coverage(t *testing.T) {
 	compileWith := func(mut func(*intent.OpenClawIntent)) error {
 		d := sampleBrowserIntent(true)
 		mut(d)
-		_, err := Compile(d, Config{}, backend.ApplyOptions{})
+		_, err := Compile(d, Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
 		return err
 	}
 	allow := func(hosts ...string) func(*intent.OpenClawIntent) {
@@ -1036,3 +1037,6 @@ func TestR2Finding7EmptyAllowlistAndC02Coverage(t *testing.T) {
 		}
 	})
 }
+
+// testBrokerImage is a syntactically valid test-only broker image (never the empty-input digest).
+const testBrokerImage = BrokerImageRepository + "@sha256:1111111111111111111111111111111111111111111111111111111111111111"
