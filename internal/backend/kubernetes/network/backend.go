@@ -24,9 +24,9 @@ type Backend struct {
 	now          func() time.Time
 	wait         func(ctx context.Context, d time.Duration) error
 
-	mu       sync.RWMutex
-	tracked  map[string]trackedPolicyState
-	lastCNI  *bootstrap.CNIProbeResult
+	mu      sync.RWMutex
+	tracked map[string]trackedPolicyState
+	lastCNI *bootstrap.CNIProbeResult
 }
 
 type trackedPolicyState struct {
@@ -46,6 +46,7 @@ type trackedPolicyState struct {
 	convergesAt     time.Time
 	warnings        []string
 	compiled        CompiledPolicy
+	bundle          *CNIManifestBundle
 }
 
 var _ backend.NetworkPolicyBackend = (*Backend)(nil)
@@ -74,7 +75,7 @@ func New(cfg Config) (*Backend, error) {
 	if norm.DefaultPropagationTimeout == 0 {
 		norm.DefaultPropagationTimeout = norm.PolicyCacheTTL
 	}
-	if _, _, err := parseAPIServerCIDRs(norm.APIServerCIDRs); err != nil {
+	if err := validateCNIConfig(norm); err != nil {
 		return nil, err
 	}
 
@@ -85,6 +86,17 @@ func New(cfg Config) (*Backend, error) {
 	waitFn := norm.Wait
 	if waitFn == nil {
 		waitFn = defaultWait
+	}
+
+	if (norm.EgressClient == nil || norm.CNIApplier == nil) && !norm.AllowInMemoryClients {
+		return nil, backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodeCapabilityUnsupported,
+			"network backend requires a live EgressClient and CNIApplier (in-memory clients never reach the cluster; refusing to report unverifiable enforcement)",
+			"supply live EgressPolicyClient and NetworkPolicyApplier implementations (set AllowInMemoryClients only in tests)",
+			nil,
+		)
 	}
 
 	egressClient := norm.EgressClient
@@ -337,7 +349,7 @@ func (b *Backend) ApplyPolicy(ctx context.Context, desired *intent.OpenClawInten
 	}
 
 	b.mu.Lock()
-	b.tracked[ref.Key()] = trackedPolicyState{
+	b.tracked[canonicalRefKey(ref)] = trackedPolicyState{
 		ref:             ref,
 		atespace:        compiled.Atespace,
 		policyName:      compiled.PolicyName,
@@ -354,6 +366,7 @@ func (b *Backend) ApplyPolicy(ctx context.Context, desired *intent.OpenClawInten
 		convergesAt:     convergesAt,
 		warnings:        slices.Clone(compiled.Warnings),
 		compiled:        compiled.Clone(),
+		bundle:          bundle.Clone(),
 	}
 	b.mu.Unlock()
 
@@ -399,7 +412,7 @@ func (b *Backend) DeletePolicy(ctx context.Context, ref backend.WorkloadRef, opt
 	defaultDenyName := NonSubstrateDefaultDenyPolicyName(ref)
 
 	b.mu.RLock()
-	if tr, ok := b.tracked[ref.Key()]; ok {
+	if tr, ok := b.tracked[canonicalRefKey(ref)]; ok {
 		atespace = tr.atespace
 		policyName = tr.policyName
 		workerNS = tr.workerNamespace
@@ -443,7 +456,7 @@ func (b *Backend) DeletePolicy(ctx context.Context, ref backend.WorkloadRef, opt
 	}
 
 	b.mu.Lock()
-	delete(b.tracked, ref.Key())
+	delete(b.tracked, canonicalRefKey(ref))
 	b.mu.Unlock()
 	return nil
 }
@@ -485,23 +498,23 @@ func (b *Backend) VerifyEnforcement(ctx context.Context, ref backend.WorkloadRef
 	}
 
 	b.mu.RLock()
-	tr, hasTracked := b.tracked[ref.Key()]
+	tr, hasTracked := b.tracked[canonicalRefKey(ref)]
 	b.mu.RUnlock()
 
 	if !hasTracked {
 		return backend.PolicyStatus{
-				Ref:                 ref,
-				Enforced:            false,
-				DefaultDenyVerified: false,
-				Converged:           false,
-			}, backend.NewError(
-				intent.TargetKubernetes,
-				backend.ComponentNetworkPolicy,
-				backend.ErrorCodeNotFound,
-				fmt.Sprintf("network policy for %q has not been applied", ref.Key()),
-				"apply network policy with ApplyPolicy before verifying enforcement",
-				backend.ErrNotFound,
-			)
+			Ref:                 ref,
+			Enforced:            false,
+			DefaultDenyVerified: false,
+			Converged:           false,
+		}, backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodeNotFound,
+			fmt.Sprintf("network policy for %q has not been applied", ref.Key()),
+			"apply network policy with ApplyPolicy before verifying enforcement",
+			backend.ErrNotFound,
+		)
 	}
 
 	// Verify live EgressPolicy presence, validity, and zero drift.
@@ -527,22 +540,22 @@ func (b *Backend) VerifyEnforcement(ctx context.Context, ref backend.WorkloadRef
 	if !policiesEqual(livePolicy.Policy, tr.compiled.EgressPolicy) {
 		msg := fmt.Sprintf("EgressPolicy drift detected for %q (live rules differ from applied policy)", ref.Key())
 		return backend.PolicyStatus{
-				Ref:                 ref,
-				Enforced:            false,
-				DefaultDenyVerified: false,
-				AllowedRuleCount:    tr.allowedCount,
-				Converged:           false,
-				ObservedGeneration:  tr.generation,
-				Message:             msg,
-				Warnings:            slices.Clone(tr.warnings),
-			}, backend.NewError(
-				intent.TargetKubernetes,
-				backend.ComponentNetworkPolicy,
-				backend.ErrorCodePolicyViolation,
-				msg,
-				"re-run ApplyPolicy to reconcile and prune drifted EgressPolicy rules",
-				backend.ErrPolicyViolation,
-			)
+			Ref:                 ref,
+			Enforced:            false,
+			DefaultDenyVerified: false,
+			AllowedRuleCount:    tr.allowedCount,
+			Converged:           false,
+			ObservedGeneration:  tr.generation,
+			Message:             msg,
+			Warnings:            slices.Clone(tr.warnings),
+		}, backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodePolicyViolation,
+			msg,
+			"re-run ApplyPolicy to reconcile and prune drifted EgressPolicy rules",
+			backend.ErrPolicyViolation,
+		)
 	}
 
 	// Verify all three C-06 CNI NetworkPolicies exist and still pass security audits.
@@ -594,7 +607,11 @@ func (b *Backend) VerifyEnforcement(ctx context.Context, ref backend.WorkloadRef
 			Warnings:            slices.Clone(tr.warnings),
 		}, err
 	}
-	if err := verifyAtenetEgressPublicPortsMatch(atenetNP, tr.compiled.ExternalTCPPorts); err != nil {
+	driftErr := verifyAtenetEgressPublicPortsMatch(atenetNP, tr.compiled.ExternalTCPPorts)
+	if driftErr == nil {
+		driftErr = verifyBundleMatches(bundle, tr.bundle)
+	}
+	if err := driftErr; err != nil {
 		return backend.PolicyStatus{
 			Ref:                 ref,
 			Enforced:            false,
@@ -650,7 +667,17 @@ func (b *Backend) VerifyEnforcement(ctx context.Context, ref backend.WorkloadRef
 
 func (b *Backend) verifyDNSLookupFamily(ctx context.Context) error {
 	if b.cfg.ClusterProbe == nil {
-		return nil
+		if b.cfg.UnsafeSkipDNSLookupFamilyProbe {
+			return nil
+		}
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodeCapabilityUnsupported,
+			"atenet-egress dns_lookup_family cannot be verified: no ClusterProbe configured (ADR-008 / W0-P11)",
+			"configure a ClusterProbe that reports atenet-egress dns_lookup_family and node dual-stack status",
+			nil,
+		)
 	}
 	subStatus, err := b.cfg.ClusterProbe.CheckSubstrateControlPlane(ctx)
 	if err != nil {
@@ -696,17 +723,48 @@ func (b *Backend) verifyDNSLookupFamily(ctx context.Context) error {
 			nil,
 		)
 	}
-	if !nodeStatus.DualStackIPv6Verified && strings.EqualFold(subStatus.AtenetEgressDNSLookupFamily, DNSLookupFamilyDualStack) {
+	// ADR-008 / W0-P11: without verified dual-stack IPv6 egress (configured AND
+	// live-probed), atenet-egress MUST use exactly V4_ONLY. AUTO, V6_ONLY, ALL, blank,
+	// or any other value fails closed. With verified dual-stack, only the two
+	// approved values are accepted.
+	observed := strings.TrimSpace(subStatus.AtenetEgressDNSLookupFamily)
+	dualStack := b.cfg.DualStackIPv6Verified && nodeStatus.DualStackIPv6Verified
+	if !dualStack && observed != DNSLookupFamilyV4Only {
 		return backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentNetworkPolicy,
 			backend.ErrorCodeCapabilityUnsupported,
-			"atenet-egress uses dns_lookup_family: ALL on an IPv4-only cluster (causes 503 UF on dual-stack domains, ADR-008 / W0-P11)",
+			fmt.Sprintf("atenet-egress uses dns_lookup_family %q without verified dual-stack IPv6 egress; only %q is permitted (ADR-008 / W0-P11)", observed, DNSLookupFamilyV4Only),
 			"configure dns_lookup_family: V4_ONLY in atenet-egress egress_dns_cache",
 			nil,
 		)
 	}
+	if dualStack && observed != DNSLookupFamilyV4Only && observed != DNSLookupFamilyDualStack {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodeCapabilityUnsupported,
+			fmt.Sprintf("atenet-egress uses unsupported dns_lookup_family %q (only %q or %q are permitted)", observed, DNSLookupFamilyV4Only, DNSLookupFamilyDualStack),
+			"configure dns_lookup_family: V4_ONLY or ALL in atenet-egress egress_dns_cache",
+			nil,
+		)
+	}
 	return nil
+}
+
+// verifyBundleMatches compares every live C-06 NetworkPolicy against the bundle
+// applied by ApplyPolicy. A missing applied bundle fails closed.
+func verifyBundleMatches(live, want *CNIManifestBundle) error {
+	if want == nil {
+		return c06Err("no applied CNI NetworkPolicy bundle recorded for drift verification", "re-run ApplyPolicy")
+	}
+	if err := verifyNetworkPolicyMatches("WorkerPool", live.WorkerPoolEgress, want.WorkerPoolEgress); err != nil {
+		return err
+	}
+	if err := verifyNetworkPolicyMatches("atenet-egress", live.AtenetEgress, want.AtenetEgress); err != nil {
+		return err
+	}
+	return verifyNetworkPolicyMatches("non-Substrate default-deny", live.NonSubstrateDefaultDeny, want.NonSubstrateDefaultDeny)
 }
 
 func (b *Backend) waitForConvergence(

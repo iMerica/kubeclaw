@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -185,10 +186,12 @@ func CompileEgressPolicy(desired *intent.OpenClawIntent, cfg Config, opts backen
 	})
 
 	egressRules := make([]EgressRule, 0, len(normRules)+1)
+	boundEffects := make(map[string]struct{}, len(ruleEffects))
 	for _, nr := range normRules {
 		key := fmt.Sprintf("%s:%d:%s", nr.host, nr.port, nr.protocol)
 		var effects *HTTPRuleEffects
 		if rhs := ruleEffects[key]; len(rhs) > 0 {
+			boundEffects[key] = struct{}{}
 			if nr.protocol == ProtocolTLS {
 				return nil, backend.NewError(
 					intent.TargetKubernetes,
@@ -232,9 +235,34 @@ func CompileEgressPolicy(desired *intent.OpenClawIntent, cfg Config, opts backen
 		}
 	}
 
+	// Every mediated credential effect must be bound to exactly one emitted http/https
+	// rule; an orphaned effect means a credential would be silently dropped.
+	for key, rhs := range ruleEffects {
+		if _, ok := boundEffects[key]; !ok && len(rhs) > 0 {
+			return nil, backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentNetworkPolicy,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("mediated credential effect for %q is not bound to any emitted EgressPolicy rule (credential would be silently dropped)", key),
+				"declare an explicit https/http allow rule for every mediated credential host:port",
+				intent.ErrValidation,
+			)
+		}
+	}
+
 	gatewayMediated := isGatewayMediated(desired)
 	if gatewayMediated && strings.TrimSpace(cfg.ModelGatewayServiceHost) != "" {
 		gwHost := strings.ToLower(strings.TrimSpace(cfg.ModelGatewayServiceHost))
+		if strings.Contains(gwHost, "*") {
+			return nil, backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentNetworkPolicy,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("config.modelGatewayServiceHost %q must be an exact service host (wildcards forbidden)", cfg.ModelGatewayServiceHost),
+				"set the exact Model Gateway Service DNS name",
+				intent.ErrValidation,
+			)
+		}
 		if err := validatePortableHostname("config.modelGatewayServiceHost", gwHost); err != nil {
 			return nil, err
 		}
@@ -313,6 +341,9 @@ func ValidateEgressPolicy(policy *EgressPolicy) error {
 			"compile an EgressPolicy before validation",
 			intent.ErrValidation,
 		)
+	}
+	if err := validateEgressRuleConflicts(policy); err != nil {
+		return err
 	}
 	seenHostPort := make(map[string]struct{})
 	for i, r := range policy.Rules {
@@ -413,14 +444,129 @@ func ValidateEgressPolicy(policy *EgressPolicy) error {
 			)
 		}
 		if effects != nil {
+			seenHeaders := make(map[string]struct{}, len(effects.ReplaceHeaders))
 			for ei, rh := range effects.ReplaceHeaders {
 				if err := validateReplaceHeader(fmt.Sprintf("egressPolicy.rules[%d].effects.replaceHeaders[%d]", i, ei), rh); err != nil {
 					return err
+				}
+				h := strings.ToLower(rh.Header)
+				if _, dup := seenHeaders[h]; dup {
+					return backend.NewError(
+						intent.TargetKubernetes,
+						backend.ComponentNetworkPolicy,
+						backend.ErrorCodeConflict,
+						fmt.Sprintf("EgressPolicy.rules[%d] binds header %q more than once", i, rh.Header),
+						"bind at most one credential per HTTP header on a given rule",
+						backend.ErrConflict,
+					)
+				}
+				seenHeaders[h] = struct{}{}
+			}
+		}
+	}
+	return nil
+}
+
+type egressRuleView struct {
+	idx     int
+	host    string
+	ports   []int32
+	proto   string
+	effects map[string]struct{}
+}
+
+func ruleViews(policy *EgressPolicy) []egressRuleView {
+	var out []egressRuleView
+	for i, r := range policy.Rules {
+		var hosts []string
+		var ports *Ports
+		var eff *HTTPRuleEffects
+		var proto string
+		switch {
+		case r.HTTP != nil && r.HTTPS == nil && r.TLSPassthrough == nil:
+			hosts, ports, eff, proto = r.HTTP.Hostnames, r.HTTP.Ports, r.HTTP.Effects, ProtocolHTTP
+		case r.HTTPS != nil && r.HTTP == nil && r.TLSPassthrough == nil:
+			hosts, ports, eff, proto = r.HTTPS.Hostnames, r.HTTPS.Ports, r.HTTPS.Effects, ProtocolHTTPS
+		case r.TLSPassthrough != nil && r.HTTP == nil && r.HTTPS == nil:
+			hosts, ports, proto = r.TLSPassthrough.Hostnames, r.TLSPassthrough.Ports, ProtocolTLS
+		default:
+			continue // union-arm errors are reported by ValidateEgressPolicy
+		}
+		effSet := make(map[string]struct{})
+		if eff != nil {
+			for _, rh := range eff.ReplaceHeaders {
+				effSet[rh.Header+"\x00"+rh.Prefix+"\x00"+rh.CredentialURI] = struct{}{}
+			}
+		}
+		var nums []int32
+		if ports != nil {
+			nums = ports.Numbers
+		}
+		for _, h := range hosts {
+			out = append(out, egressRuleView{idx: i, host: h, ports: nums, proto: proto, effects: effSet})
+		}
+	}
+	return out
+}
+
+// validateEgressRuleConflicts mirrors the credential backend (W4-P07) NT-08 rules so
+// both backends accept the same EgressPolicy shapes, with or without credentials:
+//   - the same host with different protocols on overlapping ports is rejected;
+//   - the same host and protocol with different replaceHeaders effects is rejected;
+//   - a wildcard rule carrying effects shadowed by an exact host rule with a different
+//     protocol or without those effects is rejected (credential would be dropped).
+func validateEgressRuleConflicts(policy *EgressPolicy) error {
+	conflict := func(msg string) error {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodePolicyViolation,
+			"NT-08 violation: "+msg,
+			"use a single protocol per host and port, and bind mediated credentials consistently across overlapping wildcard and exact hosts",
+			backend.ErrPolicyViolation,
+		)
+	}
+	views := ruleViews(policy)
+	for i, a := range views {
+		for j, b := range views {
+			if i == j || !portsOverlap(a.ports, b.ports) {
+				continue
+			}
+			if a.host == b.host {
+				if i > j {
+					continue
+				}
+				if a.proto != b.proto {
+					return conflict(fmt.Sprintf("EgressPolicy.rules[%d] (%s) and rules[%d] (%s) both match host %q on overlapping ports with conflicting protocols", a.idx, a.proto, b.idx, b.proto, a.host))
+				}
+				if !maps.Equal(a.effects, b.effects) {
+					return conflict(fmt.Sprintf("EgressPolicy.rules[%d] and rules[%d] match %s://%s on overlapping ports with different replaceHeaders effects", a.idx, b.idx, a.proto, a.host))
+				}
+				continue
+			}
+			if len(a.effects) == 0 || !strings.HasPrefix(a.host, "*.") || strings.HasPrefix(b.host, "*.") || !hostMatchesAllowPattern(b.host, a.host) {
+				continue
+			}
+			if a.proto != b.proto {
+				return conflict(fmt.Sprintf("EgressPolicy.rules[%d] (%s %q) shadows mediated wildcard rules[%d] (%s %q) and would silently drop credential mediation", b.idx, b.proto, b.host, a.idx, a.proto, a.host))
+			}
+			for k := range a.effects {
+				if _, ok := b.effects[k]; !ok {
+					return conflict(fmt.Sprintf("EgressPolicy.rules[%d] (%s %q) shadows mediated wildcard rules[%d] (%q) without carrying its replaceHeaders", b.idx, b.proto, b.host, a.idx, a.host))
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func portsOverlap(a, b []int32) bool {
+	for _, x := range a {
+		if slices.Contains(b, x) {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateDirectProviderEgressBlocked enforces Security Condition C-02:
@@ -818,30 +964,53 @@ func buildCredentialEffects(
 			return nil, nil, err
 		}
 
+		if len(cred.Hosts) == 0 {
+			return nil, nil, backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentNetworkPolicy,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("mediated credential %q declares no hosts (credential would be silently dropped)", cred.Name),
+				"list the exact hosts that receive the mediated credential under spec.credentials[].hosts",
+				intent.ErrValidation,
+			)
+		}
 		for _, h := range cred.Hosts {
 			host := strings.ToLower(strings.TrimSpace(h))
 			if err := validatePortableHostname("spec.credentials."+cred.Name+".hosts", host); err != nil {
 				return nil, nil, err
 			}
 
+			// Classify every allow rule that can carry traffic for host. At atenet-egress
+			// an exact host rule shadows a wildcard rule on the same port.
 			var exactMatches []normalizedAllowRule
 			var wildcardMatches []normalizedAllowRule
+			exactProto := make(map[int32]string)
+			var unboundPorts []int32
 			matchedTLSOnly := false
 			for _, ar := range allowRules {
-				if ar.host == host {
-					if ar.protocol == ProtocolHTTP || ar.protocol == ProtocolHTTPS {
-						exactMatches = append(exactMatches, ar)
-					} else if ar.protocol == ProtocolTLS {
-						matchedTLSOnly = true
-					}
+				if ar.host != host {
 					continue
 				}
-				if hostMatchesAllowPattern(host, ar.host) {
-					if ar.protocol == ProtocolHTTP || ar.protocol == ProtocolHTTPS {
-						wildcardMatches = append(wildcardMatches, ar)
-					} else if ar.protocol == ProtocolTLS {
-						matchedTLSOnly = true
-					}
+				exactProto[ar.port] = ar.protocol
+				if ar.protocol == ProtocolHTTP || ar.protocol == ProtocolHTTPS {
+					exactMatches = append(exactMatches, ar)
+				} else {
+					matchedTLSOnly = true
+					unboundPorts = append(unboundPorts, ar.port)
+				}
+			}
+			for _, ar := range allowRules {
+				if ar.host == host || !hostMatchesAllowPattern(host, ar.host) {
+					continue
+				}
+				if _, shadowed := exactProto[ar.port]; shadowed {
+					continue
+				}
+				if ar.protocol == ProtocolHTTP || ar.protocol == ProtocolHTTPS {
+					wildcardMatches = append(wildcardMatches, ar)
+				} else {
+					matchedTLSOnly = true
+					unboundPorts = append(unboundPorts, ar.port)
 				}
 			}
 
@@ -866,10 +1035,40 @@ func buildCredentialEffects(
 				)
 			}
 
+			// Partial binding: host stays reachable on some port where the credential
+			// would never be injected. Fail closed instead of silently binding a subset.
+			if len(unboundPorts) > 0 {
+				slices.Sort(unboundPorts)
+				return nil, nil, backend.NewError(
+					intent.TargetKubernetes,
+					backend.ComponentNetworkPolicy,
+					backend.ErrorCodePolicyViolation,
+					fmt.Sprintf("credential %q host %q is also reachable via opaque 'tls' on port(s) %v where the credential cannot be injected (partial credential binding)", cred.Name, host, unboundPorts),
+					"use https or http on every port that reaches the mediated credential host, or remove the tls rule",
+					intent.ErrValidation,
+				)
+			}
+			if len(exactMatches) > 0 && len(wildcardMatches) > 0 {
+				var ports []int32
+				for _, ar := range wildcardMatches {
+					ports = append(ports, ar.port)
+				}
+				slices.Sort(ports)
+				return nil, nil, backend.NewError(
+					intent.TargetKubernetes,
+					backend.ComponentNetworkPolicy,
+					backend.ErrorCodePolicyViolation,
+					fmt.Sprintf("credential %q host %q is bound only on its exact allow rule port(s) but remains reachable via wildcard %q on port(s) %v without injection (partial credential binding)", cred.Name, host, wildcardMatches[0].host, ports),
+					"declare an exact allow rule for the credential host on every port its wildcard allows, or narrow the wildcard rule",
+					intent.ErrValidation,
+				)
+			}
+
 			if len(exactMatches) > 0 {
 				for _, ar := range exactMatches {
-					key := fmt.Sprintf("%s:%d:%s", ar.host, ar.port, ar.protocol)
-					effects[key] = append(effects[key], rh)
+					if err := addEffect(effects, ruleKeyOf(ar), rh); err != nil {
+						return nil, nil, err
+					}
 				}
 				continue
 			}
@@ -879,6 +1078,18 @@ func buildCredentialEffects(
 			// host receives the injected credential (NT-08).
 			for _, ar := range wildcardMatches {
 				hpKey := fmt.Sprintf("%s:%d", host, ar.port)
+				if existing, exists := seenHostPort[hpKey]; exists && existing != ar.protocol {
+					// e.g. *.github.com:443 (https) + api.github.com:443 (tls): the exact
+					// tls rule wins at atenet-egress and the credential could never be injected.
+					return nil, nil, backend.NewError(
+						intent.TargetKubernetes,
+						backend.ComponentNetworkPolicy,
+						backend.ErrorCodePolicyViolation,
+						fmt.Sprintf("credential %q host %q port %d conflicts: wildcard %q uses protocol %q but %q:%d is already declared with protocol %q", cred.Name, host, ar.port, ar.host, ar.protocol, host, ar.port, existing),
+						"use a single protocol (https or http) for the credential host:port",
+						intent.ErrValidation,
+					)
+				}
 				if _, exists := seenHostPort[hpKey]; !exists {
 					seenHostPort[hpKey] = ar.protocol
 					extraExact = append(extraExact, normalizedAllowRule{
@@ -887,12 +1098,77 @@ func buildCredentialEffects(
 						protocol: ar.protocol,
 					})
 				}
-				key := fmt.Sprintf("%s:%d:%s", host, ar.port, ar.protocol)
-				effects[key] = append(effects[key], rh)
+				if err := addEffect(effects, fmt.Sprintf("%s:%d:%s", host, ar.port, ar.protocol), rh); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+	}
+
+	// Parity with the credential backend (W4-P07): an exact host rule shadows a
+	// covering wildcard rule on the same port at atenet-egress, so a mediated
+	// wildcard credential must be copied onto every covered exact http/https rule.
+	// A covered exact rule with a different protocol (e.g. opaque tls) would
+	// silently drop the credential and is rejected.
+	all := append(slices.Clone(allowRules), extraExact...)
+	for _, w := range all {
+		if !strings.HasPrefix(w.host, "*.") {
+			continue
+		}
+		wEffects := slices.Clone(effects[ruleKeyOf(w)])
+		if len(wEffects) == 0 {
+			continue
+		}
+		for _, e := range all {
+			if strings.HasPrefix(e.host, "*.") || e.port != w.port || !hostMatchesAllowPattern(e.host, w.host) {
+				continue
+			}
+			if e.protocol != w.protocol {
+				return nil, nil, backend.NewError(
+					intent.TargetKubernetes,
+					backend.ComponentNetworkPolicy,
+					backend.ErrorCodePolicyViolation,
+					fmt.Sprintf("exact %s rule %q:%d shadows mediated wildcard %s rule %q:%d and would silently drop credential injection", e.protocol, e.host, e.port, w.protocol, w.host, w.port),
+					"use the same http/https protocol as the mediated wildcard rule, or remove the exact rule",
+					backend.ErrPolicyViolation,
+				)
+			}
+			for _, rh := range wEffects {
+				if err := addEffect(effects, ruleKeyOf(e), rh); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}
 	return effects, extraExact, nil
+}
+
+func ruleKeyOf(r normalizedAllowRule) string {
+	return fmt.Sprintf("%s:%d:%s", r.host, r.port, r.protocol)
+}
+
+// addEffect appends rh to effects[key], deduplicating identical bindings and
+// failing with ErrConflict when the same header is bound to a different
+// credential or prefix on the same rule (credential backend parity).
+func addEffect(effects map[string][]ReplaceHeader, key string, rh ReplaceHeader) error {
+	for _, ex := range effects[key] {
+		if !strings.EqualFold(ex.Header, rh.Header) {
+			continue
+		}
+		if ex.CredentialURI == rh.CredentialURI && ex.Prefix == rh.Prefix {
+			return nil
+		}
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodeConflict,
+			fmt.Sprintf("conflicting mediated replaceHeaders for header %q on %s", rh.Header, key),
+			"bind at most one credential per HTTP header on a given destination host and port",
+			backend.ErrConflict,
+		)
+	}
+	effects[key] = append(effects[key], rh)
+	return nil
 }
 
 func validateReplaceHeader(field string, rh ReplaceHeader) error {
@@ -1157,11 +1433,7 @@ func isAllDigits(s string) bool {
 // AtespaceNameForRef returns the deterministic collision-free Agent Substrate
 // Atespace name for ref (matching substrate/compiler.go).
 func AtespaceNameForRef(ref backend.WorkloadRef) string {
-	rawNS := strings.TrimSpace(ref.Namespace)
-	if rawNS == "" {
-		rawNS = "default"
-	}
-	rawName := strings.TrimSpace(ref.Name)
+	rawNS, rawName := canonicalRefParts(ref)
 	sanNS := sanitizeDNSLabel(rawNS)
 	if sanNS == "" {
 		sanNS = "default"
@@ -1177,7 +1449,43 @@ func AtespaceNameForRef(ref backend.WorkloadRef) string {
 
 // EgressPolicyNameForRef returns the deterministic ateapi/v1 EgressPolicy name for ref.
 func EgressPolicyNameForRef(ref backend.WorkloadRef) string {
-	return joinDNSLabelSuffix("kc-egress-"+sanitizeDNSLabelOrDefault(ref.Name, "openclaw"), shortHash(ref.Namespace+"\x00"+ref.Name), 63)
+	return refScopedName("kc-egress-", ref)
+}
+
+// canonicalRefParts trims ref.Namespace/ref.Name and normalizes an empty namespace
+// to "default" so every name hash helper is stable across "" and "default"
+// (post-restart DeletePolicy must address resources applied with either form).
+func canonicalRefParts(ref backend.WorkloadRef) (string, string) {
+	ns := strings.TrimSpace(ref.Namespace)
+	if ns == "" {
+		ns = "default"
+	}
+	return ns, strings.TrimSpace(ref.Name)
+}
+
+// canonicalRefKey is the canonical tracking key for ref.
+func canonicalRefKey(ref backend.WorkloadRef) string {
+	ns, name := canonicalRefParts(ref)
+	return ns + "/" + name
+}
+
+// refScopedName builds a <=63-char DNS label of prefix + sanitized name + hash of
+// the canonical (namespace, name) pair.
+func refScopedName(prefix string, ref backend.WorkloadRef) string {
+	ns, name := canonicalRefParts(ref)
+	return joinDNSLabelSuffix(prefix+sanitizeDNSLabelOrDefault(name, "openclaw"), shortHash(ns+"\x00"+name), 63)
+}
+
+// labelValueFor returns a Kubernetes-valid (<=63 chars, alphanumeric ends) label
+// value for raw, hashing when sanitization or truncation changed it. Empty input
+// yields "".
+func labelValueFor(raw string) string {
+	canon := strings.TrimSpace(raw)
+	san := sanitizeDNSLabel(canon)
+	if san == "" {
+		return ""
+	}
+	return hashedDNSLabel(san, canon, 63)
 }
 
 // WorkerNamespaceForTenant returns the dedicated per-tenant WorkerPool namespace

@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -20,32 +21,25 @@ import (
 	"github.com/iMerica/kubeclaw/internal/ownership"
 )
 
+// forbiddenIPv4Prefixes and forbiddenIPv6Prefixes are derived from the canonical
+// PrivateIPv4CIDRs / PrivateIPv6CIDRs lists so validation and emitted except
+// lists can never drift apart. The IPv6 list covers the FULL IPv4-mapped block
+// ::ffff:0:0/96 (not only mapped private subsets).
 var (
-	forbiddenIPv4Prefixes = []netip.Prefix{
-		netip.MustParsePrefix("0.0.0.0/8"),
-		netip.MustParsePrefix("10.0.0.0/8"),
-		netip.MustParsePrefix("100.64.0.0/10"),
-		netip.MustParsePrefix("127.0.0.0/8"),
-		netip.MustParsePrefix("169.254.0.0/16"),
-		netip.MustParsePrefix("172.16.0.0/12"),
-		netip.MustParsePrefix("192.168.0.0/16"),
-	}
-
-	forbiddenIPv6Prefixes = []netip.Prefix{
-		netip.MustParsePrefix("::/128"),
-		netip.MustParsePrefix("::1/128"),
-		netip.MustParsePrefix("fc00::/7"),
-		netip.MustParsePrefix("fe80::/10"),
-		// IPv4-mapped IPv6 equivalents of all private/CGNAT/loopback/link-local/unspecified ranges.
-		netip.MustParsePrefix("::ffff:0.0.0.0/104"),
-		netip.MustParsePrefix("::ffff:10.0.0.0/104"),
-		netip.MustParsePrefix("::ffff:100.64.0.0/106"),
-		netip.MustParsePrefix("::ffff:127.0.0.0/104"),
-		netip.MustParsePrefix("::ffff:169.254.0.0/112"),
-		netip.MustParsePrefix("::ffff:172.16.0.0/108"),
-		netip.MustParsePrefix("::ffff:192.168.0.0/112"),
-	}
+	forbiddenIPv4Prefixes = mustParsePrefixes(PrivateIPv4CIDRs)
+	forbiddenIPv6Prefixes = mustParsePrefixes(PrivateIPv6CIDRs)
 )
+
+func mustParsePrefixes(raw []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(raw))
+	for _, s := range raw {
+		out = append(out, netip.MustParsePrefix(s).Masked())
+	}
+	return out
+}
+
+// namespaceNameLabel is the immutable namespace name label set by Kubernetes.
+const namespaceNameLabel = "kubernetes.io/metadata.name"
 
 // DNSLookupFamily returns V4_ONLY on IPv4-only clusters (default, preventing
 // Envoy 503 UF on dual-stack domains, ADR-008 / W0-P11) and ALL only when
@@ -65,17 +59,17 @@ func RenderAtenetEgressDNSConfig(namespace string, dualStackIPv6Verified bool) s
 
 // WorkerPoolNetworkPolicyName returns the deterministic C-06(a) NetworkPolicy name.
 func WorkerPoolNetworkPolicyName(ref backend.WorkloadRef) string {
-	return joinDNSLabelSuffix("kc-wp-egress-"+sanitizeDNSLabelOrDefault(ref.Name, "openclaw"), shortHash(ref.Namespace+"\x00"+ref.Name), 63)
+	return refScopedName("kc-wp-egress-", ref)
 }
 
 // AtenetEgressNetworkPolicyName returns the deterministic C-06(b) NetworkPolicy name.
 func AtenetEgressNetworkPolicyName(ref backend.WorkloadRef) string {
-	return joinDNSLabelSuffix("kc-atenet-egress-"+sanitizeDNSLabelOrDefault(ref.Name, "openclaw"), shortHash(ref.Namespace+"\x00"+ref.Name), 63)
+	return refScopedName("kc-atenet-egress-", ref)
 }
 
 // NonSubstrateDefaultDenyPolicyName returns the deterministic C-06(c) NetworkPolicy name.
 func NonSubstrateDefaultDenyPolicyName(ref backend.WorkloadRef) string {
-	return joinDNSLabelSuffix("kc-default-deny-"+sanitizeDNSLabelOrDefault(ref.Name, "openclaw"), shortHash(ref.Namespace+"\x00"+ref.Name), 63)
+	return refScopedName("kc-default-deny-", ref)
 }
 
 // BuildCNIBundle builds and statically validates all mandatory C-06 Kubernetes
@@ -100,10 +94,10 @@ func BuildCNIBundle(
 		)
 	}
 
-	subNS := strings.TrimSpace(cfg.SubstrateNamespace)
-	if subNS == "" {
-		subNS = SubstrateNamespace
+	if err := validateCNIConfig(cfg); err != nil {
+		return nil, err
 	}
+	subNS := resolveSubstrateNamespace(cfg)
 	baseLabels := buildNetworkLabels(compiled, opts.OwnershipLabels)
 	annotations := map[string]string{
 		ownership.AnnotationGeneration: strconv.FormatInt(compiled.Ref.Generation, 10),
@@ -228,7 +222,7 @@ func BuildWorkerPoolEgressNetworkPolicy(
 		},
 	}
 
-	if err := ValidateWorkerPoolNetworkPolicy(np, subNS); err != nil {
+	if err := ValidateWorkerPoolNetworkPolicy(np, cfg); err != nil {
 		return nil, err
 	}
 	return np, nil
@@ -257,6 +251,12 @@ func BuildAtenetEgressNetworkPolicy(
 	if err != nil {
 		return nil, err
 	}
+	clusterV4, clusterV6, err := parseClusterCIDRs(cfg.ClusterCIDRs)
+	if err != nil {
+		return nil, err
+	}
+	apiV4 = append(apiV4, clusterV4...)
+	apiV6 = append(apiV6, clusterV6...)
 
 	udp := corev1.ProtocolUDP
 	tcp := corev1.ProtocolTCP
@@ -360,7 +360,7 @@ func BuildAtenetEgressNetworkPolicy(
 		},
 	}
 
-	if err := ValidateAtenetEgressNetworkPolicy(np, subNS, gwNS, cfg.APIServerCIDRs, cfg.DualStackIPv6Verified); err != nil {
+	if err := ValidateAtenetEgressNetworkPolicy(np, cfg); err != nil {
 		return nil, err
 	}
 	return np, nil
@@ -424,19 +424,10 @@ func ValidateCNIBundle(bundle *CNIManifestBundle, cfg Config) error {
 			intent.ErrValidation,
 		)
 	}
-	subNS := strings.TrimSpace(cfg.SubstrateNamespace)
-	if subNS == "" {
-		subNS = SubstrateNamespace
-	}
-	gwNS := strings.TrimSpace(cfg.ModelGatewayNamespace)
-	if gwNS == "" {
-		gwNS = DefaultModelGatewayNamespace
-	}
-
-	if err := ValidateWorkerPoolNetworkPolicy(bundle.WorkerPoolEgress, subNS); err != nil {
+	if err := ValidateWorkerPoolNetworkPolicy(bundle.WorkerPoolEgress, cfg); err != nil {
 		return err
 	}
-	if err := ValidateAtenetEgressNetworkPolicy(bundle.AtenetEgress, subNS, gwNS, cfg.APIServerCIDRs, cfg.DualStackIPv6Verified); err != nil {
+	if err := ValidateAtenetEgressNetworkPolicy(bundle.AtenetEgress, cfg); err != nil {
 		return err
 	}
 	if err := ValidateDefaultDenyNetworkPolicy(bundle.NonSubstrateDefaultDeny); err != nil {
@@ -445,25 +436,53 @@ func ValidateCNIBundle(bundle *CNIManifestBundle, cfg Config) error {
 	return nil
 }
 
+// portKey identifies one explicit NetworkPolicy port (exact port, no range).
+type portKey struct {
+	port  int32
+	proto corev1.Protocol
+}
+
+func dnsPortKeys() map[portKey]struct{} {
+	return map[portKey]struct{}{
+		{port: DefaultDNSPort, proto: corev1.ProtocolUDP}: {},
+		{port: DefaultDNSPort, proto: corev1.ProtocolTCP}: {},
+	}
+}
+
 // ValidateWorkerPoolNetworkPolicy enforces C-06(a) / NT-02 on WorkerPool egress lockdown:
-// - Non-empty podSelector with per-tenant isolation labels (kubeclaw.ai/tenant, kubeclaw.ai/workerpool-isolation=per-tenant).
-// - PolicyTypes includes Egress.
-// - Explicit non-empty Egress rules with explicit non-empty Ports and non-empty To peers.
-// - ZERO IPBlock egress (blocks arbitrary external IPs, K8s API server, and private CIDRs).
-// - Peers strictly restricted to kube-system DNS (:53) and substrateNS endpoints (zero peer-tenant access).
-func ValidateWorkerPoolNetworkPolicy(np *networkingv1.NetworkPolicy, substrateNS string) error {
+//   - podSelector uses MatchLabels only and binds managed-by, per-tenant isolation,
+//     tenant, workload, and gVisor sandbox class labels.
+//   - PolicyTypes includes Egress.
+//   - Every egress rule has explicit exact ports (explicit TCP/UDP protocol, no endPort)
+//     and non-empty To peers.
+//   - ZERO IPBlock egress.
+//   - Every peer is exactly the configured DNS selector (port 53 UDP/TCP only) or exactly
+//     one of the configured minimal ate-system endpoints (its configured port/protocol only).
+func ValidateWorkerPoolNetworkPolicy(np *networkingv1.NetworkPolicy, cfg Config) error {
 	if np == nil {
 		return c06Err("WorkerPool NetworkPolicy must not be nil", "emit a WorkerPool egress NetworkPolicy")
 	}
-	if substrateNS == "" {
-		substrateNS = SubstrateNamespace
+	if err := validateCNIConfig(cfg); err != nil {
+		return err
 	}
-	if !isSelectorNonEmpty(&np.Spec.PodSelector) {
-		return c06Err("WorkerPool NetworkPolicy podSelector must not be empty", "select per-tenant WorkerPool pods explicitly")
+	subNS := resolveSubstrateNamespace(cfg)
+	dnsNS, dnsLabels := resolveDNSSelector(cfg)
+	endpoints := resolveWorkerSubstrateEndpoints(cfg)
+
+	sel := &np.Spec.PodSelector
+	if !isSelectorConstraining(sel) {
+		return c06Err("WorkerPool NetworkPolicy podSelector must not be empty or match-all", "select per-tenant WorkerPool pods explicitly")
 	}
-	if np.Spec.PodSelector.MatchLabels[substrate.LabelWorkerPoolIsolation] != substrate.WorkerPoolIsolationValue ||
-		strings.TrimSpace(np.Spec.PodSelector.MatchLabels[substrate.LabelTenant]) == "" {
-		return c06Err("WorkerPool NetworkPolicy podSelector missing per-tenant isolation labels", "bind kubeclaw.ai/workerpool-isolation=per-tenant and kubeclaw.ai/tenant")
+	if len(sel.MatchExpressions) > 0 {
+		return c06Err("WorkerPool NetworkPolicy podSelector must not use matchExpressions", "select WorkerPool pods with exact matchLabels only")
+	}
+	ml := sel.MatchLabels
+	if ml[ownership.LabelManagedBy] != ownership.ManagedByValue ||
+		ml[substrate.LabelWorkerPoolIsolation] != substrate.WorkerPoolIsolationValue ||
+		strings.TrimSpace(ml[substrate.LabelTenant]) == "" ||
+		strings.TrimSpace(ml[substrate.LabelWorkloadKey]) == "" ||
+		ml[substrate.LabelSandboxClass] != substrate.GVisorSandboxClass {
+		return c06Err("WorkerPool NetworkPolicy podSelector missing per-tenant isolation labels", "bind managed-by, kubeclaw.ai/workerpool-isolation=per-tenant, kubeclaw.ai/tenant, workload, and sandbox class labels")
 	}
 	if !slices.Contains(np.Spec.PolicyTypes, networkingv1.PolicyTypeEgress) {
 		return c06Err("WorkerPool NetworkPolicy must declare policyTypes: [Egress]", "add Egress to spec.policyTypes")
@@ -473,40 +492,57 @@ func ValidateWorkerPoolNetworkPolicy(np *networkingv1.NetworkPolicy, substrateNS
 	}
 
 	for ei, rule := range np.Spec.Egress {
-		if err := validateExplicitPorts(rule.Ports, fmt.Sprintf("WorkerPool NetworkPolicy egress[%d]", ei)); err != nil {
+		rulePath := fmt.Sprintf("WorkerPool NetworkPolicy egress[%d]", ei)
+		if err := validateExplicitPorts(rule.Ports, rulePath); err != nil {
 			return err
 		}
 		if len(rule.To) == 0 {
-			return c06Err(fmt.Sprintf("WorkerPool NetworkPolicy egress[%d] has empty 'to' (permits unrestricted egress)", ei), "scope every WorkerPool egress rule")
+			return c06Err(rulePath+" has empty 'to' (permits unrestricted egress)", "scope every WorkerPool egress rule")
 		}
 		for pi, peer := range rule.To {
+			path := fmt.Sprintf("%s.to[%d]", rulePath, pi)
 			if peer.IPBlock != nil {
 				return c06Err(
-					fmt.Sprintf("WorkerPool NetworkPolicy egress[%d].to[%d] uses ipBlock %q (external/direct-IP egress from WorkerPool pods is forbidden, NT-02)", ei, pi, peer.IPBlock.CIDR),
+					fmt.Sprintf("%s uses ipBlock %q (external/direct-IP egress from WorkerPool pods is forbidden, NT-02)", path, peer.IPBlock.CIDR),
 					"restrict WorkerPool pods strictly via namespaceSelector + podSelector to kube-system DNS and ate-system endpoints",
 				)
 			}
-			if !isSelectorNonEmpty(peer.NamespaceSelector) || !isSelectorNonEmpty(peer.PodSelector) {
-				return c06Err(
-					fmt.Sprintf("WorkerPool NetworkPolicy egress[%d].to[%d] must specify non-empty namespaceSelector and podSelector", ei, pi),
-					"avoid empty {} selectors on WorkerPool egress peers",
-				)
+			if !isSelectorConstraining(peer.NamespaceSelector) || !isSelectorConstraining(peer.PodSelector) {
+				return c06Err(path+" must specify non-empty, non-match-all namespaceSelector and podSelector", "avoid empty {} or negative-only selectors on WorkerPool egress peers")
 			}
-			targetNS := peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]
-			if targetNS != DefaultDNSNamespace && targetNS != substrateNS {
+			targetNS, ok := exactNamespaceTarget(peer.NamespaceSelector)
+			if !ok {
+				return c06Err(path+" namespaceSelector must be exactly {kubernetes.io/metadata.name: <ns>}", "select a single namespace by its immutable name label")
+			}
+			allowed := map[portKey]struct{}{}
+			if targetNS == dnsNS && podSelectorEquals(peer.PodSelector, dnsLabels) {
+				maps.Copy(allowed, dnsPortKeys())
+			}
+			if targetNS == subNS {
+				for _, ep := range endpoints {
+					if podSelectorEquals(peer.PodSelector, ep.PodLabels) {
+						allowed[portKey{port: ep.Port, proto: endpointProtocol(ep)}] = struct{}{}
+					}
+				}
+			}
+			if targetNS != dnsNS && targetNS != subNS {
 				return c06Err(
-					fmt.Sprintf("WorkerPool NetworkPolicy egress[%d].to[%d] targets unauthorized namespace %q (only %q DNS and %q allowed, NT-02)", ei, pi, targetNS, DefaultDNSNamespace, substrateNS),
+					fmt.Sprintf("%s targets unauthorized namespace %q (only %q DNS and %q allowed, NT-02)", path, targetNS, dnsNS, subNS),
 					"restrict WorkerPool pod egress strictly to kube-system DNS and ate-system endpoints",
 				)
 			}
-			if targetNS == DefaultDNSNamespace {
-				for _, p := range rule.Ports {
-					if p.Port == nil || p.Port.IntVal != DefaultDNSPort {
-						return c06Err(
-							fmt.Sprintf("WorkerPool NetworkPolicy egress[%d] to kube-system allows non-DNS port %v", ei, p.Port),
-							"restrict kube-system egress strictly to port 53 (UDP/TCP)",
-						)
-					}
+			if len(allowed) == 0 {
+				return c06Err(
+					fmt.Sprintf("%s podSelector %v in namespace %q is not a configured DNS or minimal ate-system endpoint (C-06a)", path, peer.PodSelector.MatchLabels, targetNS),
+					"restrict WorkerPool egress to the configured WorkerSubstrateEndpoints and DNS selector",
+				)
+			}
+			for xi, p := range rule.Ports {
+				if _, ok := allowed[portKey{port: p.Port.IntVal, proto: *p.Protocol}]; !ok {
+					return c06Err(
+						fmt.Sprintf("%s.ports[%d] %s/%d is not permitted for peer %v in namespace %q (DNS: 53 UDP/TCP; ate-system: configured endpoint port only)", rulePath, xi, *p.Protocol, p.Port.IntVal, peer.PodSelector.MatchLabels, targetNS),
+						"restrict WorkerPool egress ports to DNS :53 and configured ate-system endpoint ports",
+					)
 				}
 			}
 		}
@@ -515,38 +551,37 @@ func ValidateWorkerPoolNetworkPolicy(np *networkingv1.NetworkPolicy, substrateNS
 }
 
 // ValidateAtenetEgressNetworkPolicy enforces C-06(b) / NT-04 on atenet-egress:
-// - Resides in substrateNS with non-empty podSelector and Egress policyType.
-// - Explicit non-empty Ports and non-empty To peers on every egress rule.
-// - Every IPBlock passes ValidateIPBlockNoPrivateOverlap (denying all RFC 1918,
-//   link-local/metadata, CGNAT, loopback, IPv6 ULA/link-local, IPv4-mapped IPv6,
-//   and K8s API server IPs via net/netip).
-// - IPv6 IPBlocks are rejected on IPv4-only clusters (!dualStackIPv6).
-// - Non-IPBlock peers must specify non-empty namespaceSelector + podSelector targeting
-//   only kube-system DNS (:53) or the explicit Model Gateway namespace (never arbitrary tenants).
-func ValidateAtenetEgressNetworkPolicy(
-	np *networkingv1.NetworkPolicy,
-	substrateNS string,
-	modelGatewayNS string,
-	apiServerCIDRs []string,
-	dualStackIPv6 bool,
-) error {
+//   - Resides in the Substrate namespace and selects exactly the configured
+//     atenet-egress pod labels (MatchLabels only), with Egress policyType.
+//   - Every rule has explicit exact ports (explicit TCP/UDP, no endPort) and non-empty To.
+//   - A rule never mixes ipBlock peers with selector peers (ports apply to all peers).
+//   - ipBlock rules permit TCP only and every ipBlock passes ValidateIPBlockNoPrivateOverlap.
+//   - IPv6 ipBlocks are rejected unless DualStackIPv6Verified.
+//   - Selector peers are exactly the configured DNS selector (53 UDP/TCP only) or exactly
+//     the configured Model Gateway selector (configured port, TCP only).
+func ValidateAtenetEgressNetworkPolicy(np *networkingv1.NetworkPolicy, cfg Config) error {
 	if np == nil {
 		return c06Err("atenet-egress NetworkPolicy must not be nil", "emit an atenet-egress egress NetworkPolicy")
 	}
-	if substrateNS == "" {
-		substrateNS = SubstrateNamespace
+	if err := validateCNIConfig(cfg); err != nil {
+		return err
 	}
-	if modelGatewayNS == "" {
-		modelGatewayNS = DefaultModelGatewayNamespace
-	}
-	if np.Namespace != substrateNS {
+	subNS := resolveSubstrateNamespace(cfg)
+	dnsNS, dnsLabels := resolveDNSSelector(cfg)
+	gwNS, gwLabels, gwPort := resolveModelGatewaySelector(cfg)
+	egressLabels := resolveAtenetEgressSelector(cfg)
+
+	if np.Namespace != subNS {
 		return c06Err(
-			fmt.Sprintf("atenet-egress NetworkPolicy namespace %q must match Substrate namespace %q", np.Namespace, substrateNS),
-			"place the atenet-egress NetworkPolicy in "+substrateNS,
+			fmt.Sprintf("atenet-egress NetworkPolicy namespace %q must match Substrate namespace %q", np.Namespace, subNS),
+			"place the atenet-egress NetworkPolicy in "+subNS,
 		)
 	}
-	if !isSelectorNonEmpty(&np.Spec.PodSelector) {
-		return c06Err("atenet-egress NetworkPolicy podSelector must not be empty", "select atenet-egress pods explicitly")
+	if !podSelectorEquals(&np.Spec.PodSelector, egressLabels) {
+		return c06Err(
+			fmt.Sprintf("atenet-egress NetworkPolicy podSelector must be exactly %v (got matchLabels=%v, matchExpressions=%d)", egressLabels, np.Spec.PodSelector.MatchLabels, len(np.Spec.PodSelector.MatchExpressions)),
+			"select atenet-egress pods explicitly with the configured matchLabels",
+		)
 	}
 	if !slices.Contains(np.Spec.PolicyTypes, networkingv1.PolicyTypeEgress) {
 		return c06Err("atenet-egress NetworkPolicy must declare policyTypes: [Egress]", "add Egress to spec.policyTypes")
@@ -556,14 +591,27 @@ func ValidateAtenetEgressNetworkPolicy(
 	}
 
 	for ei, rule := range np.Spec.Egress {
-		if err := validateExplicitPorts(rule.Ports, fmt.Sprintf("atenet-egress NetworkPolicy egress[%d]", ei)); err != nil {
+		rulePath := fmt.Sprintf("atenet-egress NetworkPolicy egress[%d]", ei)
+		if err := validateExplicitPorts(rule.Ports, rulePath); err != nil {
 			return err
 		}
 		if len(rule.To) == 0 {
-			return c06Err(fmt.Sprintf("atenet-egress NetworkPolicy egress[%d] has empty 'to' (permits unrestricted egress)", ei), "scope every atenet-egress egress rule")
+			return c06Err(rulePath+" has empty 'to' (permits unrestricted egress)", "scope every atenet-egress egress rule")
 		}
+		hasIPBlock, hasSelector := false, false
+		for _, peer := range rule.To {
+			if peer.IPBlock != nil {
+				hasIPBlock = true
+			} else {
+				hasSelector = true
+			}
+		}
+		if hasIPBlock && hasSelector {
+			return c06Err(rulePath+" mixes ipBlock peers with selector peers (ports would apply to both)", "emit ipBlock and selector peers in separate egress rules")
+		}
+
 		for pi, peer := range rule.To {
-			path := fmt.Sprintf("atenet-egress NetworkPolicy egress[%d].to[%d]", ei, pi)
+			path := fmt.Sprintf("%s.to[%d]", rulePath, pi)
 			if peer.IPBlock != nil {
 				if peer.NamespaceSelector != nil || peer.PodSelector != nil {
 					return c06Err(path+" mixes ipBlock with namespaceSelector/podSelector", "keep ipBlock peers separate from selector peers")
@@ -572,39 +620,57 @@ func ValidateAtenetEgressNetworkPolicy(
 				if err != nil {
 					return c06Err(fmt.Sprintf("%s has invalid CIDR %q: %v", path, peer.IPBlock.CIDR, err), "provide a valid CIDR prefix")
 				}
-				if cidr.Addr().Is6() && !dualStackIPv6 {
+				if cidr.Addr().Is6() && !cfg.DualStackIPv6Verified {
 					return c06Err(
 						fmt.Sprintf("%s uses IPv6 CIDR %q on an IPv4-only cluster (dns_lookup_family: V4_ONLY)", path, peer.IPBlock.CIDR),
 						"omit IPv6 ipBlock egress unless DualStackIPv6Verified=true",
 					)
 				}
-				if err := ValidateIPBlockNoPrivateOverlap(peer.IPBlock, apiServerCIDRs, path); err != nil {
+				if err := ValidateIPBlockNoPrivateOverlap(peer.IPBlock, cfg.APIServerCIDRs, cfg.ClusterCIDRs, path); err != nil {
 					return err
+				}
+				for xi, p := range rule.Ports {
+					if *p.Protocol != corev1.ProtocolTCP {
+						return c06Err(
+							fmt.Sprintf("%s.ports[%d] permits %s to public ipBlock (only TCP to explicit allowed ports is permitted)", rulePath, xi, *p.Protocol),
+							"restrict public internet egress to TCP on compiled allow-rule ports",
+						)
+					}
 				}
 				continue
 			}
 
-			if !isSelectorNonEmpty(peer.NamespaceSelector) || !isSelectorNonEmpty(peer.PodSelector) {
-				return c06Err(path+" must specify non-empty namespaceSelector and podSelector", "avoid empty {} selectors on atenet-egress peers")
+			if !isSelectorConstraining(peer.NamespaceSelector) || !isSelectorConstraining(peer.PodSelector) {
+				return c06Err(path+" must specify non-empty, non-match-all namespaceSelector and podSelector", "avoid empty {} or negative-only selectors on atenet-egress peers")
 			}
-			targetNS := peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]
-			switch targetNS {
-			case DefaultDNSNamespace:
-				for _, p := range rule.Ports {
-					if p.Port == nil || p.Port.IntVal != DefaultDNSPort {
-						return c06Err(
-							fmt.Sprintf("atenet-egress NetworkPolicy egress[%d] to kube-system allows non-DNS port %v", ei, p.Port),
-							"restrict kube-system egress strictly to port 53 (UDP/TCP)",
-						)
-					}
-				}
-			case modelGatewayNS:
-				// Explicitly allowed Model Gateway namespace with non-empty podSelector + explicit ports.
+			targetNS, ok := exactNamespaceTarget(peer.NamespaceSelector)
+			if !ok {
+				return c06Err(path+" namespaceSelector must be exactly {kubernetes.io/metadata.name: <ns>}", "select a single namespace by its immutable name label")
+			}
+			allowed := map[portKey]struct{}{}
+			switch {
+			case targetNS == dnsNS && podSelectorEquals(peer.PodSelector, dnsLabels):
+				maps.Copy(allowed, dnsPortKeys())
+			case targetNS == gwNS && podSelectorEquals(peer.PodSelector, gwLabels):
+				allowed[portKey{port: gwPort, proto: corev1.ProtocolTCP}] = struct{}{}
+			case targetNS == dnsNS || targetNS == gwNS:
+				return c06Err(
+					fmt.Sprintf("%s podSelector %v in namespace %q does not match the configured DNS or Model Gateway selector (NT-04)", path, peer.PodSelector.MatchLabels, targetNS),
+					"select exactly the configured DNS or Model Gateway pods",
+				)
 			default:
 				return c06Err(
-					fmt.Sprintf("%s targets unauthorized internal namespace %q (only %q DNS and %q Model Gateway allowed, NT-04)", path, targetNS, DefaultDNSNamespace, modelGatewayNS),
+					fmt.Sprintf("%s targets unauthorized internal namespace %q (only %q DNS and %q Model Gateway allowed, NT-04)", path, targetNS, dnsNS, gwNS),
 					"remove internal lateral-movement peer from atenet-egress NetworkPolicy",
 				)
+			}
+			for xi, p := range rule.Ports {
+				if _, ok := allowed[portKey{port: p.Port.IntVal, proto: *p.Protocol}]; !ok {
+					return c06Err(
+						fmt.Sprintf("%s.ports[%d] %s/%d is not permitted for peer namespace %q (DNS: 53 UDP/TCP; Model Gateway: TCP/%d)", rulePath, xi, *p.Protocol, p.Port.IntVal, targetNS, gwPort),
+						"restrict atenet-egress internal egress to DNS :53 and the configured Model Gateway port",
+					)
+				}
 			}
 		}
 	}
@@ -617,8 +683,8 @@ func ValidateDefaultDenyNetworkPolicy(np *networkingv1.NetworkPolicy) error {
 	if np == nil {
 		return c06Err("non-Substrate default-deny NetworkPolicy must not be nil", "emit a default-deny NetworkPolicy for non-Substrate pods")
 	}
-	if !isSelectorNonEmpty(&np.Spec.PodSelector) {
-		return c06Err("non-Substrate default-deny NetworkPolicy podSelector must not be empty", "select non-Substrate workload pods explicitly")
+	if !isSelectorConstraining(&np.Spec.PodSelector) {
+		return c06Err("non-Substrate default-deny NetworkPolicy podSelector must not be empty or match-all", "select non-Substrate workload pods explicitly")
 	}
 	hasIngress := slices.Contains(np.Spec.PolicyTypes, networkingv1.PolicyTypeIngress)
 	hasEgress := slices.Contains(np.Spec.PolicyTypes, networkingv1.PolicyTypeEgress)
@@ -635,7 +701,9 @@ func ValidateDefaultDenyNetworkPolicy(np *networkingv1.NetworkPolicy) error {
 // overlap with IPv4 private/metadata/CGNAT/loopback/unspecified ranges, IPv6
 // ULA/link-local/loopback/unspecified ranges, IPv4-mapped IPv6 private ranges,
 // or configured Kubernetes API server CIDRs unless completely excluded by block.Except.
-func ValidateIPBlockNoPrivateOverlap(block *networkingv1.IPBlock, apiServerCIDRs []string, path string) error {
+// clusterCIDRs lists additional pod/service CIDRs (non-RFC 1918 IPv4, IPv6 GUA pod
+// ranges) that are denied exactly like API server CIDRs.
+func ValidateIPBlockNoPrivateOverlap(block *networkingv1.IPBlock, apiServerCIDRs, clusterCIDRs []string, path string) error {
 	if block == nil {
 		return c06Err(path+" ipBlock must not be nil", "provide a valid ipBlock")
 	}
@@ -658,6 +726,14 @@ func ValidateIPBlockNoPrivateOverlap(block *networkingv1.IPBlock, apiServerCIDRs
 				"use matching IP family prefixes in ipBlock.except",
 			)
 		}
+		// Kubernetes requires every except entry to be a strict subset of cidr; CNIs
+		// reject or ignore supernet/equal/disjoint entries, so never count them as exclusions.
+		if !isStrictSubPrefix(ex, cidr) {
+			return c06Err(
+				fmt.Sprintf("%s.except[%d] %q is not a strict subset of ipBlock.cidr %q", path, xi, rawEx, cidr.String()),
+				"use except entries strictly contained in ipBlock.cidr",
+			)
+		}
 		excepts = append(excepts, ex)
 	}
 
@@ -665,6 +741,12 @@ func ValidateIPBlockNoPrivateOverlap(block *networkingv1.IPBlock, apiServerCIDRs
 	if err != nil {
 		return err
 	}
+	clusterV4, clusterV6, err := parseClusterCIDRs(clusterCIDRs)
+	if err != nil {
+		return err
+	}
+	apiV4Strings = append(apiV4Strings, clusterV4...)
+	apiV6Strings = append(apiV6Strings, clusterV6...)
 
 	var forbidden []netip.Prefix
 	if cidr.Addr().Is4() {
@@ -711,8 +793,6 @@ func ValidateIPBlockNoPrivateOverlap(block *networkingv1.IPBlock, apiServerCIDRs
 		for _, ex := range excepts {
 			if ex.Addr().Is4In6() && ex.Bits() >= 96 {
 				unmappedExcepts = append(unmappedExcepts, netip.PrefixFrom(ex.Addr().Unmap(), ex.Bits()-96).Masked())
-			} else if ex.Overlaps(cidr) && ex.Bits() <= cidr.Bits() {
-				unmappedExcepts = append(unmappedExcepts, unmappedCIDR)
 			}
 		}
 		v4Forbidden := slices.Clone(forbiddenIPv4Prefixes)
@@ -820,21 +900,33 @@ func parseAPIServerCIDRs(raw []string) (v4 []string, v6 []string, err error) {
 	if len(items) == 0 {
 		items = []string{DefaultKubeAPIServerServiceCIDR}
 	}
+	return parseDenyCIDRs("apiServerCIDRs", items)
+}
+
+// parseClusterCIDRs parses optional Config.ClusterCIDRs (no default).
+func parseClusterCIDRs(raw []string) (v4 []string, v6 []string, err error) {
+	if len(raw) == 0 {
+		return nil, nil, nil
+	}
+	return parseDenyCIDRs("clusterCIDRs", raw)
+}
+
+func parseDenyCIDRs(field string, items []string) (v4 []string, v6 []string, err error) {
 	for i, s := range items {
 		trimmed := strings.TrimSpace(s)
 		if trimmed == "" {
-			continue
+			return nil, nil, c06Err(fmt.Sprintf("config.%s[%d] is blank (a blank entry would silently drop the exclusion)", field, i), "remove blank entries or provide valid IP/CIDR strings for "+field)
 		}
 		var p netip.Prefix
 		if strings.Contains(trimmed, "/") {
 			p, err = netip.ParsePrefix(trimmed)
 			if err != nil {
-				return nil, nil, c06Err(fmt.Sprintf("config.apiServerCIDRs[%d] invalid CIDR %q: %v", i, s, err), "provide valid IP or CIDR strings for apiServerCIDRs")
+				return nil, nil, c06Err(fmt.Sprintf("config.%s[%d] invalid CIDR %q: %v", field, i, s, err), "provide valid IP or CIDR strings for "+field)
 			}
 		} else {
 			addr, addrErr := netip.ParseAddr(trimmed)
 			if addrErr != nil {
-				return nil, nil, c06Err(fmt.Sprintf("config.apiServerCIDRs[%d] invalid IP %q: %v", i, s, addrErr), "provide valid IP or CIDR strings for apiServerCIDRs")
+				return nil, nil, c06Err(fmt.Sprintf("config.%s[%d] invalid IP %q: %v", field, i, s, addrErr), "provide valid IP or CIDR strings for "+field)
 			}
 			if addr.Is4In6() {
 				v4p := netip.PrefixFrom(addr.Unmap(), 32)
@@ -858,22 +950,43 @@ func parseAPIServerCIDRs(raw []string) (v4 []string, v6 []string, err error) {
 	return v4, v6, nil
 }
 
+// buildUniqueSortedCIDRs merges base and extra, dropping duplicates and entries
+// already contained in another entry, and returns them sorted.
 func buildUniqueSortedCIDRs(base []string, extra []string) []string {
-	seen := make(map[string]struct{}, len(base)+len(extra))
-	out := make([]string, 0, len(base)+len(extra))
+	var prefixes []netip.Prefix
+	// Keep the first-seen spelling (e.g. "::ffff:0:0/96" rather than netip's
+	// "::ffff:0.0.0.0/96") so emitted except lists match the canonical constants.
+	spelling := make(map[netip.Prefix]string, len(base)+len(extra))
 	for _, list := range [][]string{base, extra} {
 		for _, item := range list {
-			if _, ok := seen[item]; ok {
+			p := netip.MustParsePrefix(item).Masked()
+			if _, ok := spelling[p]; ok {
 				continue
 			}
-			seen[item] = struct{}{}
-			out = append(out, item)
+			spelling[p] = item
+			prefixes = append(prefixes, p)
+		}
+	}
+	out := make([]string, 0, len(prefixes))
+	for i, p := range prefixes {
+		covered := false
+		for j, q := range prefixes {
+			if i != j && q.Bits() < p.Bits() && q.Addr().Is4() == p.Addr().Is4() && q.Contains(p.Addr()) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, spelling[p])
 		}
 	}
 	slices.Sort(out)
 	return out
 }
 
+// validateExplicitPorts requires every port to be an exact numeric port in
+// [1, 65535] with an explicit TCP or UDP protocol and NO endPort. KubeClaw never
+// emits port ranges, so any endPort is treated as tampering (finding: EndPort bypass).
 func validateExplicitPorts(ports []networkingv1.NetworkPolicyPort, path string) error {
 	if len(ports) == 0 {
 		return c06Err(path+" must specify explicit ports (empty ports permits all ports/protocols)", "specify explicit protocol and TCP/UDP port numbers")
@@ -885,15 +998,133 @@ func validateExplicitPorts(ports []networkingv1.NetworkPolicyPort, path string) 
 		if p.Port.Type != intstr.Int || p.Port.IntVal < 1 || p.Port.IntVal > 65535 {
 			return c06Err(fmt.Sprintf("%s.ports[%d] has invalid port %v (must be numeric 1-65535)", path, i, p.Port), "use numeric ports in [1, 65535]")
 		}
-		if p.EndPort != nil && (*p.EndPort < p.Port.IntVal || *p.EndPort > 65535) {
-			return c06Err(fmt.Sprintf("%s.ports[%d] has invalid endPort %d", path, i, *p.EndPort), "use valid port range [port, 65535]")
+		if p.EndPort != nil {
+			return c06Err(fmt.Sprintf("%s.ports[%d] declares endPort %d (port ranges are forbidden)", path, i, *p.EndPort), "use exact single ports without endPort")
+		}
+		if p.Protocol == nil {
+			return c06Err(fmt.Sprintf("%s.ports[%d] has no explicit protocol", path, i), "set protocol to TCP or UDP explicitly")
+		}
+		if *p.Protocol != corev1.ProtocolTCP && *p.Protocol != corev1.ProtocolUDP {
+			return c06Err(fmt.Sprintf("%s.ports[%d] has unsupported protocol %q", path, i, *p.Protocol), "use protocol TCP or UDP")
 		}
 	}
 	return nil
 }
 
-func isSelectorNonEmpty(sel *metav1.LabelSelector) bool {
-	return sel != nil && (len(sel.MatchLabels) > 0 || len(sel.MatchExpressions) > 0)
+// isSelectorConstraining reports whether sel actually narrows the selected set.
+// nil, {} and selectors built only from DoesNotExist/NotIn expressions (which
+// match every pod/namespace lacking a label) are treated as match-all.
+func isSelectorConstraining(sel *metav1.LabelSelector) bool {
+	if sel == nil {
+		return false
+	}
+	for k, v := range sel.MatchLabels {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	for _, expr := range sel.MatchExpressions {
+		switch expr.Operator {
+		case metav1.LabelSelectorOpIn:
+			if strings.TrimSpace(expr.Key) != "" && len(expr.Values) > 0 {
+				return true
+			}
+		case metav1.LabelSelectorOpExists:
+			if strings.TrimSpace(expr.Key) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// podSelectorEquals reports whether sel is exactly MatchLabels == want with no
+// matchExpressions (want must be non-empty).
+func podSelectorEquals(sel *metav1.LabelSelector, want map[string]string) bool {
+	return sel != nil && len(want) > 0 && len(sel.MatchExpressions) == 0 && maps.Equal(sel.MatchLabels, want)
+}
+
+// exactNamespaceTarget returns the namespace named by a selector that is exactly
+// {kubernetes.io/metadata.name: <ns>} with no matchExpressions.
+func exactNamespaceTarget(sel *metav1.LabelSelector) (string, bool) {
+	if sel == nil || len(sel.MatchExpressions) > 0 || len(sel.MatchLabels) != 1 {
+		return "", false
+	}
+	ns, ok := sel.MatchLabels[namespaceNameLabel]
+	if !ok || strings.TrimSpace(ns) == "" || strings.TrimSpace(ns) != ns {
+		return "", false
+	}
+	return ns, true
+}
+
+// isStrictSubPrefix reports whether sub is strictly contained in sup.
+func isStrictSubPrefix(sub, sup netip.Prefix) bool {
+	sub, sup = sub.Masked(), sup.Masked()
+	return sub.Addr().Is4() == sup.Addr().Is4() && sub.Bits() > sup.Bits() && sup.Contains(sub.Addr())
+}
+
+func endpointProtocol(ep SubstrateEndpoint) corev1.Protocol {
+	if ep.Protocol == "" {
+		return corev1.ProtocolTCP
+	}
+	return ep.Protocol
+}
+
+func resolveSubstrateNamespace(cfg Config) string {
+	if ns := strings.TrimSpace(cfg.SubstrateNamespace); ns != "" {
+		return ns
+	}
+	return SubstrateNamespace
+}
+
+// validateCNIConfig fails closed on configuration that would emit an
+// under-constrained or invalid C-06 NetworkPolicy.
+func validateCNIConfig(cfg Config) error {
+	checkLabels := func(field string, labels map[string]string) error {
+		for k, v := range labels {
+			if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" || strings.TrimSpace(k) != k || strings.TrimSpace(v) != v {
+				return c06Err(fmt.Sprintf("config.%s has blank or untrimmed label %q=%q", field, k, v), "use non-empty, trimmed label keys and values")
+			}
+		}
+		return nil
+	}
+	if err := checkLabels("dnsPodLabels", cfg.DNSPodLabels); err != nil {
+		return err
+	}
+	if err := checkLabels("modelGatewayPodLabels", cfg.ModelGatewayPodLabels); err != nil {
+		return err
+	}
+	if err := checkLabels("atenetEgressPodLabels", cfg.AtenetEgressPodLabels); err != nil {
+		return err
+	}
+	if cfg.ModelGatewayPort < 0 || cfg.ModelGatewayPort > 65535 {
+		return c06Err(fmt.Sprintf("config.modelGatewayPort %d out of range", cfg.ModelGatewayPort), "use a TCP port in [1, 65535]")
+	}
+	for i, ep := range cfg.WorkerSubstrateEndpoints {
+		field := fmt.Sprintf("workerSubstrateEndpoints[%d]", i)
+		if len(ep.PodLabels) == 0 {
+			return c06Err("config."+field+".podLabels must not be empty (would select every ate-system pod)", "select the endpoint pods explicitly")
+		}
+		if err := checkLabels(field+".podLabels", ep.PodLabels); err != nil {
+			return err
+		}
+		if ep.Port < 1 || ep.Port > 65535 {
+			return c06Err(fmt.Sprintf("config.%s.port %d out of range", field, ep.Port), "use a port in [1, 65535]")
+		}
+		if p := endpointProtocol(ep); p != corev1.ProtocolTCP && p != corev1.ProtocolUDP {
+			return c06Err(fmt.Sprintf("config.%s.protocol %q unsupported", field, ep.Protocol), "use TCP or UDP")
+		}
+	}
+	if h := strings.TrimSpace(cfg.ModelGatewayServiceHost); h != "" && strings.Contains(h, "*") {
+		return c06Err(fmt.Sprintf("config.modelGatewayServiceHost %q must be an exact service host (wildcards forbidden)", cfg.ModelGatewayServiceHost), "set the exact Model Gateway Service DNS name")
+	}
+	if _, _, err := parseAPIServerCIDRs(cfg.APIServerCIDRs); err != nil {
+		return err
+	}
+	if _, _, err := parseClusterCIDRs(cfg.ClusterCIDRs); err != nil {
+		return err
+	}
+	return nil
 }
 
 func resolveDNSSelector(cfg Config) (string, map[string]string) {
@@ -969,11 +1200,12 @@ func buildNetworkLabels(compiled *CompiledPolicy, extra map[string]string) map[s
 	labels[ownership.LabelComponent] = string(backend.ComponentNetworkPolicy)
 	labels[substrate.LabelTenant] = compiled.TenantID
 	labels[substrate.LabelWorkloadKey] = compiled.WorkloadLabel
-	if v := sanitizeDNSLabel(compiled.Ref.Name); v != "" {
+	ns, name := canonicalRefParts(compiled.Ref)
+	if v := labelValueFor(name); v != "" {
 		labels[ownership.LabelOwnerName] = v
 		labels[ownership.LabelAppInstance] = v
 	}
-	if v := sanitizeDNSLabel(compiled.Ref.Namespace); v != "" {
+	if v := labelValueFor(ns); v != "" {
 		labels[ownership.LabelOwnerNamespace] = v
 	}
 	return labels
@@ -990,9 +1222,11 @@ func c06Err(msg, remediation string) error {
 	)
 }
 
+// verifyAtenetEgressPublicPortsMatch checks that ipBlock (public internet) rules
+// expose exactly wantPorts over TCP with no endPort and no other protocol.
 func verifyAtenetEgressPublicPortsMatch(np *networkingv1.NetworkPolicy, wantPorts []int32) error {
 	observedSet := make(map[int32]struct{})
-	for _, rule := range np.Spec.Egress {
+	for ei, rule := range np.Spec.Egress {
 		hasIPBlock := false
 		for _, peer := range rule.To {
 			if peer.IPBlock != nil {
@@ -1003,10 +1237,14 @@ func verifyAtenetEgressPublicPortsMatch(np *networkingv1.NetworkPolicy, wantPort
 		if !hasIPBlock {
 			continue
 		}
-		for _, p := range rule.Ports {
-			if p.Port != nil && p.Port.Type == intstr.Int {
-				observedSet[p.Port.IntVal] = struct{}{}
+		for pi, p := range rule.Ports {
+			if p.Port == nil || p.Port.Type != intstr.Int || p.EndPort != nil || p.Protocol == nil || *p.Protocol != corev1.ProtocolTCP {
+				return c06Err(
+					fmt.Sprintf("atenet-egress CNI NetworkPolicy public egress[%d].ports[%d] drifted (must be exact TCP port without endPort)", ei, pi),
+					"re-run ApplyPolicy to reconcile atenet-egress CNI NetworkPolicy ports",
+				)
 			}
+			observedSet[p.Port.IntVal] = struct{}{}
 		}
 	}
 	observed := make([]int32, 0, len(observedSet))
@@ -1016,10 +1254,34 @@ func verifyAtenetEgressPublicPortsMatch(np *networkingv1.NetworkPolicy, wantPort
 	slices.Sort(observed)
 	want := slices.Clone(wantPorts)
 	slices.Sort(want)
+	want = slices.Compact(want)
 	if !slices.Equal(observed, want) {
 		return c06Err(
 			fmt.Sprintf("atenet-egress CNI NetworkPolicy public internet ports drifted (observed=%v, want=%v)", observed, want),
 			"re-run ApplyPolicy to reconcile atenet-egress CNI NetworkPolicy ports",
+		)
+	}
+	return nil
+}
+
+// verifyNetworkPolicyMatches fails closed unless live has the same identity and a
+// semantically identical spec to the policy KubeClaw applied (detects drift on
+// podSelector tenant/workload labels, ate-system endpoints, Model Gateway
+// selector/port, DNS selector, ipBlocks, ports, endPort and protocol).
+func verifyNetworkPolicyMatches(kind string, live, want *networkingv1.NetworkPolicy) error {
+	if live == nil || want == nil {
+		return c06Err(kind+" NetworkPolicy missing for drift verification", "re-run ApplyPolicy to reconcile CNI NetworkPolicies")
+	}
+	if live.Namespace != want.Namespace || live.Name != want.Name {
+		return c06Err(
+			fmt.Sprintf("%s NetworkPolicy identity drifted (live=%s/%s, want=%s/%s)", kind, live.Namespace, live.Name, want.Namespace, want.Name),
+			"re-run ApplyPolicy to reconcile CNI NetworkPolicies",
+		)
+	}
+	if !apiequality.Semantic.DeepEqual(live.Spec, want.Spec) {
+		return c06Err(
+			fmt.Sprintf("%s NetworkPolicy %s/%s spec drifted from the applied policy", kind, live.Namespace, live.Name),
+			"re-run ApplyPolicy to reconcile CNI NetworkPolicies",
 		)
 	}
 	return nil

@@ -94,7 +94,9 @@ const (
 )
 
 // PrivateIPv4CIDRs enumerates all RFC 1918, link-local/metadata, CGNAT, loopback,
-// and unspecified IPv4 CIDRs that atenet-egress CNI NetworkPolicy MUST deny (C-06 / NT-04).
+// unspecified, IETF protocol assignments, benchmarking, multicast, and reserved
+// (incl. limited broadcast) IPv4 CIDRs that atenet-egress CNI NetworkPolicy MUST
+// deny (C-06 / NT-04).
 var PrivateIPv4CIDRs = []string{
 	"0.0.0.0/8",
 	"10.0.0.0/8",
@@ -102,16 +104,25 @@ var PrivateIPv4CIDRs = []string{
 	"127.0.0.0/8",
 	"169.254.0.0/16",
 	"172.16.0.0/12",
+	"192.0.0.0/24",
 	"192.168.0.0/16",
+	"198.18.0.0/15",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
 }
 
 // PrivateIPv6CIDRs enumerates all ULA, link-local, loopback, unspecified, and
 // IPv4-mapped IPv6 CIDRs that atenet-egress CNI NetworkPolicy MUST deny when
 // dual-stack IPv6 egress is enabled (C-06 / NT-04).
+// NAT64 (64:ff9b::/96, 64:ff9b:1::/48) and 6to4 (2002::/16) are denied because
+// they embed arbitrary (including private) IPv4 destinations.
 var PrivateIPv6CIDRs = []string{
 	"::/128",
 	"::1/128",
 	"::ffff:0:0/96",
+	"64:ff9b::/96",
+	"64:ff9b:1::/48",
+	"2002::/16",
 	"fc00::/7",
 	"fe80::/10",
 }

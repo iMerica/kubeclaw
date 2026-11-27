@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -66,6 +67,16 @@ func (p *fakeClusterProbe) CheckNodeSysctl(_ context.Context) (bootstrap.NodeSys
 }
 func (p *fakeClusterProbe) CheckCNIEnforcement(_ context.Context) (bootstrap.CNIProbeResult, error) {
 	return p.cniRes, p.cniErr
+}
+
+// verifiedClusterProbe reports a ready atenet-egress with dns_lookup_family V4_ONLY
+// on an IPv4-only cluster and a verified CNI probe.
+func verifiedClusterProbe() *fakeClusterProbe {
+	return &fakeClusterProbe{
+		subStatus:  bootstrap.SubstrateControlPlaneStatus{AtenetEgressReady: true, AtenetEgressDNSLookupFamily: bootstrap.DNSLookupFamilyV4Only},
+		nodeStatus: bootstrap.NodeSysctlStatus{NodesChecked: 1, AllProxyARPEnabled: true},
+		cniRes:     verifiedCNIProbe().res,
+	}
 }
 
 type fakeClock struct {
@@ -164,6 +175,7 @@ func newTestBackend(t *testing.T, clk *fakeClock, mutateCfg func(*Config)) (*Bac
 		EgressClient: egressClient,
 		CNIApplier:   cniApplier,
 		CNIProbe:     verifiedCNIProbe(),
+		ClusterProbe: verifiedClusterProbe(),
 		Now:          clk.Now,
 		Wait:         clk.Wait,
 	}
@@ -766,7 +778,7 @@ func TestNT02_WorkerPoolEgressLockdown(t *testing.T) {
 		t.Run("reject_"+tc.name, func(t *testing.T) {
 			mut := wp.DeepCopy()
 			tc.mutate(mut)
-			if err := ValidateWorkerPoolNetworkPolicy(mut, SubstrateNamespace); err == nil {
+			if err := ValidateWorkerPoolNetworkPolicy(mut, Config{}); err == nil {
 				t.Fatalf("expected ValidateWorkerPoolNetworkPolicy to reject %s", tc.name)
 			}
 		})
@@ -826,7 +838,7 @@ func TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown(t *testing.T) {
 	for _, req := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "34.120.1.10/32"} {
 		found := false
 		for _, ex := range v4Block.Except {
-			if ex == req {
+			if netip.MustParsePrefix(ex) == netip.MustParsePrefix(req) {
 				found = true
 				break
 			}
@@ -838,7 +850,7 @@ func TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown(t *testing.T) {
 	for _, req := range []string{"fc00::/7", "fe80::/10", "::1/128", "::ffff:0:0/96", "2001:db8:cafe::1/128"} {
 		found := false
 		for _, ex := range v6Block.Except {
-			if ex == req {
+			if netip.MustParsePrefix(ex) == netip.MustParsePrefix(req) {
 				found = true
 				break
 			}
@@ -867,12 +879,12 @@ func TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown(t *testing.T) {
 		},
 		{
 			name:    "0.0.0.0/0 partial 10/8 exclusion (only 10.0.0.0/9)",
-			block:   &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{"0.0.0.0/8", "10.0.0.0/9", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "34.120.1.10/32"}},
+			block:   &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{"0.0.0.0/8", "10.0.0.0/9", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "34.120.1.10/32", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"}},
 			wantErr: true,
 		},
 		{
 			name:    "0.0.0.0/0 exact split exclusion of 10/8 (10.0.0.0/9 + 10.128.0.0/9) succeeds",
-			block:   &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{"0.0.0.0/8", "10.0.0.0/9", "10.128.0.0/9", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "34.120.1.10/32"}},
+			block:   &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: []string{"0.0.0.0/8", "10.0.0.0/9", "10.128.0.0/9", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "34.120.1.10/32", "192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"}},
 			wantErr: false,
 		},
 		{
@@ -929,7 +941,7 @@ func TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown(t *testing.T) {
 
 	for _, tc := range ipBlockCases {
 		t.Run("ipblock_"+tc.name, func(t *testing.T) {
-			err := ValidateIPBlockNoPrivateOverlap(tc.block, apiCIDRs, "test.ipBlock")
+			err := ValidateIPBlockNoPrivateOverlap(tc.block, apiCIDRs, nil, "test.ipBlock")
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
@@ -950,12 +962,12 @@ func TestNT04_AtenetEgressSSRFAndDNSRebindingLockdown(t *testing.T) {
 		}},
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &p5432}},
 	})
-	if err := ValidateAtenetEgressNetworkPolicy(tampered, SubstrateNamespace, DefaultModelGatewayNamespace, cfg.APIServerCIDRs, true); err == nil {
+	if err := ValidateAtenetEgressNetworkPolicy(tampered, cfg); err == nil {
 		t.Fatal("expected NT-04 validator to reject unauthorized lateral movement to ate-system postgres")
 	}
 
 	// Reject IPv6 IPBlock on IPv4-only cluster (!DualStackIPv6Verified).
-	if err := ValidateAtenetEgressNetworkPolicy(np, SubstrateNamespace, DefaultModelGatewayNamespace, cfg.APIServerCIDRs, false); err == nil {
+	if err := ValidateAtenetEgressNetworkPolicy(np, Config{APIServerCIDRs: cfg.APIServerCIDRs}); err == nil {
 		t.Fatal("expected validator to reject IPv6 IPBlock on IPv4-only cluster")
 	}
 }

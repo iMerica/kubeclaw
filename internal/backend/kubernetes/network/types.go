@@ -257,14 +257,23 @@ func (e SubstrateEndpoint) Clone() SubstrateEndpoint {
 // Config configures the production Kubernetes NetworkPolicyBackend.
 type Config struct {
 	// EgressClient reconciles ateapi/v1 EgressPolicy resources against Agent Substrate.
-	// Defaults to a new FakeEgressPolicyClient only if explicitly provided; nil fails closed
-	// unless callers pass a client (New constructs a FakeEgressPolicyClient if nil? Wait:
-	// let's require or default cleanly — see New() docs).
+	// Required: New fails closed when nil unless AllowInMemoryClients is set.
 	EgressClient EgressPolicyClient
 
 	// CNIApplier persists C-06 Kubernetes networking.k8s.io/v1 NetworkPolicy resources.
-	// Defaults to NewMemoryNetworkPolicyApplier() when nil.
+	// Required: New fails closed when nil unless AllowInMemoryClients is set.
 	CNIApplier NetworkPolicyApplier
+
+	// AllowInMemoryClients explicitly opts into in-memory FakeEgressPolicyClient /
+	// MemoryNetworkPolicyApplier defaults when EgressClient / CNIApplier are nil.
+	// TESTS AND CONFORMANCE ONLY: in-memory clients never reach the cluster, so
+	// "verified" status would be meaningless in production.
+	AllowInMemoryClients bool
+
+	// UnsafeSkipDNSLookupFamilyProbe disables the mandatory ClusterProbe-based
+	// atenet-egress dns_lookup_family verification. TESTS ONLY: without it,
+	// ApplyPolicy and VerifyEnforcement fail closed when ClusterProbe is nil.
+	UnsafeSkipDNSLookupFamilyProbe bool
 
 	// CNIProbe executes a live negative CNI NetworkPolicy enforcement probe (NT-01 / C-06).
 	// CNIEnforced is NEVER assumed; if both CNIProbe and ClusterProbe are nil, CNIEnforced
@@ -313,6 +322,11 @@ type Config struct {
 	// managed cluster control-plane endpoint IPs like "34.120.1.10/32") that MUST be denied
 	// by atenet-egress CNI NetworkPolicy IPBlock exceptions (C-06b / NT-04).
 	APIServerCIDRs []string
+
+	// ClusterCIDRs optionally lists pod/service CIDRs that are not covered by the
+	// built-in private ranges (e.g. non-RFC 1918 IPv4 pod CIDRs, IPv6 GUA pod ranges).
+	// They are denied by the atenet-egress public ipBlock exceptions like APIServerCIDRs.
+	ClusterCIDRs []string
 
 	// DualStackIPv6Verified enables dns_lookup_family: ALL and IPv6 public internet IPBlock
 	// egress ONLY when dual-stack IPv6 egress has been verified. Defaults to false (V4_ONLY).

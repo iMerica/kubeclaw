@@ -63,11 +63,11 @@ type FakeEgressPolicyClient struct {
 	cacheTTL time.Duration
 
 	// Optional fault-injection / verification hooks for tests.
-	PutErr          error
-	GetErr          error
-	DeleteErr       error
-	ListErr         error
-	ConvergeErr     error
+	PutErr           error
+	GetErr           error
+	DeleteErr        error
+	ListErr          error
+	ConvergeErr      error
 	ForceUnconverged bool
 }
 
