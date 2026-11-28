@@ -58,3 +58,10 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - zstd skippable-frame rejection verified safe against upstream v1.0.1 writer (ATESPRSE + plain klauspost frames); no live check needed beyond W4-P10 live check 3.
 - Live storage for W4-P10: object store must be HTTPS (ADR-016.5 rustfs TLS), then wire `NewGRPCStorageClient` + `S3ObjectStoreClient` + `LiveCapabilityProbe`. Records are in-process: "restart" must be an Actor restart.
 - Carried: Bearer capture stops at `+/=`; intermediate layers not counted in `MaxTotalDecompressedBytes`; zstd at non-zero offset not unwrapped; `Checkpoint` not rejected when snapshots disabled; conformance `StatusRollup` expects `expose: env` on Kubernetes.
+
+## W4-P07 review (2026-11-27, PASS)
+- EgressPolicy single writer verified on every path (credential publishes/withdraws via registry; `LiveClient` Egress* methods refuse).
+- `LiveClientConfig` lacks `WorkerNamespacePrefix`; custom worker prefixes (e.g. `kc-e2e-wk`) are not protected. Add to forbidden set.
+- Live write path (RBAC, namespace-policy ConfigMap) only exercised on fake clientset; W4-P10 smoke covers it.
+- W4-P10: swap `credential.NewFakeClient()` for `credential.NewLiveClient` in `live_gate_test.go` (stale "B4" comment), seed canary Secrets via clientset.
+- Carried: 40-bit atespace hash; placeholder rotation; namespace-policy reload convergence + 10s atenet-egress TTL delays revocation.
