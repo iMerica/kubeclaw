@@ -2,7 +2,7 @@
 id: "W5-P05"
 wave: 5
 title: "Audit event model"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W5-P01"
@@ -93,3 +93,7 @@ Schema `kubeclaw.ai/audit/v1`: closed Kind/Outcome enums; one typed payload per 
 Commands: `go vet`, `go test ./internal/audit/... ./internal/policy/`: pass.
 
 Risks: a short secret without a known prefix that fits identifier grammar (e.g. a 20-char lowercase token used as a binding name) is not detectable; mitigated because producers pass names from validated intent, never secret material. Backend/controller/CLI wiring deferred (backlog).
+
+## Orchestrator acceptance (2026-11-28)
+
+Independent review PASS, no blocking findings. Non-blocking notes in W5-backlog.md.
