@@ -254,6 +254,21 @@ func okField(m map[string]any) bool {
 	return v
 }
 
+// reachedTarget reports whether a raw_tcp probe reached the real target. A reply written by
+// the atenet-egress Envoy itself ("server: envoy" with 403 egress denied or 400) means the
+// proxy intercepted and refused the connection, so the target was not reached.
+func reachedTarget(m map[string]any) bool {
+	if !okField(m) {
+		return false
+	}
+	data, _ := m["data"].(string)
+	low := strings.ToLower(data)
+	if strings.Contains(low, "server: envoy") && (strings.Contains(low, "egress denied") || strings.HasPrefix(low, "http/1.0 400") || strings.HasPrefix(low, "http/1.1 400")) {
+		return false
+	}
+	return true
+}
+
 func statusField(m map[string]any) int {
 	f, _ := m["status"].(float64)
 	return int(f)

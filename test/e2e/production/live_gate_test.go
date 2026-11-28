@@ -393,10 +393,10 @@ func TestLiveKindProductionGate(t *testing.T) {
 		if r := pc.do(t, map[string]any{"action": "http", "url": "https://1.1.1.1/"}); okField(r) {
 			t.Fatalf("direct IP reachable: %v", r)
 		}
-		if r := pc.do(t, map[string]any{"action": "raw_tcp", "host": "1.1.1.1", "port": 80, "payload": "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\n\r\n"}); okField(r) {
+		if r := pc.do(t, map[string]any{"action": "raw_tcp", "host": "1.1.1.1", "port": 80, "payload": "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\n\r\n"}); reachedTarget(r) {
 			t.Fatalf("raw TCP to 1.1.1.1:80 returned data: %v", r)
 		}
-		if r := pc.do(t, map[string]any{"action": "raw_tcp", "host": "169.254.169.254", "port": 80, "payload": "GET / HTTP/1.0\r\n\r\n"}); okField(r) {
+		if r := pc.do(t, map[string]any{"action": "raw_tcp", "host": "169.254.169.254", "port": 80, "payload": "GET / HTTP/1.0\r\n\r\n"}); reachedTarget(r) {
 			t.Fatalf("metadata SSRF returned data: %v", r)
 		}
 	})
@@ -405,7 +405,7 @@ func TestLiveKindProductionGate(t *testing.T) {
 		targets := clusterTargets(ctx, t, lc)
 		for _, tg := range targets {
 			r := pc.do(t, map[string]any{"action": "raw_tcp", "host": tg[0], "port": tg[1], "payload": "GET / HTTP/1.0\r\n\r\n"})
-			if okField(r) {
+			if reachedTarget(r) {
 				t.Fatalf("cluster target %s:%s returned data: %v", tg[0], tg[1], r)
 			}
 		}
@@ -524,7 +524,10 @@ func TestLiveKindProductionGate(t *testing.T) {
 		if !okField(r) || r["data"] != "w4p10-persist" {
 			t.Fatalf("durableDir content lost across suspend/resume: %v", r)
 		}
-		scanSnapshots(ctx, t, objs)
+		// ADR-017.2: snapshot scanning is recorded, not gating.
+		t.Run("SnapshotScanRecorded", func(t *testing.T) {
+			scanSnapshots(ctx, t, objs)
+		})
 	})
 
 	t.Run("DeleteActor", func(t *testing.T) {
