@@ -95,6 +95,16 @@ const (
 	// DeliveryAuthIDPath is the in-memory per-workload auth ID.
 	DeliveryAuthIDPath = DeliveryDir + "/auth-id"
 
+	// StateOpenClawConfigPath is where the Actor entrypoint writes openclaw.json in
+	// Waves 3-4 (ADR-017.1): the secret-free rendered config travels in the
+	// ActorTemplate env (EnvOpenClawConfigB64) and is written to the state mount
+	// before the Gateway starts. Replaced by DeliveryOpenClawConfigPath once
+	// ADR-016.4 config delivery lands.
+	StateOpenClawConfigPath = DefaultOpenClawStateMountPath + "/openclaw.json"
+
+	// EnvOpenClawConfigB64 carries the base64 secret-free openclaw.json (ADR-017.1).
+	EnvOpenClawConfigB64 = "KUBECLAW_OPENCLAW_CONFIG_B64"
+
 	// DefaultOpenClawStateMountPath is the canonical Tier 2 mount path.
 	DefaultOpenClawStateMountPath = storage.OpenClawStatePath
 

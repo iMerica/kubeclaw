@@ -644,6 +644,7 @@ var allowedTemplateEnvNames = map[string]bool{
 	"OPENCLAW_GATEWAY_MODE": true,
 	"OPENCLAW_GATEWAY_BIND": true,
 	"OPENCLAW_CONFIG_PATH":  true,
+	EnvOpenClawConfigB64:    true,
 }
 
 func validateTemplateEnvName(name string) error {

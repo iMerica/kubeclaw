@@ -2,6 +2,7 @@ package substrate
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -233,9 +234,15 @@ func Compile(desired *intent.OpenClawIntent, cfg Config, opts backend.ApplyOptio
 	templateEnv := []EnvVar{
 		{Name: "OPENCLAW_GATEWAY_MODE", Value: openclaw.RequiredGatewayMode},
 		{Name: "OPENCLAW_GATEWAY_BIND", Value: openclaw.RequiredGatewayBind},
-		// ADR-016.4: config is fetched into memory at start and after every
-		// resume/restore; it never lives on the snapshotted state mount.
-		{Name: "OPENCLAW_CONFIG_PATH", Value: DeliveryOpenClawConfigPath},
+		// ADR-017.1: the rendered config is secret-free, so it rides in env and the
+		// entrypoint writes it to the state mount (ADR-016.4 delivery is deferred).
+		{Name: "OPENCLAW_CONFIG_PATH", Value: StateOpenClawConfigPath},
+		{Name: EnvOpenClawConfigB64, Value: base64.StdEncoding.EncodeToString(renderedCfg.JSON)},
+	}
+	if containsSecretValue(string(renderedCfg.JSON)) {
+		return nil, backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodePolicyViolation,
+			"C-04/ADR-017.1 violation: rendered openclaw.json contains a secret literal and cannot be placed in snapshotted env",
+			"use mediated credential references in the OpenClaw configuration", intent.ErrValidation)
 	}
 
 	templateAnnotations := map[string]string{
@@ -254,15 +261,9 @@ func Compile(desired *intent.OpenClawIntent, cfg Config, opts backend.ApplyOptio
 			{
 				Name:  "openclaw",
 				Image: normCfg.OpenClawImage,
-				Args: []string{
-					"node",
-					"openclaw.mjs",
-					"gateway",
-					"--bind",
-					openclaw.RequiredGatewayBind,
-					"--port",
-					strconv.Itoa(normCfg.GatewayPort),
-				},
+				Args: []string{"/bin/sh", "-c", configEntrypoint,
+					"openclaw-entrypoint", "--bind", openclaw.RequiredGatewayBind,
+					"--port", strconv.Itoa(normCfg.GatewayPort)},
 				Env: templateEnv,
 				WakeupProbe: &HTTPProbe{
 					Path:           DefaultWakeupProbePath,
@@ -945,3 +946,13 @@ func minInt64(a, b int64) int64 {
 	}
 	return b
 }
+
+// configEntrypoint writes the secret-free openclaw.json from env to the state mount
+// (mode 0600, atomic rename) and then execs the Gateway with the remaining args. It
+// fails closed (does not start the Gateway) if the config is missing or unwritable.
+const configEntrypoint = `set -eu
+umask 077
+: "${` + EnvOpenClawConfigB64 + `:?missing config}"
+node -e 'const fs=require("fs");const p=process.env.OPENCLAW_CONFIG_PATH;const b=Buffer.from(process.env.` + EnvOpenClawConfigB64 + `,"base64");JSON.parse(b);fs.writeFileSync(p+".tmp",b,{mode:0o600});fs.renameSync(p+".tmp",p)'
+unset ` + EnvOpenClawConfigB64 + `
+exec node openclaw.mjs gateway "$@"`

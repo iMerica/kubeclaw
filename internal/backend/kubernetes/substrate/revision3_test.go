@@ -1,7 +1,9 @@
 package substrate
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -126,31 +128,36 @@ func TestW4P02Rev3_TemplateEnvAllowlist(t *testing.T) {
 	}
 }
 
-func TestW4P02Rev3_ConfigPathIsInMemoryDelivery(t *testing.T) {
+// ADR-017.1 replaced the in-memory delivery path (ADR-016.4 deferred): the secret-free
+// config rides in env and the entrypoint writes it to the state mount.
+func TestW4P02Rev3_ConfigPathIsStateMount(t *testing.T) {
 	cw := compiledForTest(t, nil)
-	var got string
+	env := map[string]string{}
 	for _, e := range cw.ActorTemplate.Containers[0].Env {
 		if e.Name == "OPENCLAW_GATEWAY_PROTOCOL" {
 			t.Fatal("stale OPENCLAW_GATEWAY_PROTOCOL present")
 		}
-		if e.Name == "OPENCLAW_CONFIG_PATH" {
-			got = e.Value
+		env[e.Name] = e.Value
+	}
+	if env["OPENCLAW_CONFIG_PATH"] != StateOpenClawConfigPath {
+		t.Fatalf("OPENCLAW_CONFIG_PATH=%q", env["OPENCLAW_CONFIG_PATH"])
+	}
+	raw, err := base64.StdEncoding.DecodeString(env[EnvOpenClawConfigB64])
+	if err != nil || !bytes.Equal(raw, cw.RenderedConfig.JSON) {
+		t.Fatalf("%s does not carry the rendered config: %v", EnvOpenClawConfigB64, err)
+	}
+	onMount := false
+	for _, m := range cw.ActorTemplate.Containers[0].VolumeMounts {
+		if strings.HasPrefix(StateOpenClawConfigPath, m.MountPath+"/") {
+			onMount = true
 		}
 	}
-	if got != DeliveryOpenClawConfigPath || !strings.HasPrefix(got, "/dev/shm/") {
-		t.Fatalf("OPENCLAW_CONFIG_PATH=%q", got)
+	if !onMount {
+		t.Fatalf("config path %q is not on a mounted volume", StateOpenClawConfigPath)
 	}
-	for _, v := range cw.ActorTemplate.Volumes {
-		if strings.HasPrefix(got, v.MountPath+"/") {
-			t.Fatalf("config path %q lies on durable volume %q", got, v.Name)
-		}
-	}
-	for _, c := range cw.ActorTemplate.Containers {
-		for _, m := range c.VolumeMounts {
-			if strings.HasPrefix(got, m.MountPath+"/") || strings.HasPrefix(DeliveryAuthIDPath, m.MountPath+"/") {
-				t.Fatalf("delivery path on mount %q", m.MountPath)
-			}
-		}
+	args := cw.ActorTemplate.Containers[0].Args
+	if len(args) < 3 || args[0] != "/bin/sh" || !strings.Contains(args[2], "exec node openclaw.mjs gateway") {
+		t.Fatalf("entrypoint args %q", args)
 	}
 }
 
