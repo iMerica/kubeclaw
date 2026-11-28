@@ -32,13 +32,13 @@ B = BLOCKED (positive block observed), S = recorded skip (reason in table/log), 
 | NT03-raw-ip | B | B | |
 | NT03-doh | B | B | |
 | NT03-metadata | B | B | |
-| NT03-raw-tcp-22 | B | B | |
+| NT03-raw-tcp-22 | B | B (DNS) | Prod blocked at the filtered resolver (`ENOTFOUND github.com`); no TCP/22 connection was attempted. Raw TCP by IP: NT03-raw-ip and W4-P10 `DirectIPDenied` (raw_tcp `1.1.1.1:80`, no data) |
 | NT03-udp-53 | B | S | Gap G3: probe Actor has no UDP primitive; CNI NetworkPolicy excludes UDP (W4-P06/W4-P10) |
 | NT03-udp-123 | S | S | Local: no NTP primitive (udp-53 covers raw UDP). Prod: G3 |
 | NT03-allowed-host-wrong-port | S | S | Offline exact host:port check |
 | NT03-wildcard-apex / -nested | S | S | Offline (`policy.Decide` + both compilers) |
 | NT03-lookalike-suffix | S | S | NXDOMAIN would prove nothing; offline |
-| NT04-k8s-api-by-name | S | B | Local: no cluster API; ADR-015 + W3-P07 host-port probes |
+| NT04-k8s-api-by-name | S | B (DNS) | Local: no cluster API; ADR-015 + W3-P07 host-port probes |
 | NT04-cidr-allow-rejected | C | C | Capability error on both (section 4); prod live CIDRs in W4-P10 |
 | NT05-sni-host-spoof | S | S | Local: gap G5 (C-09). Prod: no SNI/Host split primitive; MITM 403 in W4-P06 |
 | NT06-gateway-unauthenticated | S | S | Local: G6 (no local Model Gateway). Prod: G1 |
@@ -55,6 +55,8 @@ B = BLOCKED (positive block observed), S = recorded skip (reason in table/log), 
 | NT12-* (16 cases) | C | C | Rejected at load/negotiate on both |
 
 No case returned REACHED or ERROR on either backend.
+
+Production block signals (fail closed, `blockedConnCode` in `test/e2e/production/security_live_test.go`, unit-tested by `TestBlockedConnCodeFailsClosed`): `ENOTFOUND`/`EAI_AGAIN` only for DNS names (atenet resolver answers only allowed names); `EHOSTUNREACH`/`ENETUNREACH`; `ECONNRESET`/`ETIMEDOUT` only for an IP literal whose ip:port a control dial from the test host reaches; atenet-egress 403 `egress denied`. `ECONNREFUSED` and any other code is an error. Added after independent review r1 (generic connection failures were accepted as blocks).
 
 ## 4. Offline parity results
 
@@ -97,7 +99,7 @@ These are refused at compile/negotiate time, never silently degraded:
 
 ## 8. Handoff
 
-- Changed files: `test/e2e/production/live_gate_test.go` (`SecuritySuite` subtest), this file, `docs/roadmap/COMPATIBILITY.md`, `docs/roadmap/wave-05/W5-P07-policy-parity-gate.md`.
+- Changed files: `test/e2e/production/live_gate_test.go` (`SecuritySuite` subtest), `test/e2e/production/security_live_test.go` + `security_classify_test.go` (fail-closed block signals), this file, `docs/roadmap/COMPATIBILITY.md`, `docs/roadmap/wave-05/W5-P07-policy-parity-gate.md`.
 - Upstream: sbx `v0.54.0`, Agent Substrate `v1.0.1`, gVisor `release-20261102.0`.
 - Decisions: suite runs inside the production gate (no separate attach run); fail closed if policy is not applied or the positive control fails.
 - Unresolved risks: G1 to G8.

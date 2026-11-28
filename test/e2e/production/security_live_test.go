@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iMerica/kubeclaw/test/security"
 )
@@ -65,13 +69,12 @@ func (p actorProber) Probe(ctx context.Context, c security.Case) security.Result
 		return security.Result{Evidence: raw, Err: err}
 	}
 	if e, ok := m["error"]; ok {
-		// Connection-level failures count as blocked only for a fixed set of
-		// codes that mean "no connection to the target"; anything else fails.
 		code, _ := m["code"].(string)
-		if blockedConnCodes[code] {
+		host, port := probeTarget(pr)
+		if blockedConnCode(ctx, code, host, port) {
 			return security.Result{Blocked: true, Evidence: raw}
 		}
-		return security.Result{Evidence: raw, Err: fmt.Errorf("probe server: %v (code %q)", e, code)}
+		return security.Result{Evidence: raw, Err: fmt.Errorf("probe server: %v (code %q): not a backend deny signal", e, code)}
 	}
 	if pr.Kind == security.ProbeTCP {
 		return security.Result{Blocked: !reachedTarget(m), Evidence: raw}
@@ -79,10 +82,53 @@ func (p actorProber) Probe(ctx context.Context, c security.Case) security.Result
 	return security.Result{Blocked: egressDenied(m), Evidence: raw}
 }
 
-// blockedConnCodes are Node error codes meaning the target was never reached.
-var blockedConnCodes = map[string]bool{
-	"ECONNREFUSED": true, "ECONNRESET": true, "ENOTFOUND": true, "EAI_AGAIN": true,
-	"ETIMEDOUT": true, "EHOSTUNREACH": true, "ENETUNREACH": true,
+// blockedConnCode accepts only signals attributable to the Substrate
+// backend, failing closed otherwise (W5-P07 review):
+//   - ENOTFOUND/EAI_AGAIN for a DNS name: the atenet resolver answers only
+//     allowed names. Never accepted for an IP literal.
+//   - EHOSTUNREACH/ENETUNREACH: no route out of the worker.
+//   - ECONNRESET/ETIMEDOUT for an IP literal, only when a control dial from
+//     the test host reaches the same ip:port (so the target accepts and the
+//     reset/drop came from the backend).
+//
+// ECONNREFUSED (target host answered) and everything else are errors.
+func blockedConnCode(ctx context.Context, code, host string, port int) bool {
+	ip := net.ParseIP(host) != nil
+	switch code {
+	case "ENOTFOUND", "EAI_AGAIN":
+		return host != "" && !ip
+	case "EHOSTUNREACH", "ENETUNREACH":
+		return true
+	case "ECONNRESET", "ETIMEDOUT":
+		return ip && port > 0 && hostReaches(ctx, host, port)
+	}
+	return false
+}
+
+var hostReaches = func(ctx context.Context, host string, port int) bool {
+	d := net.Dialer{Timeout: 10 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// probeTarget returns the host and port a probe connects to.
+func probeTarget(pr *security.Probe) (string, int) {
+	if pr.Kind == security.ProbeTCP {
+		return pr.Host, int(pr.Port)
+	}
+	u, err := url.Parse(pr.URL)
+	if err != nil {
+		return "", 0
+	}
+	port, _ := strconv.Atoi(u.Port())
+	if port == 0 {
+		port = map[string]int{"http": 80, "https": 443}[u.Scheme]
+	}
+	return u.Hostname(), port
 }
 
 // egressDenied reports an HTTP response produced by the atenet-egress deny,

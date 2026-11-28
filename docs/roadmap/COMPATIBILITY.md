@@ -67,7 +67,8 @@ Evidence: `evidence/W5-P07-policy-parity.md`. Status `proven-smoke` for `local` 
 
 | Capability | Local | Kubernetes | Result |
 |---|---|---|---|
-| Default deny + host allow, raw IP, DoH, metadata, raw TCP | enforced (live) | enforced (live) | parity |
+| Default deny + host allow, raw IP, DoH, metadata | enforced (live) | enforced (live) | parity |
+| Raw TCP/22 to a name | enforced (live, sbx proxy) | enforced at filtered DNS (live); raw TCP by IP via raw-ip + W4-P10 | parity |
 | Direct provider egress under gateway mediation | blocked (live) | blocked (live) | parity |
 | Credential to forbidden host | blocked (live) | blocked (live) | parity |
 | CIDR egress, explicit deny | capability error | capability error | parity (refused) |
