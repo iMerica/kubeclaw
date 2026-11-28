@@ -23,3 +23,14 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - ateapi SecurityContext cannot carry runAsUser/readOnlyRootFilesystem (upstream).
 - Conformance `StatusRollup` should be target-aware (W2-P07); currently skipped on Kubernetes.
 - Vertex provider needs `projectId` wiring.
+
+## From W3-P07 smoke rerun (2026-11-27)
+- N1 (W3-P05 launcher / W2-P06 renderer): nothing provisions `KUBECLAW_MODEL_GATEWAY_TOKEN` referenced by openclaw.json; the gate supplies it as a test-intent mediated credential. Provision it as a mediated placeholder or fail closed at render time.
+- N2 (W3-P05 `docker/openclaw/launcher.go` `Status`): health probe omits `EnvFile`, so doctor reports the gateway unhealthy. Pass the env file as `reconcileGatewayProcess` does.
+- N3: Chromium in the browser sandbox does not trust the sbx proxy CA (HTTPS page fetches fail).
+- No local Model Gateway backend: the gate uses `https://httpbin.org/anything/kubeclaw-model-gateway` as a stand-in.
+- No composed local `backend.Backend`, so conformance does not run against the live stack.
+- W3-P07 review N-2: httpbin echoes request headers, so the substituted real value returns to the workload in step 06's response body (stand-in artefact, not a product leak).
+- W3-P07 review N-3: the Model Gateway stand-in POST in step 04 is logged, not asserted.
+- W3-P07 review N-4: the browser sandbox inherits all workload allow rules; decide whether it needs a separate allowlist.
+- W3-P07 N-1 file canary fix landed after the live run; re-run live when convenient.
