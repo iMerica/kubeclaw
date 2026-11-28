@@ -96,6 +96,10 @@ type Config struct {
 	// ModelGatewayEndpoint is the internal Model Gateway URL rendered into openclaw.json.
 	ModelGatewayEndpoint string
 
+	// ModelGatewayEndpointFunc, when set, returns the per-workload Model Gateway URL and takes
+	// precedence over ModelGatewayEndpoint.
+	ModelGatewayEndpointFunc func(backend.WorkloadRef) (string, error)
+
 	// BrowserBrokerEndpoint is the isolated CDP Broker (:9443) URL rendered into openclaw.json.
 	BrowserBrokerEndpoint string
 

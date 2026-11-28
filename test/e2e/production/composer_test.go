@@ -181,18 +181,9 @@ func e2eIntent(t *testing.T, ns, name string, gen int64) *intent.OpenClawIntent 
 // production backend (every sub-backend is the real production implementation; only the
 // cluster clients are in-memory).
 //
-// Full suite: snapshots disabled (NONE, golden=false) so StatusRollup's opted-in expose: env
-// subcase can run without violating C-03 (same precedent as the substrate and storage packages).
-// MEMORY default: every portable case except StatusRollup, whose expose: env subcase is refused
-// by design under MEMORY snapshots (C-03).
+// Production always snapshots (ADR-016.1), so every portable case runs under MEMORY except
+// StatusRollup: its expose: env subcase is a permanent capability error on Kubernetes (C-03).
 func TestComposedProductionBackendConformance(t *testing.T) {
-	t.Run("FullSuite_SnapshotsDisabled", func(t *testing.T) {
-		o := newOffline(t, func(c *substrate.Config) {
-			c.PreferredSnapshotFidelity = substrate.SnapshotFidelityNone
-			c.GoldenSnapshots = boolPtr(false)
-		}, nil)
-		conformance.RunPortableSuite(t, conformance.SuiteConfig{Backend: o.stack.Backend(), Target: intent.TargetKubernetes})
-	})
 	t.Run("MemorySnapshotsDefault", func(t *testing.T) {
 		o := newOffline(t, nil, nil)
 		b := o.stack.Backend()
@@ -200,7 +191,7 @@ func TestComposedProductionBackendConformance(t *testing.T) {
 			c := c
 			t.Run(c.Name, func(t *testing.T) {
 				if c.Name == "StatusRollup" {
-					t.Skip("expose: env subcase is refused under MEMORY snapshots (C-03); covered by FullSuite_SnapshotsDisabled")
+					t.Skip("expose: env is a capability error on the Kubernetes target (ADR-016.1, C-03)")
 				}
 				c.Run(t, context.Background(), b)
 			})
@@ -313,8 +304,7 @@ func keys(m map[string]bool) []string {
 }
 
 // TestComposedFidelityAlignment covers W4-P04 Revision 4 live checks 1 and 2 at the composition
-// layer and the carried positive control (expose: env accepted when fidelity is empty and
-// GoldenSnapshots=false).
+// layer. ADR-016.1 replaced the old positive control: fidelity NONE is refused on Kubernetes.
 func TestComposedFidelityAlignment(t *testing.T) {
 	ctx := context.Background()
 	envIntent := func(t *testing.T) *intent.OpenClawIntent {
@@ -345,31 +335,24 @@ func TestComposedFidelityAlignment(t *testing.T) {
 		}
 	})
 
-	t.Run("empty fidelity, golden=false: NONE, env accepted (positive control)", func(t *testing.T) {
-		o := newOffline(t, func(c *substrate.Config) {
-			c.PreferredSnapshotFidelity = ""
-			c.GoldenSnapshots = boolPtr(false)
-		}, nil)
-		caps, err := o.stack.Runtime.Capabilities(ctx)
-		if err != nil || caps.Storage.SupportsSnapshots {
-			t.Fatalf("substrate snapshots = %v, %v; want NONE (disabled)", caps.Storage.SupportsSnapshots, err)
+	t.Run("explicit NONE refused (ADR-016.1)", func(t *testing.T) {
+		reg := network.NewContributionRegistry()
+		subCfg := substrate.Config{Client: substrate.NewFakeSubstrateClient(), ClusterProbe: healthyProbe{}, PreferredSnapshotFidelity: substrate.SnapshotFidelityNone, GoldenSnapshots: boolPtr(false)}
+		_, err := NewStack(StackConfig{
+			Registry: reg, Directory: NewActorDirectory(subCfg),
+			Network:   network.Config{EgressClient: network.NewFakeEgressPolicyClient(network.FakeEgressPolicyClientOptions{}), CNIApplier: network.NewMemoryNetworkPolicyApplier(), CNIProbe: healthyProbe{}, UnsafeSkipDNSLookupFamilyProbe: true},
+			Cred:      credential.Config{Client: credential.NewFakeClient()},
+			Substrate: subCfg,
+			Storage:   storage.Config{Client: storage.NewFakeStorageClient(), ObjectStore: offlineObjectStore(), CapabilityProbe: storage.StaticCapabilityProbe{Caps: storage.ClusterStorageCapabilities{ObjectStoreAvailable: true}}},
+			Model:     model.Options{Applier: model.NewMemoryApplier()},
+			Telemetry: telemetry.Options{Applier: telemetry.NewMemoryApplier()},
+		})
+		if err == nil || !strings.Contains(err.Error(), "ADR-016.1") {
+			t.Fatalf("NewStack with fidelity NONE: err = %v, want ADR-016.1 capability error", err)
 		}
 		in := envIntent(t)
-		if _, err := o.stack.Storage.EnsureStorage(ctx, in, backend.ApplyOptions{}); err != nil {
-			t.Fatalf("storage refused expose: env with fidelity NONE: %v", err)
+		if _, err := substrate.Compile(in, subCfg, backend.ApplyOptions{}); err == nil || !strings.Contains(err.Error(), "ADR-016.1") {
+			t.Fatalf("substrate Compile with fidelity NONE: err = %v", err)
 		}
-		st, err := o.stack.Runtime.Ensure(ctx, in, backend.ApplyOptions{})
-		if err != nil {
-			t.Fatalf("substrate refused expose: env with fidelity NONE: %v", err)
-		}
-		at, actor, _ := o.stack.Directory.Names(in)
-		tmpls, _ := o.sub.ListActorTemplates(ctx, at)
-		for _, tp := range tmpls {
-			if tp.SnapshotConfig.PreferredFidelity != substrate.SnapshotFidelityNone {
-				t.Fatalf("template %s fidelity %s, want NONE", tp.Name, tp.SnapshotConfig.PreferredFidelity)
-			}
-		}
-		_ = st
-		_ = actor
 	})
 }

@@ -111,8 +111,16 @@ func Compile(desired *intent.OpenClawIntent, cfg Config, opts backend.ApplyOptio
 
 	// Render hardened openclaw.json (protocol: 4, device-ed25519, zero dangerouslyDisableDeviceAuth,
 	// zero wildcard origins, zero --no-sandbox, zero raw CDP :9222).
+	modelEndpoint := normCfg.ModelGatewayEndpoint
+	if cfg.ModelGatewayEndpointFunc != nil {
+		if modelEndpoint, err = cfg.ModelGatewayEndpointFunc(backend.WorkloadRefFromIntent(desired)); err != nil {
+			return nil, backend.NewError(intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("failed to resolve model gateway endpoint: %v", err),
+				"configure the model gateway backend", intent.ErrValidation)
+		}
+	}
 	renderedCfg, err := openclaw.Render(desired, openclaw.RenderOptions{
-		ModelGatewayEndpoint:  normCfg.ModelGatewayEndpoint,
+		ModelGatewayEndpoint:  modelEndpoint,
 		BrowserBrokerEndpoint: normCfg.BrowserBrokerEndpoint,
 		AllowedOrigins:        slices.Clone(normCfg.AllowedOrigins),
 		GatewayPort:           normCfg.GatewayPort,

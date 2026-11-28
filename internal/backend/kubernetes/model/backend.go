@@ -282,3 +282,8 @@ func (g *ModelGateway) GatewayStatus(ctx context.Context, ref backend.WorkloadRe
 	}
 	return st, nil
 }
+
+// Endpoint returns the in-cluster Model Gateway URL for ref.
+func (g *ModelGateway) Endpoint(ref backend.WorkloadRef) string {
+	return EndpointFor(ref, g.gatewayNamespace, g.port)
+}

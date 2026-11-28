@@ -39,7 +39,10 @@ func NewActorDirectory(cfg substrate.Config) *ActorDirectory {
 
 // Names returns the substrate-compiled Atespace and Actor names for desired.
 func (d *ActorDirectory) Names(desired *intent.OpenClawIntent) (atespace, actor string, err error) {
-	cw, err := substrate.Compile(desired, d.cfg, backend.ApplyOptions{})
+	d.mu.RLock()
+	cfg := d.cfg
+	d.mu.RUnlock()
+	cw, err := substrate.Compile(desired, cfg, backend.ApplyOptions{})
 	if err != nil {
 		return "", "", err
 	}
@@ -151,14 +154,23 @@ func NewStack(cfg StackConfig) (*Stack, error) {
 	if s.Cred, err = credential.New(cfg.Cred); err != nil {
 		return nil, fmt.Errorf("credential: %w", err)
 	}
+	if s.Model, err = model.New(cfg.Model); err != nil {
+		return nil, fmt.Errorf("model: %w", err)
+	}
+	// The model backend is the single source of the per-workload gateway address.
+	if cfg.Substrate.ModelGatewayEndpointFunc == nil && cfg.Substrate.ModelGatewayEndpoint == "" {
+		gw := s.Model
+		cfg.Substrate.ModelGatewayEndpointFunc = func(ref backend.WorkloadRef) (string, error) { return gw.Endpoint(ref), nil }
+	}
+	// Naming and the runtime compile from the same substrate config.
+	cfg.Directory.mu.Lock()
+	cfg.Directory.cfg = cfg.Substrate
+	cfg.Directory.mu.Unlock()
 	if s.Runtime, err = substrate.New(cfg.Substrate); err != nil {
 		return nil, fmt.Errorf("substrate: %w", err)
 	}
 	if s.Storage, err = storage.New(cfg.Storage); err != nil {
 		return nil, fmt.Errorf("storage: %w", err)
-	}
-	if s.Model, err = model.New(cfg.Model); err != nil {
-		return nil, fmt.Errorf("model: %w", err)
 	}
 	if s.Tel, err = telemetry.New(cfg.Telemetry); err != nil {
 		return nil, fmt.Errorf("telemetry: %w", err)

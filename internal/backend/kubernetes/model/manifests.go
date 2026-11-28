@@ -355,7 +355,7 @@ func BuildManifests(
 	// C-06: Default-deny Ingress + Egress NetworkPolicy.
 	netPolObj := buildNetworkPolicy(resName, gwNS, port, selectorLabels, baseLabels, desired, opts)
 
-	endpoint := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", svcObj.Name, gwNS, port)
+	endpoint := EndpointFor(ref, gwNS, port)
 
 	bundle := &ManifestBundle{
 		Namespace:      namespaceObj,
@@ -1139,4 +1139,10 @@ func extractImageDigest(image string) string {
 		return ""
 	}
 	return image[idx+1:]
+}
+
+// EndpointFor returns the in-cluster Model Gateway URL for ref. It is the single source of the
+// per-workload gateway address used by manifests and the runtime renderer.
+func EndpointFor(ref backend.WorkloadRef, gatewayNamespace string, port int32) string {
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", ResourceName(ref), gatewayNamespace, port)
 }
