@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
+	"github.com/iMerica/kubeclaw/internal/audit"
 	"github.com/iMerica/kubeclaw/internal/intent"
 	"github.com/iMerica/kubeclaw/internal/policy"
 	"github.com/iMerica/kubeclaw/internal/policy/model"
@@ -191,4 +192,21 @@ func TestCheckDirectProviderEgress(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestAuditHooks(t *testing.T) {
+	var m audit.Memory
+	w := audit.Workload{Name: "w"}
+	d, err := policy.DecideAudited(&m, w, "local", netIntent(), "evil.test", 443, "https")
+	if err != nil || d.Verdict != policy.Deny {
+		t.Fatal(d, err)
+	}
+	_, _ = policy.DecideAudited(&m, w, "local", netIntent(), "*.bad", 443, "https")
+	g := gatewayIntent("api.anthropic.com")
+	g.Model.Gateway.UnsafeAllowDirectEgress = true
+	_, _ = policy.CheckDirectProviderEgressAudited(&m, w, "local", g)
+	ev := m.Events()
+	if len(ev) != 2 || ev[0].Outcome != audit.OutcomeDeny || ev[0].Reason != "default-deny" || ev[1].Kind != audit.KindEscapeHatch || ev[1].Outcome != audit.OutcomeWarn {
+		t.Fatalf("got %+v", ev)
+	}
 }

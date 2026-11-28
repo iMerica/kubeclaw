@@ -2,7 +2,7 @@
 id: "W5-P05"
 wave: 5
 title: "Audit event model"
-status: "pending"
+status: "review"
 priority: "high"
 dependencies:
   - "W5-P01"
@@ -83,3 +83,13 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+## Handoff (2026-11-28)
+
+Changed: new `internal/audit/{audit.go,audit_test.go}`; hooks `internal/policy/audit.go` (DecideAudited, CheckDirectProviderEgressAudited) + test. P03/P04 add their own emit calls in their packages (ADR-021.4).
+
+Schema `kubeclaw.ai/audit/v1`: closed Kind/Outcome enums; one typed payload per event (egress, credential, model, policy, lifecycle); no free-form map, error text or value field. Redaction by construction: every string field must match a narrow identifier/host/token/digest grammar, and known credential prefixes (sk-, ghp_, AKIA, eyJ, Bearer...) are rejected. Invalid events are never forwarded. Golden JSON and field-set tests pin the shape.
+
+Commands: `go vet`, `go test ./internal/audit/... ./internal/policy/`: pass.
+
+Risks: a short secret without a known prefix that fits identifier grammar (e.g. a 20-char lowercase token used as a binding name) is not detectable; mitigated because producers pass names from validated intent, never secret material. Backend/controller/CLI wiring deferred (backlog).
