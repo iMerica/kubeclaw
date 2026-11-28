@@ -183,8 +183,7 @@ func TestLiveKindProductionGate(t *testing.T) {
 	ensureNS(ctx, t, lc, workerNS, nil)
 	putSecret(ctx, t, lc, nsWorkload, "echo-token", "token", echoCanary)
 	putSecret(ctx, t, lc, nsGateway, "anthropic-api-key", "api-key", anthCanary)
-	// Operator prerequisite: no backend provisions the gateway client API key Secret (finding F3).
-	putSecret(ctx, t, lc, nsGateway, model.ClientAPIKeySecretName, model.ClientAPIKeySecretKey, "kc-e2e-gw-client-key-0d9a7e")
+	reconcileEnvironment(ctx, t, lc)
 
 	// ---- workload (harness: kubectl-ate, see blocker B1) ----
 	if out, err := kubectlStdin(ctx, workerPoolYAML(workerNS, poolName, selector), "apply", "-f", "-"); err != nil {
@@ -253,9 +252,7 @@ func TestLiveKindProductionGate(t *testing.T) {
 
 	subCfg.ClusterProbe = netCfg.ClusterProbe
 	sink := telemetry.NewMemorySink()
-	fc := credential.NewFakeClient(). // B4: no live credential.Client exists
-						SeedSecret(nsWorkload, "echo-token", "token", echoCanary).
-						SeedSecret(nsGateway, "anthropic-api-key", "api-key", anthCanary)
+	fc := liveCredClient(t, lc)
 	stack, err = NewStack(StackConfig{
 		Registry: reg, Directory: dir, Network: netCfg,
 		Cred:      credential.Config{Client: fc, GatewayNamespace: nsGateway},
