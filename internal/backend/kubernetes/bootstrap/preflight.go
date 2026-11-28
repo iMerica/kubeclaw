@@ -329,7 +329,7 @@ func evaluateGVisorSandboxConfig(st SubstrateControlPlaneStatus) backend.Preflig
 	} else if st.GVisorSandboxConfigName != "" && st.GVisorSandboxConfigName != GVisorSandboxConfigName {
 		missing = append(missing, fmt.Sprintf("SandboxConfig resolved to %q, expected %q", st.GVisorSandboxConfigName, GVisorSandboxConfigName))
 	}
-	if !st.WorkerPoolSandboxClassResolved {
+	if !st.WorkerPoolSandboxClassResolved && !st.NoWorkerPools {
 		missing = append(missing, "WorkerPool.status.sandboxClasses gvisor not Resolved=True")
 	}
 	if len(missing) > 0 {

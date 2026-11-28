@@ -96,6 +96,10 @@ type Config struct {
 	// ModelGatewayEndpoint is the internal Model Gateway URL rendered into openclaw.json.
 	ModelGatewayEndpoint string
 
+	// WorkerPoolResolveTimeout bounds the wait for a created WorkerPool to resolve gvisor
+	// (defaults to DefaultWorkerPoolResolveTimeout).
+	WorkerPoolResolveTimeout time.Duration
+
 	// ModelGatewayEndpointFunc, when set, returns the per-workload Model Gateway URL and takes
 	// precedence over ModelGatewayEndpoint.
 	ModelGatewayEndpointFunc func(backend.WorkloadRef) (string, error)
@@ -407,7 +411,7 @@ func (b *Backend) Ensure(ctx context.Context, desired *intent.OpenClawIntent, op
 	if _, err := b.client.EnsureAtespace(ctx, compiled.Atespace); err != nil {
 		return backend.RuntimeStatus{}, err
 	}
-	if _, err := b.client.EnsureWorkerPool(ctx, compiled.WorkerPool); err != nil {
+	if err := b.ensureResolvedWorkerPool(ctx, compiled.WorkerPool); err != nil {
 		return backend.RuntimeStatus{}, err
 	}
 	if _, err := b.client.EnsureActorTemplate(ctx, compiled.ActorTemplate); err != nil {
@@ -930,4 +934,36 @@ func summarizePreflight(res backend.PreflightResult, err error) preflightSnapsho
 		checkPassed["substrate-trust-bundles"] &&
 		checkPassed["egress-dns-lookup-family"]
 	return snap
+}
+
+// ensureResolvedWorkerPool creates or updates the workload's WorkerPool and waits until its
+// status resolves sandbox class gvisor to the gvisor SandboxConfig. Preflight cannot check a
+// pool that does not exist yet, so this is where gVisor resolution is proven before any Actor
+// is created. A pool that never resolves fails closed (no runc fallback).
+func (b *Backend) ensureResolvedWorkerPool(ctx context.Context, spec WorkerPool) error {
+	timeout := b.cfg.WorkerPoolResolveTimeout
+	if timeout <= 0 {
+		timeout = DefaultWorkerPoolResolveTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		wp, err := b.client.EnsureWorkerPool(ctx, spec)
+		if err != nil {
+			return err
+		}
+		if wp.ResolvedSandboxClasses[GVisorSandboxClass] == GVisorSandboxConfigName {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return backend.NewError(intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeCapabilityUnsupported,
+				fmt.Sprintf("WorkerPool %s/%s did not resolve sandbox class %s to %s within %s (fail closed, no runc fallback)",
+					spec.Namespace, spec.Name, GVisorSandboxClass, GVisorSandboxConfigName, timeout),
+				"verify SandboxConfig gvisor-default and the gVisor worker image", nil)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 }

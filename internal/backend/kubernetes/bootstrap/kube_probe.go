@@ -233,6 +233,7 @@ func (p *KubeClusterProbe) CheckSubstrateControlPlane(ctx context.Context) (Subs
 				return out, fmt.Errorf("list WorkerPools: %w", err)
 			}
 		} else if wpList != nil {
+			out.NoWorkerPools = len(wpList.Items) == 0
 			for _, wp := range wpList.Items {
 				if workerPoolHasResolvedSandboxClass(&wp, GVisorSandboxClass, GVisorSandboxConfigName) {
 					out.WorkerPoolSandboxClassResolved = true

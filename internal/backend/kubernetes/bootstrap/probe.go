@@ -29,6 +29,10 @@ type SubstrateControlPlaneStatus struct {
 	GVisorSandboxConfigPresent     bool
 	GVisorSandboxConfigName        string
 	WorkerPoolSandboxClassResolved bool
+	// NoWorkerPools is true when the probe listed zero WorkerPools. A fresh cluster has
+	// none until the runtime creates the first one; the runtime backend then verifies
+	// the created pool resolves gvisor before any Actor is created (fail closed).
+	NoWorkerPools bool
 }
 
 // NodeSysctlStatus captures node-level sysctl and IPv6 dual-stack verification.

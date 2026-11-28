@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"fmt"
+	k8stesting "k8s.io/client-go/testing"
 	"math/big"
 	"net"
 	"strings"
@@ -364,6 +365,24 @@ func newSubstrateHarness(t *testing.T) *substrateHarness {
 	return &substrateHarness{fake: fake, lis: lis, pool: pool, dyn: dyn}
 }
 
+// autoResolveWorkerPools simulates ate-controller resolving gvisor on every stored WorkerPool.
+func (h *substrateHarness) autoResolveWorkerPools() {
+	dyn := h.dyn
+	for _, verb := range []string{"create", "update"} {
+		dyn.PrependReactor(verb, "workerpools", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			if oa, ok := a.(interface{ GetObject() runtime.Object }); ok {
+				if u, ok := oa.GetObject().(*unstructured.Unstructured); ok {
+					_ = unstructured.SetNestedSlice(u.Object, []any{map[string]any{
+						"name": GVisorSandboxClass, "configRef": map[string]any{"name": GVisorSandboxConfigName},
+						"conditions": []any{map[string]any{"type": "Resolved", "status": "True"}},
+					}}, "status", "sandboxClasses")
+				}
+			}
+			return false, nil, nil
+		})
+	}
+}
+
 func (h *substrateHarness) cfg() GRPCSubstrateClientConfig {
 	return GRPCSubstrateClientConfig{
 		Target:        "passthrough:///bufnet",
@@ -503,6 +522,7 @@ func TestW4P02Rev2_GRPCSubstrateClientRoundTrip(t *testing.T) {
 // client (empty side table) does not trigger a spurious upgrade.
 func TestW4P02Rev2_BackendOverGRPCClientAndRestart(t *testing.T) {
 	h := newSubstrateHarness(t)
+	h.autoResolveWorkerPools()
 	ctx := context.Background()
 	_, in := canonicalK8sIntent(t, "agent", "tenant-a", 1)
 	mk := func() *Backend {
@@ -857,4 +877,21 @@ func TestW4P02Rev2_GRPCSubstrateClientRefusesUnsafeOrForeignSpecs(t *testing.T) 
 			t.Fatal("refused update reached the server")
 		}
 	})
+}
+
+// A WorkerPool that never resolves gvisor fails Ensure closed before any Actor exists.
+func TestW4P10_EnsureFailsClosedOnUnresolvedWorkerPool(t *testing.T) {
+	h := newSubstrateHarness(t)
+	_, in := canonicalK8sIntent(t, "agent", "tenant-a", 1)
+	b, err := New(Config{Client: h.client(t), ClusterProbe: healthyClusterProbe(), ModelGatewayEndpoint: testModelGatewayEndpoint,
+		VolumeKind: VolumeKindDurableDir, WorkerPoolResolveTimeout: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Ensure(context.Background(), in, backend.ApplyOptions{}); err == nil || !strings.Contains(err.Error(), "did not resolve sandbox class gvisor") {
+		t.Fatalf("Ensure = %v, want fail closed on unresolved WorkerPool", err)
+	}
+	if n := len(h.fake.actors); n != 0 {
+		t.Fatalf("%d actors created despite unresolved WorkerPool", n)
+	}
 }

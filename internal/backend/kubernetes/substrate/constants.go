@@ -4,6 +4,7 @@ import (
 	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/bootstrap"
 	"github.com/iMerica/kubeclaw/internal/openclaw"
 	"github.com/iMerica/kubeclaw/internal/storage"
+	"time"
 )
 
 // Exact pinned Agent Substrate v1.0.1 and workload constants sourced from W4-P01
@@ -58,6 +59,9 @@ const (
 
 	// DefaultWakeupProbePath is the OpenClaw Gateway liveness/wakeup HTTP path.
 	DefaultWakeupProbePath = "/healthz"
+
+	// DefaultWorkerPoolResolveTimeout bounds the wait for a WorkerPool to resolve gvisor.
+	DefaultWorkerPoolResolveTimeout = 4 * time.Minute
 
 	// DefaultWakeupProbeTimeoutSeconds bounds OpenClaw wakeup readiness probing.
 	DefaultWakeupProbeTimeoutSeconds int32 = 60

@@ -80,8 +80,8 @@ func TestReview_KindSetterVerifiesClusterLabel(t *testing.T) {
 // Review fix 4: flow-style and JSON config are parsed; absent or unparsable fails.
 func TestReview_DNSFamilyParsing(t *testing.T) {
 	for name, data := range map[string]string{
-		"flow": `{static_resources: {clusters: [{dns_cache_config: {name: c, dns_lookup_family: V4_ONLY}}, {dns_cache_config: {dns_lookup_family: ALL}}]}}`,
-		"json": `{"a":{"dns_cache_config":{"dns_lookup_family":"ALL"}}}`,
+		"flow":             `{static_resources: {clusters: [{dns_cache_config: {name: c, dns_lookup_family: V4_ONLY}}, {dns_cache_config: {dns_lookup_family: ALL}}]}}`,
+		"json":             `{"a":{"dns_cache_config":{"dns_lookup_family":"ALL"}}}`,
 		"inline-after-key": "x: {dns_lookup_family: AUTO}\n",
 	} {
 		if f := extractDNSLookupFamily(map[string]string{"envoy.yaml": data}); f == DNSLookupFamilyV4Only || f == "" {
