@@ -24,7 +24,7 @@ spec:
               kubernetes.io/metadata.name: ate-system
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: atenet-egress
+              app: atenet-egress
       ports:
         - protocol: TCP
           port: 8080

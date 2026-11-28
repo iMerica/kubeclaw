@@ -2,7 +2,7 @@
 id: "W4-P08"
 wave: 4
 title: "Production model gateway backend"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W0-P09"

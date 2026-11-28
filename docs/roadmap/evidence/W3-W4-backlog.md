@@ -65,3 +65,10 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - Live write path (RBAC, namespace-policy ConfigMap) only exercised on fake clientset; W4-P10 smoke covers it.
 - W4-P10: swap `credential.NewFakeClient()` for `credential.NewLiveClient` in `live_gate_test.go` (stale "B4" comment), seed canary Secrets via clientset.
 - Carried: 40-bit atespace hash; placeholder rotation; namespace-policy reload convergence + 10s atenet-egress TTL delays revocation.
+
+## W4-P08 review (2026-11-27, PASS)
+- Fixed inline: `deploy/model-gateway/networkpolicy.yaml` selector now `app: atenet-egress`. Static configmap still uses the old wire shape.
+- No unit test asserts `Endpoint(ref)` equals the Service DNS name.
+- Endpoint is `http://`; client key crosses the pod network in cleartext, guarded only by NetworkPolicy.
+- W4-P10: provider Secret `anthropic-api-key/api-key` must exist in `kubeclaw-model-gateway`; drop the hand-planted legacy `ClientAPIKeySecretName` (`live_gate_test.go:187`); OTLP off unless composer sets `model.Options.OTLPEndpoint`.
+- Carried: `EgressPodLabels` accepts any map; ate-system pod creators can impersonate egress; ConfigMap tamper relies on RBAC + drift reconcile; Vertex `projectId` not plumbed; model key delivery to OpenClaw unowned (N1).
