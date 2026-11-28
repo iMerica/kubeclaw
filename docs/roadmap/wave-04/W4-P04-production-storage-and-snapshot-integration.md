@@ -2,7 +2,7 @@
 id: "W4-P04"
 wave: 4
 title: "Production storage and snapshot integration"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W4-P02"

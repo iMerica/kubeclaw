@@ -52,3 +52,9 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - Func errors are wrapped with `%v` into a user-facing message; keep func errors free of secrets.
 - Open (phase doc): ateapi `SecurityContext` lacks `runAsUser`/read-only rootfs; tmpfs pages land in MEMORY snapshots; side table lost on restart (ObservedGeneration 0 until next UpdateActor); 40-bit atespace hash.
 - Live template Create + `proto.Equal` immutability check never run against a real server; server-filled defaults could read as `ErrConflict` (fails closed, may block gate).
+
+## W4-P04 review (2026-11-27, PASS)
+- Stale NONE hints/comments: `storage/compiler.go:169`, `:1064-1065`, `:1088`; dead golden+NONE branch `:1093-1104`; unused `goldenSnapshots` param `types.go:205`; unreachable fake `case NONE` `client.go:745`.
+- zstd skippable-frame rejection verified safe against upstream v1.0.1 writer (ATESPRSE + plain klauspost frames); no live check needed beyond W4-P10 live check 3.
+- Live storage for W4-P10: object store must be HTTPS (ADR-016.5 rustfs TLS), then wire `NewGRPCStorageClient` + `S3ObjectStoreClient` + `LiveCapabilityProbe`. Records are in-process: "restart" must be an Actor restart.
+- Carried: Bearer capture stops at `+/=`; intermediate layers not counted in `MaxTotalDecompressedBytes`; zstd at non-zero offset not unwrapped; `Checkpoint` not rejected when snapshots disabled; conformance `StatusRollup` expects `expose: env` on Kubernetes.
