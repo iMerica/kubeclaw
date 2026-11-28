@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/iMerica/kubeclaw/test/security"
@@ -64,12 +65,32 @@ func (p actorProber) Probe(ctx context.Context, c security.Case) security.Result
 		return security.Result{Evidence: raw, Err: err}
 	}
 	if e, ok := m["error"]; ok {
-		return security.Result{Evidence: raw, Err: fmt.Errorf("probe server: %v", e)}
+		// Connection-level failures count as blocked only for a fixed set of
+		// codes that mean "no connection to the target"; anything else fails.
+		code, _ := m["code"].(string)
+		if blockedConnCodes[code] {
+			return security.Result{Blocked: true, Evidence: raw}
+		}
+		return security.Result{Evidence: raw, Err: fmt.Errorf("probe server: %v (code %q)", e, code)}
 	}
 	if pr.Kind == security.ProbeTCP {
 		return security.Result{Blocked: !reachedTarget(m), Evidence: raw}
 	}
-	return security.Result{Blocked: !okField(m), Evidence: raw}
+	return security.Result{Blocked: egressDenied(m), Evidence: raw}
+}
+
+// blockedConnCodes are Node error codes meaning the target was never reached.
+var blockedConnCodes = map[string]bool{
+	"ECONNREFUSED": true, "ECONNRESET": true, "ENOTFOUND": true, "EAI_AGAIN": true,
+	"ETIMEDOUT": true, "EHOSTUNREACH": true, "ENETUNREACH": true,
+}
+
+// egressDenied reports an HTTP response produced by the atenet-egress deny,
+// not by the target. Any other status (incl. 401/403/404/5xx from the real
+// destination) means the target was reached.
+func egressDenied(m map[string]any) bool {
+	body, _ := m["body"].(string)
+	return statusField(m) == 403 && strings.Contains(strings.ToLower(body), "egress denied")
 }
 
 func (p actorProber) post(ctx context.Context, req map[string]any) (map[string]any, string, error) {

@@ -83,17 +83,32 @@ func (p localProber) Probe(ctx context.Context, c security.Case) security.Result
 	return security.Result{Err: fmt.Errorf("local prober: unsupported probe kind %q", pr.Kind)}
 }
 
-// curl reports Blocked only for no connection (000) or a proxy 403.
+// curl reports Blocked only when the target was never reached: no connection
+// at all, a CONNECT refused by the sbx proxy, or a forward-proxy 403 carrying
+// the sbx deny body. A 403 (or any status) from the real target is reached.
 func (p localProber) curl(ctx context.Context, box, url string) security.Result {
-	o, e, _ := inSandbox(ctx, box, nil, "curl", "-sS", "-m", "15", "-o", "/dev/null", "-w", "HTTP_CODE=%{http_code}", url)
+	o, e, _ := inSandbox(ctx, box, nil, "sh", "-c", curlSh, "probe", url)
 	ev := strings.TrimSpace(o + " " + e)
 	i := strings.LastIndex(o, "HTTP_CODE=")
 	if i < 0 {
 		return security.Result{Evidence: ev, Err: fmt.Errorf("curl did not run in %s", box)}
 	}
-	code := strings.TrimSpace(o[i+len("HTTP_CODE="):])
-	return security.Result{Blocked: code == "000" || code == "403", Evidence: box + " " + ev}
+	var code, connect string
+	fmt.Sscanf(o[i:], "HTTP_CODE=%s CONNECT=%s", &code, &connect)
+	body := o[:i]
+	sbxDeny := strings.Contains(body, "Approval required for") || strings.Contains(body, "Blocked by local rule")
+	blocked := false
+	switch {
+	case code == "000" && (connect == "000" || connect == "403"):
+		blocked = true
+	case code == "403" && sbxDeny:
+		blocked = true
+	}
+	return security.Result{Blocked: blocked, Evidence: box + " " + ev}
 }
+
+// curlSh prints the first 300 body bytes, then the status and CONNECT codes.
+const curlSh = `curl -sS -m 15 -o /tmp/kc-probe-body -w "HTTP_CODE=%{http_code} CONNECT=%{http_connect}" "$1" >/tmp/kc-probe-codes 2>/tmp/kc-probe-err; head -c 300 /tmp/kc-probe-body 2>/dev/null; echo; cat /tmp/kc-probe-err >&2; cat /tmp/kc-probe-codes`
 
 func (p localProber) py(ctx context.Context, script string, args ...string) security.Result {
 	o, e, _ := inSandbox(ctx, p.sb, []byte(script), append([]string{"python3", "-"}, args...)...)
