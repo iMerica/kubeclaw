@@ -2,7 +2,7 @@
 id: "W4-P01"
 wave: 4
 title: "Production prerequisites and substrate bootstrap module"
-status: "complete"
+status: "review"
 priority: "critical"
 dependencies:
   - "W2-P08"
@@ -113,3 +113,46 @@ go test ./internal/backend/kubernetes/bootstrap/...
   - Secondary Substrate control-plane image digests (`atelet`, `ate-api-server`, `ate-idp-server`, `atenet-router`, `podcertificate-controller`, `postgres`, `rustfs`) remain to be pinned in `COMPATIBILITY.md` per `C-10`.
 - **Follow-up phase IDs**:
   - `W4-P02`, `W4-P06`, `W4-P10`, `W7-P02`
+
+## Revision 2 (W4-P10 blocker)
+
+Reopened for W4-P10 live-gate findings F1, F2, F10, E1, E2 (ADR-016.3). Unit tests only; the live cluster was not modified.
+
+- [x] F1 fixed, fail closed kept for the egress MITM bundle.
+- [x] F2, F10 fixed.
+- [x] E1, E2 owned by bootstrap: plan, dry run, apply, verify, idempotent.
+
+| Finding | Fix | Tests (`bootstrap/revision_w4p10_test.go`) |
+|---|---|---|
+| F1 | `RequiredTrustBundles()` is only `egress-mitm.ate.dev:mitm:primary-bundle` (upstream `egressmitmtrust_controller.go`); `TrustBundleEgressMITM` now holds that exact name. `system-roots.ate.dev` is built into atelet and no longer required. Matching is exact (no prefix or signer-only match). | `TestW4P10_F1_SystemRootsNotRequired`; negatives `TestW4P10_F1_EgressMITMBundleStillFailClosed` (none, system-roots only, signer only, bare domain, other bundle of same signer, suffix-extended name) |
+| F10 | `CheckCertificateAPIs` uses `certificates.k8s.io/v1` when it serves both PodCertificateRequest and ClusterTrustBundle (listed through the dynamic client, since client-go v0.35 has no typed v1 CTB client), else v1beta1. `CertificateAPIsStatus.APIGroupVersion` records the choice; check messages name it. | `TestW4P10_F10_PrefersV1ClusterTrustBundle` (v1beta1-only object ignored), `TestW4P10_F10_FallsBackToV1beta1` (v1 serves only CSRs; nil dynamic), `TestW4P10_F10_NeitherVersionFailsClosed` |
+| F2 | `KubeClusterProbe.CheckCNIEnforcement` fills an empty or `unknown` `CNIName` from kube-system DaemonSets (`kindnet`, `cilium`, `anetd`, `calico-node`, ...). Informational only. | `TestW4P10_F2_DetectsKindnet`; negative `TestW4P10_F2_NameNeverImpliesEnforcement` |
+| E1 | New `environment.go` `ReconcileEnvironment`: on IPv4-only clusters (every node InternalIP and pod CIDR IPv4) rewrites every `dns_lookup_family` line in ConfigMap `ate-system/atenet-egress` to `V4_ONLY` (upstream v1.0.1 ships several `ALL` lines in `envoy.yaml`), keeps comments, and rolls the Deployment via pod-template annotation `kubeclaw.ai/egress-dns-lookup-family`. No rewrite with IPv6 addresses, no addresses, or `DualStackIPv6Verified`. Preflight `extractDNSLookupFamily` now reports any non-`V4_ONLY` occurrence, and the check fails on any non-`V4_ONLY` value (not only `ALL`). | `TestW4P10_E1E2_DryRunShowsChangesAndMutatesNothing`, `TestW4P10_E1E2_ApplyIsIdempotentAndPreflightPasses`, `TestW4P10_E1_NoRewriteUnlessIPv4Only`, `TestW4P10_E1_MissingEgressFailsClosed`, `TestW4P10_E1_PreflightRejectsAnyNonV4Occurrence` |
+| E2 | Same entry point plans `net.ipv4.conf.all.proxy_arp=1` per failing node (from `NodeSysctlInspector`), applies through `NodeSysctlSetter` only with `AllowPrivilegedInstall`, sets `proxy_ndp` best effort as upstream does, and re-inspects to verify. `KindDockerSysctlSetter` mirrors upstream `hack/create-kind-cluster.sh` (`docker exec <node> sysctl -w ...`, no shell, node name regex, sysctl allowlist, value `1` only). | `TestW4P10_E2_FailClosedPaths` (no consent, no setter, no inspector, write did not take, setter error), `TestW4P10_E2_KindDockerSysctlSetter` (exact argv; refuses `n; rm -rf /`, `-it`, `kernel.core_pattern`, value `0`) |
+
+Existing test updates: the "missing system-roots" NT-01 case was removed (now a valid cluster); the fake KubeClusterProbe fixture uses the real signer and no longer plants a stray `ALL` key.
+
+Verification (2026-11-27): `go build`, `go vet`, `go test -race -count=1 ./internal/backend/kubernetes/bootstrap/...` PASS; `go test ./internal/conformance/...` PASS; dependents `kubernetes/{substrate,browser,network}` PASS.
+
+Handoff / risks:
+- W4-P10 must call `ReconcileEnvironment` (dry run first, then with `KindDockerSysctlSetter` and consent on kind-substrate). Non-kind clusters need their own `NodeSysctlSetter` (node config or a privileged DaemonSet); none is shipped.
+- `proxy_arp` set at runtime does not survive a node restart (the E2 cause); rerun the reconcile after restarts.
+- The E1 rollout restarts atenet-egress once on first run even if the ConfigMap is already `V4_ONLY`, because the annotation is new.
+
+## Revision 3 (review fixes)
+
+Reviewer REVISE on Revision 2 (non-blocking items 2, 3, 4). Unit tests only; no cluster touched.
+
+| Finding | Fix | Test (`bootstrap/review_fixes_test.go`) |
+|---|---|---|
+| 2 E1 without consent | `ReconcileEnvironment` now plans E1 and E2 first, then requires `AllowPrivilegedInstall` for any change (ConfigMap rewrite, rollout, or sysctl) and a `SysctlSetter` when nodes fail, before the first write. | `TestReview_ConsentRefusalMutatesNothing` (E1 only, E1+E2, missing setter; asserts no write actions on the fake clientset and no setter calls) |
+| 3 kind target | `KindDockerSysctlSetter.ClusterName` is required; before `docker exec` it runs `docker inspect` and requires label `io.x-k8s.kind.cluster` to equal it. | `TestReview_KindSetterVerifiesClusterLabel` (wrong cluster, unlabeled container, empty expected name); `TestW4P10_E2_KindDockerSysctlSetter` updated |
+| 4 DNS family parsing | `dnsLookupFamilies` parses every ConfigMap value as YAML (block, flow, JSON) and collects every `dns_lookup_family` key at any depth; invalid YAML or a non-scalar value yields `<unparsable>`. Preflight fails on absent (`""`) or `<unparsable>`, and on non-`V4_ONLY` unless dual stack is verified. E1 re-parses the rewritten data and fails closed if any non-`V4_ONLY` value remains (flow style cannot be rewritten line by line). The `has(` whitespace normalization lives in the model package (W4-P08 Revision 4). | `TestReview_DNSFamilyParsing` (flow, JSON, inline map, unparsable, `""` preflight, flow-style reconcile fails closed) |
+
+Verification (2026-11-27): `go build`, `go vet`, `go test -race -count=1 ./internal/backend/kubernetes/bootstrap/...` PASS; `go test ./internal/conformance/...` PASS.
+
+Handoff: W4-P10 must now pass `AllowPrivilegedInstall: true` for the E1 rewrite too, and construct `KindDockerSysctlSetter{ClusterName: "<kind cluster>"}`.
+
+## Revision 4 (orchestrator, reviewer-prescribed)
+
+Re-review REVISE: self-referencing YAML alias (`a: &x [*x]`) in the atenet-egress ConfigMap caused `fatal error: stack overflow` in `collectDNSFamilies`. Fix: on-path cycle detection, depth cap 256, node-visit budget 100000 (alias bombs), all fail closed as `<unparsable>`; every YAML document is decoded (later documents can no longer hide). Test: `TestReview_DNSFamilyAliasCycleAndMultiDoc`. `go test -race ./internal/backend/kubernetes/bootstrap/...`: ok. Not yet re-reviewed.

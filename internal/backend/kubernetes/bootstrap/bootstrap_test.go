@@ -124,11 +124,21 @@ func TestApprovedDependenciesAndCompatibilityManifest(t *testing.T) {
 				Version    string `json:"version"`
 				Commit     string `json:"commit"`
 				Components struct {
-					AteworkerGvisor   struct{ Image string `json:"image"` } `json:"ateworkerGvisor"`
-					Atecontroller     struct{ Image string `json:"image"` } `json:"atecontroller"`
-					EnvoyDataplane    struct{ Image string `json:"image"` } `json:"envoyDataplane"`
-					Atenet            struct{ Image string `json:"image"` } `json:"atenet"`
-					KubernetesSecrets struct{ Image string `json:"image"` } `json:"kubernetesSecrets"`
+					AteworkerGvisor struct {
+						Image string `json:"image"`
+					} `json:"ateworkerGvisor"`
+					Atecontroller struct {
+						Image string `json:"image"`
+					} `json:"atecontroller"`
+					EnvoyDataplane struct {
+						Image string `json:"image"`
+					} `json:"envoyDataplane"`
+					Atenet struct {
+						Image string `json:"image"`
+					} `json:"atenet"`
+					KubernetesSecrets struct {
+						Image string `json:"image"`
+					} `json:"kubernetesSecrets"`
 				} `json:"components"`
 			} `json:"agentSubstrate"`
 			GVisor struct {
@@ -353,14 +363,6 @@ func TestPreflight_NT01_FailClosedScenarios(t *testing.T) {
 			wantFailCh: "substrate-trust-bundles",
 		},
 		{
-			name: "missing Substrate trust bundle system-roots.ate.dev",
-			mutate: func(p *stubClusterProbe) {
-				p.certStatus.TrustBundles = []string{TrustBundleEgressMITM}
-			},
-			wantErrIs:  backend.ErrBackendUnavailable,
-			wantFailCh: "substrate-trust-bundles",
-		},
-		{
 			name: "missing ate-api-server",
 			mutate: func(p *stubClusterProbe) {
 				p.subStatus.AteAPIServerReady = false
@@ -560,7 +562,7 @@ func TestKubeClusterProbe_DiscoveryAndFakes(t *testing.T) {
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}},
 		&certv1beta1.ClusterTrustBundle{
 			ObjectMeta: metav1.ObjectMeta{Name: TrustBundleEgressMITM},
-			Spec:       certv1beta1.ClusterTrustBundleSpec{SignerName: TrustBundleEgressMITM + "/ca", TrustBundle: "pem"},
+			Spec:       certv1beta1.ClusterTrustBundleSpec{SignerName: TrustBundleEgressMITMSigner, TrustBundle: "pem"},
 		},
 		&certv1beta1.ClusterTrustBundle{
 			ObjectMeta: metav1.ObjectMeta{Name: TrustBundleSystemRoots},
@@ -588,7 +590,7 @@ func TestKubeClusterProbe_DiscoveryAndFakes(t *testing.T) {
 		&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Name: "atenet-egress", Namespace: SubstrateNamespace},
 			Data: map[string]string{
-				"z-other.yaml":    "dns_lookup_family: ALL # should not override sorted key\n",
+				"z-other.yaml":    "dns_lookup_family: V4_ONLY\n",
 				"egress-dns.yaml": "dns_lookup_family: V4_ONLY # IPv4-only default\n",
 			},
 		},

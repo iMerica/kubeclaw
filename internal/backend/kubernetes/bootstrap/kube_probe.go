@@ -2,10 +2,13 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
+	"gopkg.in/yaml.v3"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,30 +64,43 @@ func NewKubeClusterProbe(clientset kubernetes.Interface, dynamicClient dynamic.I
 	}
 }
 
-// CheckCertificateAPIs discovers certificates.k8s.io/v1beta1 resources and
-// lists ClusterTrustBundles in the cluster.
+// ClusterTrustBundleV1GVR identifies certificates.k8s.io/v1 ClusterTrustBundles.
+// client-go v0.35 has no typed v1 client, so v1 is read through the dynamic client.
+var ClusterTrustBundleV1GVR = schema.GroupVersionResource{
+	Group:    "certificates.k8s.io",
+	Version:  "v1",
+	Resource: "clustertrustbundles",
+}
+
+// CheckCertificateAPIs discovers certificate APIs, preferring
+// certificates.k8s.io/v1 when it serves both PodCertificateRequest and
+// ClusterTrustBundle and falling back to v1beta1 (F10), then lists
+// ClusterTrustBundles at the chosen version.
 func (p *KubeClusterProbe) CheckCertificateAPIs(ctx context.Context) (CertificateAPIsStatus, error) {
 	var out CertificateAPIsStatus
 	if p == nil || p.clientset == nil {
 		return out, fmt.Errorf("kubernetes clientset is nil")
 	}
 
-	resList, err := p.clientset.Discovery().ServerResourcesForGroupVersion(CertAPIGroupVersion)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return out, nil
+	useV1 := false
+	if p.dynamic != nil {
+		pcr, ctb, err := p.discoverCertResources(CertAPIGroupVersionV1)
+		if err != nil {
+			return out, err
 		}
-		return out, fmt.Errorf("discover %s: %w", CertAPIGroupVersion, err)
+		if pcr && ctb {
+			useV1 = true
+			out.HasPodCertificateRequest, out.HasClusterTrustBundle = true, true
+			out.APIGroupVersion = CertAPIGroupVersionV1
+		}
 	}
-	if resList != nil {
-		for _, r := range resList.APIResources {
-			switch r.Name {
-			case "podcertificaterequests":
-				out.HasPodCertificateRequest = true
-			case "clustertrustbundles":
-				out.HasClusterTrustBundle = true
-			}
+	if !useV1 {
+		pcr, ctb, err := p.discoverCertResources(CertAPIGroupVersion)
+		if err != nil {
+			return out, err
 		}
+		out.HasPodCertificateRequest, out.HasClusterTrustBundle = pcr, ctb
+		out.APIGroupVersion = CertAPIGroupVersion
 	}
 
 	if p.opts.ProjectionVerifier != nil {
@@ -97,33 +113,70 @@ func (p *KubeClusterProbe) CheckCertificateAPIs(ctx context.Context) (Certificat
 		out.HasClusterTrustBundleProjection = true
 	}
 
-	if out.HasClusterTrustBundle {
-		bundles, err := p.clientset.CertificatesV1beta1().ClusterTrustBundles().List(ctx, metav1.ListOptions{})
+	if !out.HasClusterTrustBundle {
+		return out, nil
+	}
+	type bundle struct{ name, signer string }
+	var bundles []bundle
+	if useV1 {
+		list, err := p.dynamic.Resource(ClusterTrustBundleV1GVR).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			if !apierrors.IsNotFound(err) {
+				return out, fmt.Errorf("list %s ClusterTrustBundles: %w", CertAPIGroupVersionV1, err)
+			}
+		} else {
+			for _, it := range list.Items {
+				signer, _, _ := unstructured.NestedString(it.Object, "spec", "signerName")
+				bundles = append(bundles, bundle{it.GetName(), signer})
+			}
+		}
+	} else {
+		list, err := p.clientset.CertificatesV1beta1().ClusterTrustBundles().List(ctx, metav1.ListOptions{})
 		if err != nil {
 			if !apierrors.IsNotFound(err) {
 				return out, fmt.Errorf("list ClusterTrustBundles: %w", err)
 			}
 		} else {
-			seen := make(map[string]struct{})
-			for _, b := range bundles.Items {
-				if b.Name != "" {
-					if _, ok := seen[b.Name]; !ok {
-						seen[b.Name] = struct{}{}
-						out.TrustBundles = append(out.TrustBundles, b.Name)
-					}
-				}
-				if b.Spec.SignerName != "" {
-					if _, ok := seen[b.Spec.SignerName]; !ok {
-						seen[b.Spec.SignerName] = struct{}{}
-						out.TrustBundles = append(out.TrustBundles, b.Spec.SignerName)
-					}
-				}
+			for _, b := range list.Items {
+				bundles = append(bundles, bundle{b.Name, b.Spec.SignerName})
 			}
-			slices.Sort(out.TrustBundles)
 		}
 	}
-
+	seen := make(map[string]struct{})
+	for _, b := range bundles {
+		for _, v := range []string{b.name, b.signer} {
+			if v == "" {
+				continue
+			}
+			if _, ok := seen[v]; !ok {
+				seen[v] = struct{}{}
+				out.TrustBundles = append(out.TrustBundles, v)
+			}
+		}
+	}
+	slices.Sort(out.TrustBundles)
 	return out, nil
+}
+
+func (p *KubeClusterProbe) discoverCertResources(gv string) (pcr, ctb bool, err error) {
+	resList, err := p.clientset.Discovery().ServerResourcesForGroupVersion(gv)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("discover %s: %w", gv, err)
+	}
+	if resList != nil {
+		for _, r := range resList.APIResources {
+			switch r.Name {
+			case "podcertificaterequests":
+				pcr = true
+			case "clustertrustbundles":
+				ctb = true
+			}
+		}
+	}
+	return pcr, ctb, nil
 }
 
 // CheckSubstrateControlPlane checks ate-api-server, ate-controller, atelet,
@@ -257,7 +310,48 @@ func (p *KubeClusterProbe) CheckCNIEnforcement(ctx context.Context) (CNIProbeRes
 		return out, fmt.Errorf("execute CNI NetworkPolicy negative probe: %w", err)
 	}
 	probeRes.NetworkPolicyAPIPresent = apiPresent
+	// F2: the active probe cannot see which CNI enforced it. Name it from the
+	// CNI DaemonSet in kube-system. Informational only: it never affects Passed.
+	if n := strings.TrimSpace(probeRes.CNIName); n == "" || strings.EqualFold(n, "unknown") {
+		probeRes.CNIName = p.DetectCNIName(ctx)
+	}
 	return probeRes, nil
+}
+
+// knownCNIDaemonSets maps kube-system DaemonSet names to CNI names, checked in order.
+var knownCNIDaemonSets = []struct{ ds, name string }{
+	{"kindnet", "kindnet"},
+	{"cilium", "cilium"},
+	{"anetd", "gke-dataplane-v2"},
+	{"calico-node", "calico"},
+	{"canal", "canal"},
+	{"aws-node", "aws-vpc-cni"},
+	{"antrea-agent", "antrea"},
+	{"kube-router", "kube-router"},
+	{"weave-net", "weave"},
+	{"kube-flannel-ds", "flannel"},
+}
+
+// DetectCNIName returns the CNI name inferred from kube-system DaemonSets, or
+// "unknown". Errors are treated as unknown (the value is informational).
+func (p *KubeClusterProbe) DetectCNIName(ctx context.Context) string {
+	if p == nil || p.clientset == nil {
+		return "unknown"
+	}
+	list, err := p.clientset.AppsV1().DaemonSets("kube-system").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "unknown"
+	}
+	have := make(map[string]bool, len(list.Items))
+	for _, ds := range list.Items {
+		have[ds.Name] = true
+	}
+	for _, k := range knownCNIDaemonSets {
+		if have[k.ds] {
+			return k.name
+		}
+	}
+	return "unknown"
 }
 
 func (p *KubeClusterProbe) deploymentReady(ctx context.Context, namespace, name string) (bool, error) {
@@ -333,24 +427,111 @@ func workerPoolHasResolvedSandboxClass(wp *unstructured.Unstructured, wantClass,
 	return false
 }
 
+// extractDNSLookupFamily returns the dns_lookup_family across every key and
+// line of the atenet-egress ConfigMap. Upstream sets it in several
+// dns_cache_config blocks; any value other than V4_ONLY is returned so one
+// stray ALL cannot hide behind an earlier V4_ONLY. "" means none found.
 func extractDNSLookupFamily(data map[string]string) string {
+	fams := dnsLookupFamilies(data)
+	if len(fams) == 0 {
+		return ""
+	}
+	for _, f := range fams {
+		if !strings.EqualFold(f, DNSLookupFamilyV4Only) {
+			return f
+		}
+	}
+	return fams[0]
+}
+
+// DNSLookupFamilyUnparsable is reported when a ConfigMap value is not valid
+// YAML, so its dns_lookup_family cannot be known. It always fails preflight.
+const DNSLookupFamilyUnparsable = "<unparsable>"
+
+// dnsLookupFamilies parses every ConfigMap value as YAML (block, flow, or
+// JSON) and returns the value of every dns_lookup_family mapping key at any
+// depth, so flow-style or JSON config cannot hide a non-V4_ONLY value.
+func dnsLookupFamilies(data map[string]string) []string {
 	keys := make([]string, 0, len(data))
 	for k := range data {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	var out []string
 	for _, k := range keys {
-		val := data[k]
-		for _, line := range strings.Split(val, "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "dns_lookup_family:") {
-				v := strings.TrimSpace(strings.TrimPrefix(trimmed, "dns_lookup_family:"))
-				if idx := strings.IndexByte(v, '#'); idx >= 0 {
-					v = strings.TrimSpace(v[:idx])
-				}
-				return strings.Trim(v, `"'`)
+		// Decode every document: a later document must not hide behind the first.
+		dec := yaml.NewDecoder(strings.NewReader(data[k]))
+		for {
+			var root yaml.Node
+			err := dec.Decode(&root)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				out = append(out, DNSLookupFamilyUnparsable)
+				break
+			}
+			budget := maxDNSFamilyNodeVisits
+			if !collectDNSFamilies(&root, &out, map[*yaml.Node]bool{}, 0, &budget) {
+				out = append(out, DNSLookupFamilyUnparsable)
+				break
 			}
 		}
 	}
-	return ""
+	return out
+}
+
+const (
+	maxDNSFamilyDepth      = 256
+	maxDNSFamilyNodeVisits = 100000
+)
+
+// collectDNSFamilies walks n; it returns false (unparsable, fail closed) on an
+// alias cycle, excessive depth, or excessive alias expansion.
+func collectDNSFamilies(n *yaml.Node, out *[]string, onPath map[*yaml.Node]bool, depth int, budget *int) bool {
+	if n == nil {
+		return true
+	}
+	if depth > maxDNSFamilyDepth || onPath[n] {
+		return false
+	}
+	*budget--
+	if *budget < 0 {
+		return false
+	}
+	onPath[n] = true
+	defer delete(onPath, n)
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == "dns_lookup_family" {
+				v := n.Content[i+1]
+				if v.Kind == yaml.ScalarNode {
+					*out = append(*out, v.Value)
+				} else {
+					*out = append(*out, DNSLookupFamilyUnparsable)
+				}
+			}
+		}
+	}
+	for _, c := range n.Content {
+		if !collectDNSFamilies(c, out, onPath, depth+1, budget) {
+			return false
+		}
+	}
+	if n.Alias != nil {
+		return collectDNSFamilies(n.Alias, out, onPath, depth+1, budget)
+	}
+	return true
+}
+
+func parseDNSFamilyLine(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "dns_lookup_family:") {
+		return "", false
+	}
+	v := strings.TrimSpace(strings.TrimPrefix(trimmed, "dns_lookup_family:"))
+	if idx := strings.IndexByte(v, '#'); idx >= 0 {
+		v = strings.TrimSpace(v[:idx])
+	}
+	return strings.Trim(v, `"'`), true
 }

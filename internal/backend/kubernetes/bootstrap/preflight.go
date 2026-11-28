@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -240,16 +241,23 @@ func evaluateCertificateAPIs(st CertificateAPIsStatus) backend.PreflightCheck {
 			Name:        "certificates-v1beta1-api",
 			Passed:      false,
 			Required:    true,
-			Message:     fmt.Sprintf("missing %s support: %s", CertAPIGroupVersion, strings.Join(missing, ", ")),
-			Remediation: "enable Kubernetes v1.35+ certificates.k8s.io/v1beta1 with PodCertificateRequest, ClusterTrustBundle, and ClusterTrustBundleProjection feature gates (Docker Desktop Kubernetes lacks these APIs)",
+			Message:     fmt.Sprintf("missing %s support: %s", certVersionOrDefault(st), strings.Join(missing, ", ")),
+			Remediation: "enable Kubernetes v1.35+ certificates.k8s.io/v1 (or v1beta1) with PodCertificateRequest, ClusterTrustBundle, and ClusterTrustBundleProjection feature gates (Docker Desktop Kubernetes lacks these APIs)",
 		}
 	}
 	return backend.PreflightCheck{
 		Name:     "certificates-v1beta1-api",
 		Passed:   true,
 		Required: true,
-		Message:  fmt.Sprintf("%s (PodCertificateRequest, ClusterTrustBundle, ClusterTrustBundleProjection) verified", CertAPIGroupVersion),
+		Message:  fmt.Sprintf("%s (PodCertificateRequest, ClusterTrustBundle, ClusterTrustBundleProjection) verified", certVersionOrDefault(st)),
 	}
+}
+
+func certVersionOrDefault(st CertificateAPIsStatus) string {
+	if st.APIGroupVersion != "" {
+		return st.APIGroupVersion
+	}
+	return CertAPIGroupVersion
 }
 
 func evaluateTrustBundles(st CertificateAPIsStatus) backend.PreflightCheck {
@@ -265,24 +273,22 @@ func evaluateTrustBundles(st CertificateAPIsStatus) backend.PreflightCheck {
 			Passed:      false,
 			Required:    true,
 			Message:     fmt.Sprintf("missing required Substrate ClusterTrustBundles: %s", strings.Join(missing, ", ")),
-			Remediation: "deploy Agent Substrate podcertificate-controller and verify egress-mitm.ate.dev and system-roots.ate.dev ClusterTrustBundles exist",
+			Remediation: "deploy Agent Substrate atecontroller and verify ClusterTrustBundle egress-mitm.ate.dev:mitm:primary-bundle exists (system-roots.ate.dev is built into atelet)",
 		}
 	}
 	return backend.PreflightCheck{
 		Name:     "substrate-trust-bundles",
 		Passed:   true,
 		Required: true,
-		Message:  "Substrate ClusterTrustBundles egress-mitm.ate.dev and system-roots.ate.dev present",
+		Message:  "Substrate ClusterTrustBundle " + TrustBundleEgressMITM + " present (system-roots.ate.dev is built into atelet)",
 	}
 }
 
+// hasTrustBundle requires an exact bundle name match. Kubernetes ties a
+// signer-scoped bundle name to its signer, so the exact name proves the signer;
+// prefix or signer-only matches are not accepted (F1).
 func hasTrustBundle(observed []string, required string) bool {
-	for _, b := range observed {
-		if b == required || strings.HasPrefix(b, required+"/") || strings.HasPrefix(b, required+".") {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(observed, required)
 }
 
 func evaluateSubstrateControlPlane(st SubstrateControlPlaneStatus) backend.PreflightCheck {
@@ -399,13 +405,24 @@ func evaluateCNIEnforcement(res CNIProbeResult) backend.PreflightCheck {
 }
 
 func evaluateEgressDNSMode(sub SubstrateControlPlaneStatus, node *NodeSysctlStatus) backend.PreflightCheck {
-	if node != nil && !node.DualStackIPv6Verified && strings.EqualFold(sub.AtenetEgressDNSLookupFamily, DNSLookupFamilyDualStack) {
+	fam := sub.AtenetEgressDNSLookupFamily
+	if fam == "" || fam == DNSLookupFamilyUnparsable {
 		return backend.PreflightCheck{
 			Name:        "egress-dns-lookup-family",
 			Passed:      false,
 			Required:    true,
-			Message:     "atenet-egress uses dns_lookup_family: ALL on an IPv4-only cluster (causes 503 UF)",
-			Remediation: "set dns_lookup_family: V4_ONLY in atenet-egress egress_dns_cache until dual-stack IPv6 is verified",
+			Message:     "atenet-egress dns_lookup_family is absent or unparsable (unknown is not safe)",
+			Remediation: "verify ConfigMap ate-system/atenet-egress exists and is valid YAML, then run bootstrap ReconcileEnvironment",
+		}
+	}
+	dualStack := node != nil && node.DualStackIPv6Verified
+	if !dualStack && !strings.EqualFold(fam, DNSLookupFamilyV4Only) {
+		return backend.PreflightCheck{
+			Name:        "egress-dns-lookup-family",
+			Passed:      false,
+			Required:    true,
+			Message:     fmt.Sprintf("atenet-egress uses dns_lookup_family: %s on an IPv4-only cluster (causes 503 UF)", sub.AtenetEgressDNSLookupFamily),
+			Remediation: "run bootstrap ReconcileEnvironment (sets dns_lookup_family: V4_ONLY in every atenet-egress dns_cache_config) until dual-stack IPv6 is verified",
 		}
 	}
 	return backend.PreflightCheck{

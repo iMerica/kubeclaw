@@ -13,6 +13,9 @@ type CertificateAPIsStatus struct {
 	HasClusterTrustBundle           bool
 	HasClusterTrustBundleProjection bool
 	TrustBundles                    []string
+	// APIGroupVersion is the certificates group version used for discovery
+	// and listing: certificates.k8s.io/v1 when served, else v1beta1 (F10).
+	APIGroupVersion string
 }
 
 // SubstrateControlPlaneStatus captures the live readiness of Agent Substrate

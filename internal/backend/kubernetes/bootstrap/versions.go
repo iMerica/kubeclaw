@@ -51,12 +51,20 @@ const (
 	KindnetdReferenceVersion = "v20260820-69b56db7"
 	KindnetdReferenceImage   = "docker.io/kindest/kindnetd:v20260820-69b56db7"
 
-	SubstrateNamespace       = "ate-system"
-	DefaultWorkerNamespace   = "kubeclaw-workers"
-	CertAPIGroupVersion      = "certificates.k8s.io/v1beta1"
-	AteAPIGroupVersion       = "ate.dev/v1"
-	NetworkPolicyGroupVer    = "networking.k8s.io/v1"
-	TrustBundleEgressMITM    = "egress-mitm.ate.dev"
+	SubstrateNamespace     = "ate-system"
+	DefaultWorkerNamespace = "kubeclaw-workers"
+	CertAPIGroupVersion    = "certificates.k8s.io/v1beta1"
+	CertAPIGroupVersionV1  = "certificates.k8s.io/v1"
+	AteAPIGroupVersion     = "ate.dev/v1"
+	NetworkPolicyGroupVer  = "networking.k8s.io/v1"
+	// TrustBundleEgressMITM is the exact ClusterTrustBundle name written by
+	// upstream atecontroller (egressmitmtrust_controller.go) for signer
+	// egress-mitm.ate.dev/mitm. It is the only bundle preflight requires (F1).
+	TrustBundleEgressMITM       = "egress-mitm.ate.dev:mitm:primary-bundle"
+	TrustBundleEgressMITMSigner = "egress-mitm.ate.dev/mitm"
+	// TrustBundleSystemRoots is built into atelet upstream
+	// (cmd/atelet/internal/trustbundle SystemRootsName) and never exists as a
+	// ClusterTrustBundle; preflight does not require it (F1).
 	TrustBundleSystemRoots   = "system-roots.ate.dev"
 	RequiredProxyARPSysctl   = "net.ipv4.conf.all.proxy_arp"
 	DNSLookupFamilyV4Only    = "V4_ONLY"
@@ -317,10 +325,10 @@ func ValidateCatalog() error {
 	return nil
 }
 
-// RequiredTrustBundles returns the sorted list of Substrate ClusterTrustBundle
-// names/prefixes required for Agent Substrate egress MITM and system root trust.
+// RequiredTrustBundles returns the exact Substrate ClusterTrustBundle names
+// preflight requires. system-roots.ate.dev is built into atelet (F1).
 func RequiredTrustBundles() []string {
-	bundles := []string{TrustBundleEgressMITM, TrustBundleSystemRoots}
+	bundles := []string{TrustBundleEgressMITM}
 	slices.Sort(bundles)
 	return bundles
 }
