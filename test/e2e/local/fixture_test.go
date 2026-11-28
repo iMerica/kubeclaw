@@ -3,6 +3,7 @@ package local
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
@@ -91,4 +92,69 @@ func liveBaseDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+const (
+	// openAIKeyEnv / openAIKeyFileEnv supply the real OpenAI key for the opt-in real model call.
+	// The key goes only to the in-memory resolver; it is never logged or placed in argv.
+	openAIKeyEnv     = "KUBECLAW_E2E_OPENAI_API_KEY"
+	openAIKeyFileEnv = "KUBECLAW_E2E_OPENAI_API_KEY_FILE"
+	openAIModelEnv   = "KUBECLAW_E2E_OPENAI_MODEL"
+	openAIHost       = "api.openai.com"
+	// openAIDirectEndpoint is the local direct-mediated Model Gateway route: OpenClaw talks to the
+	// provider through the sbx proxy, which substitutes the mediated key on the wire.
+	openAIDirectEndpoint = "https://" + openAIHost + "/v1"
+)
+
+// openAIKey returns the real key from the env var, else from the file, else "".
+func openAIKey(t *testing.T) string {
+	t.Helper()
+	if k := os.Getenv(openAIKeyEnv); k != "" {
+		return k
+	}
+	if p := os.Getenv(openAIKeyFileEnv); p != "" {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("%s unreadable", openAIKeyFileEnv)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	return ""
+}
+
+func openAIModel() string {
+	if m := os.Getenv(openAIModelEnv); m != "" {
+		return m
+	}
+	return "gpt-4o-mini"
+}
+
+// e2eIntentOpenAI is e2eOpenClaw switched to OpenAI through the direct mediated route: the
+// model-gateway credential is bound to api.openai.com and one extra allow rule admits it.
+func e2eIntentOpenAI(t *testing.T, name string, browser bool) *intent.OpenClawIntent {
+	t.Helper()
+	oc := e2eOpenClaw(name, browser)
+	oc.Spec.Model.Provider = v1alpha1.ModelProviderOpenAI
+	oc.Spec.Model.Model = openAIModel()
+	oc.Spec.Model.AllowedModels = nil
+	oc.Spec.Model.Fallbacks = nil
+	port := int32(443)
+	oc.Spec.Network.Allow = append(oc.Spec.Network.Allow, v1alpha1.NetworkAllowRule{Host: openAIHost, Port: &port, Protocol: "https"})
+	// The local direct mediated route is direct provider egress by definition (no local proxy
+	// enforces model policy), so the intent must opt in explicitly; the key stays mediated.
+	var gw v1alpha1.ModelGatewayPolicy
+	if oc.Spec.Model.Gateway != nil {
+		gw = *oc.Spec.Model.Gateway
+	}
+	gw.UnsafeAllowDirectEgress = true
+	oc.Spec.Model.Gateway = &gw
+	delete(oc.Spec.Credentials, "anthropic")
+	mg := oc.Spec.Credentials["model-gateway"]
+	mg.Hosts = []string{openAIHost}
+	oc.Spec.Credentials["model-gateway"] = mg
+	in, err := intent.Normalize(oc)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	return in
 }

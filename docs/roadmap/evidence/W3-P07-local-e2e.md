@@ -122,3 +122,15 @@ Checked by hand afterwards: `sbx ls`: `No sandboxes found`; `kubeclaw` matches i
 ## Run 1 summary (2026-11-27)
 
 Run 1 passed 5 of 14 live steps and depended on documented shims (PolicyShim, SecretListShim, a DirectDocker browser, a test-only localhost rule and secret). Blockers B1 to B11 (preflight and parser JSON, renderer schema, browser placement, placeholder env, secret listing and re-bind, Ensure after Stop, tools dir, runtime capabilities, broker rule host and broker secret host) and F-DNS were reopened with their owners. All are resolved or superseded in rerun 2, as listed above.
+
+## Rerun 3: real model call (2026-11-27)
+
+Milestone: one real model call locally, end to end, through a mediated credential. **Passed live** (`ok github.com/iMerica/kubeclaw/test/e2e/local 86.450s`, 14 of 14 subtests).
+
+- Local Model Gateway path (user decision): direct mediated route. `ModelGatewayEndpoint=https://api.openai.com/v1`; `KUBECLAW_MODEL_GATEWAY_TOKEN` is a mediated sbx placeholder bound to `api.openai.com`; one extra allow rule `api.openai.com:443`. The intent sets `model.gateway.unsafeAllowDirectEgress=true` because the route is direct provider egress; the gateway stays required and the key stays mediated. No local process enforces model policy (allowed models, RPM).
+- The real key is read from `KUBECLAW_E2E_OPENAI_API_KEY` (or `_FILE`) in the operator's shell, seeded only into the in-memory resolver, and added to every leak scan (argv, `openclaw.json`, doctor). Without it, step 04b skips and the httpbin stand-in is used.
+- `04b_real_model_call`: placeholder bound and only placeholder in the gateway process env; `openclaw.json` routes `openai` to the endpoint by reference; `POST /v1/chat/completions` (`gpt-4o-mini`) with the placeholder returned `HTTP_CODE=200` with `choices`; the same call with a non-placeholder bearer did not return 200. The call is made with curl from the OpenClaw sandbox, not by the OpenClaw agent.
+- N1 fixed: the launcher fails closed at render time when the Model Gateway key has no declared mediated credential, and at launch when no `kc-ph-*` placeholder supplies it.
+- N2 fixed: `Status` passes the existing gateway env file to the health probe. Live: `doctor advanced=false overall=healthy`.
+- N-1 file canary: step 06 (in-sandbox file grep and host artifact walk) passed on this run.
+- Log scan: zero key-like strings in the run log.

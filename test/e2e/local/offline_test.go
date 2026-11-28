@@ -200,3 +200,15 @@ func TestOfflineDoctorWiring(t *testing.T) {
 		}
 	}
 }
+
+// TestOfflineOpenAIDirectRouteDryRun proves the real-model-call intent normalizes, passes
+// capability negotiation and renders through a dry-run Up (no live key needed).
+func TestOfflineOpenAIDirectRouteDryRun(t *testing.T) {
+	f := &fakeSBX{t: t, global: readFixture(t, "policy_ls_global_v054.json"), sandbox: readFixture(t, "policy_ls_sandbox_v054.json"), secrets: readFixture(t, "secret_ls_v054.json")}
+	res := dockercred.NewMemoryResolver().Seed("echo-token", "token", canarySecret).Seed("model-gateway-key", "key", "sk-e2e-dummy")
+	s := NewStack(StackConfig{BaseDir: t.TempDir(), Runner: &RecordingRunner{Inner: f}, Resolver: res, ModelGatewayEndpoint: openAIDirectEndpoint})
+	t.Cleanup(s.Close)
+	if _, err := s.Up(context.Background(), e2eIntentOpenAI(t, "oai", false), backend.ApplyOptions{DryRun: true}); err != nil {
+		t.Fatalf("dry-run Up: %v", err)
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/iMerica/kubeclaw/internal/backend/docker/tools"
 	doctordocker "github.com/iMerica/kubeclaw/internal/doctor/docker"
 	"github.com/iMerica/kubeclaw/internal/intent"
+	coreopenclaw "github.com/iMerica/kubeclaw/internal/openclaw"
 )
 
 var capRe = regexp.MustCompile(`/s/(kc-ph-[0-9a-f]{64})/`)
@@ -33,14 +34,23 @@ func TestLiveGate(t *testing.T) {
 
 	base := liveBaseDir(t)
 	rr := &RecordingRunner{Inner: &dockerruntime.ExecCommandRunner{}}
+	// realKey enables the asserted real model call (direct mediated OpenAI route). It is never
+	// logged; every leak scan below includes it.
+	realKey := openAIKey(t)
+	mgwKey, mgwEndpoint := "kc-e2e-mgw-dummy-not-real", modelGatewayStandIn
+	desired := e2eIntent(t, "gate", true)
+	if realKey != "" {
+		mgwKey, mgwEndpoint = realKey, openAIDirectEndpoint
+		desired = e2eIntentOpenAI(t, "gate", true)
+	}
+	t.Logf("real model call enabled: %v", realKey != "")
 	res := dockercred.NewMemoryResolver().
 		Seed("echo-token", "token", canarySecret).
 		Seed("anthropic-api-key", "api-key", "sk-ant-e2e-dummy-not-real").
-		Seed("model-gateway-key", "key", "kc-e2e-mgw-dummy-not-real")
-	s := NewStack(StackConfig{BaseDir: base, Resolver: res, Runner: rr, ModelGatewayEndpoint: modelGatewayStandIn})
+		Seed("model-gateway-key", "key", mgwKey)
+	s := NewStack(StackConfig{BaseDir: base, Resolver: res, Runner: rr, ModelGatewayEndpoint: mgwEndpoint})
 	defer s.Close()
 
-	desired := e2eIntent(t, "gate", true)
 	ref := backend.WorkloadRefFromIntent(desired)
 	sb, wsDir, stateDir, err := WorkloadDirs(base, ref)
 	if err != nil {
@@ -81,7 +91,7 @@ func TestLiveGate(t *testing.T) {
 	defer func() {
 		for _, c := range rr.Commands() {
 			for _, a := range c {
-				for _, sec := range []string{canarySecret, capability, gwToken} {
+				for _, sec := range []string{canarySecret, capability, gwToken, realKey} {
 					if sec != "" && strings.Contains(a, sec) {
 						t.Errorf("secret material appeared in argv: %q", c[:2])
 					}
@@ -189,8 +199,8 @@ func TestLiveGate(t *testing.T) {
 		if cfg.Gateway.Auth.Mode != "token" || !cfg.Browser.Enabled || !strings.Contains(cfg.Browser.CDPURL, "/s/"+capability+"/") {
 			t.Errorf("rendered config does not carry token auth and the capability cdpUrl")
 		}
-		for _, x := range []string{canarySecret, gwToken} {
-			if bytes.Contains(raw, []byte(x)) {
+		for _, x := range []string{canarySecret, gwToken, realKey} {
+			if x != "" && bytes.Contains(raw, []byte(x)) {
 				t.Errorf("openclaw.json holds a secret literal")
 			}
 		}
@@ -249,14 +259,20 @@ func TestLiveGate(t *testing.T) {
 		}
 	})
 
+	gatewayEnv := func() string {
+		o, _, _ := inSandbox(ctx, sb, nil, "sh", "-c", `for p in /proc/[0-9]*; do if tr '\0' ' ' < $p/cmdline 2>/dev/null | grep -q "index.js gateway"; then tr '\0' '\n' < $p/environ; fi; done 2>/dev/null; true`)
+		return o
+	}
 	t.Run("04_allow_rule_works", func(t *testing.T) {
 		out, err := curl("https://" + echoHost + "/get")
 		t.Logf("openclaw sandbox: %s", lastLine(out))
 		if err != nil || !strings.Contains(out, "HTTP_CODE=200") {
 			t.Errorf("allowed host not reachable: %v %q", err, out)
 		}
-		out, _ = curl("-X", "POST", modelGatewayStandIn+"/v1/messages")
-		t.Logf("model gateway stand-in via allow rule: %s", lastLine(out))
+		if realKey == "" {
+			out, _ = curl("-X", "POST", modelGatewayStandIn+"/v1/messages")
+			t.Logf("model gateway stand-in via allow rule (no real key; real call skipped): %s", lastLine(out))
+		}
 		rules, _ := sandboxRules(ctx, bsb)
 		t.Logf("browser sandbox rules: %v", rules)
 		if !contains(rules, "allow "+echoHost+":443") {
@@ -269,6 +285,40 @@ func TestLiveGate(t *testing.T) {
 		}
 		orules, _ := sandboxRules(ctx, sb)
 		t.Logf("openclaw sandbox rules: %v", orules)
+	})
+
+	t.Run("04b_real_model_call", func(t *testing.T) {
+		if realKey == "" {
+			t.Skipf("set %s or %s for the real model call", openAIKeyEnv, openAIKeyFileEnv)
+		}
+		sec, err := customSecrets(ctx, sb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ph := sec[coreopenclaw.DefaultModelGatewayTokenEnvVar]
+		if !strings.HasPrefix(ph, "kc-ph-") || strings.Contains(ph, realKey) {
+			t.Fatalf("no kc-ph placeholder bound for the Model Gateway key: %v", keys(sec))
+		}
+		if genv := gatewayEnv(); !strings.Contains(genv, coreopenclaw.DefaultModelGatewayTokenEnvVar+"="+ph) || strings.Contains(genv, realKey) {
+			t.Errorf("gateway process does not hold only the Model Gateway placeholder")
+		}
+		cfgRaw, err := os.ReadFile(filepath.Join(stateDir, dockeropenclaw.DefaultConfigFileName))
+		if err != nil || !bytes.Contains(cfgRaw, []byte(openAIDirectEndpoint)) || bytes.Contains(cfgRaw, []byte(realKey)) {
+			t.Errorf("openclaw.json does not route the model to %s by reference only", openAIDirectEndpoint)
+		}
+		body := `{"model":"` + openAIModel() + `","max_tokens":8,"messages":[{"role":"user","content":"Reply with the word pong."}]}`
+		out, _ := curl("-X", "POST", "-H", "Content-Type: application/json", "-H", "Authorization: Bearer "+ph,
+			"--data", body, openAIDirectEndpoint+"/chat/completions")
+		out = strings.ReplaceAll(redactPH(out, ph), realKey, "<real-key>")
+		t.Logf("real model call: %s", lastLine(out))
+		if !strings.Contains(out, "HTTP_CODE=200") || !strings.Contains(out, `"choices"`) {
+			t.Errorf("real model call through the mediated credential failed: %q", out)
+		}
+		out, _ = curl("-X", "POST", "-H", "Content-Type: application/json", "-H", "Authorization: Bearer not-a-placeholder",
+			"--data", body, openAIDirectEndpoint+"/chat/completions")
+		if strings.Contains(out, "HTTP_CODE=200") {
+			t.Errorf("model call succeeded without the placeholder")
+		}
 	})
 
 	t.Run("05_dns_rebinding_refused_at_apply", func(t *testing.T) {
@@ -290,10 +340,6 @@ func TestLiveGate(t *testing.T) {
 	})
 
 	var echoPH string
-	gatewayEnv := func() string {
-		o, _, _ := inSandbox(ctx, sb, nil, "sh", "-c", `for p in /proc/[0-9]*; do if tr '\0' ' ' < $p/cmdline 2>/dev/null | grep -q "index.js gateway"; then tr '\0' '\n' < $p/environ; fi; done 2>/dev/null; true`)
-		return o
-	}
 	t.Run("06_credential_mediation", func(t *testing.T) {
 		sec, err := customSecrets(ctx, sb)
 		if err != nil {
@@ -606,6 +652,9 @@ func TestLiveGate(t *testing.T) {
 
 	t.Run("12_doctor_output", func(t *testing.T) {
 		secrets := []string{canarySecret, echoPH, gwToken}
+		if realKey != "" {
+			secrets = append(secrets, realKey)
+		}
 		d := s.Doctor(ref, secrets...)
 		for _, adv := range []bool{false, true} {
 			rep := d.Diagnose(ctx, ref, doctordocker.Options{Advanced: adv})
@@ -615,7 +664,7 @@ func TestLiveGate(t *testing.T) {
 			}
 			out := buf.String()
 			t.Logf("doctor advanced=%v overall=%s\n%s", adv, rep.Overall, out)
-			for _, x := range []string{canarySecret, echoPH, gwToken, capability, "kc-ph-", "kc-gw-"} {
+			for _, x := range []string{canarySecret, echoPH, gwToken, capability, realKey, "kc-ph-", "kc-gw-"} {
 				if x != "" && strings.Contains(out, x) {
 					t.Errorf("doctor (advanced=%v) leaked secret material", adv)
 				}

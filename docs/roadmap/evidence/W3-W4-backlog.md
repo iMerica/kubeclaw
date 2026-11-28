@@ -34,3 +34,10 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - W3-P07 review N-3: the Model Gateway stand-in POST in step 04 is logged, not asserted.
 - W3-P07 review N-4: the browser sandbox inherits all workload allow rules; decide whether it needs a separate allowlist.
 - W3-P07 N-1 file canary fix landed after the live run; re-run live when convenient.
+
+## From the real-model-call rerun (2026-11-27)
+- N1 and N2: fixed (see W3-P07 evidence, rerun 3).
+- W3-P07 review N-3 (stand-in POST not asserted): superseded by step 04b when a real key is supplied.
+- Local direct mediated Model Gateway route enforces no model policy (allowed models, RPM, fallbacks); it requires `unsafeAllowDirectEgress=true`. A local agentgateway (W4 renderer) would restore parity.
+- Step 04b calls the provider with curl from the sandbox; an OpenClaw agent turn through the gateway is not yet exercised.
+- Review (PASS, non-blocking): `existingGatewayEnvFile` Lstat-then-ensure race could mint a token from `Status` if the file is deleted in between; 04b negative control is only meaningful with the positive assertion; an empty `KUBECLAW_E2E_OPENAI_API_KEY_FILE` silently skips 04b instead of failing. (`requireModelGatewayPlaceholder` prefix-only check is covered: `placeholderEnvArgs` already rejects non-`kc-ph-*` values.)
