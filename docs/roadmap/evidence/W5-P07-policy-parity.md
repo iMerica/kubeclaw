@@ -18,7 +18,7 @@ Date: 2026-11-28. Branch `platform-runtime-overhaul`, code at `e9c58d3`. Smoke g
 | `go test ./test/security/... ./test/conformance/...` | PASS (95 tests/subtests) |
 | `KUBECLAW_LIVE_SBX=1 go test ./test/e2e/local -run TestLiveSecuritySuite -v` | PASS (36.8s) |
 | `KUBECLAW_LIVE_KIND=1 KUBECLAW_KUBE_CONTEXT=kind-substrate KUBECLAW_KUBECTL_ATE=<v1.0.1> go test -tags e2e,live ./test/e2e/production -run TestLiveKindProductionGate -v -timeout 40m` | PASS (189s); new subtest `SecuritySuite` runs after suspend/resume, before `DeleteActor` |
-| Local `TestLiveGate` 04b real model call (operator key, audited unsafe hatch) | Run by the operator in their own terminal; result recorded in section 6 |
+| `KUBECLAW_LIVE_SBX=1 KUBECLAW_E2E_OPENAI_API_KEY=<operator env> go test -count=1 -v -run 'TestLiveGate/(01|04b)' ./test/e2e/local/` (audited unsafe hatch; run by the operator, key never read by the agent) | PASS: `01` 23.45s, `04b_real_model_call` 2.22s |
 
 Production `SecuritySuite` positive control: `https://example.com/` reached. Two stale W4-P10 actors in `ACTOR_STATE_DELETING` did not block the run and were left untouched.
 
@@ -90,7 +90,7 @@ These are refused at compile/negotiate time, never silently degraded:
 | G5 | Local NT-05 sbx forward-bypass inner-host check (C-09) | Capability recorded offline |
 | G6 | No local Model Gateway (NT-06) | Fail closed by default; audited unsafe hatch only |
 | G7 | NT-09 snapshot secret scan, non-gating | W4-P10 `SnapshotScanRecorded` |
-| G8 | Local 04b real model call | Pending operator run (needs provider key) |
+| G8 | Local 04b real model call | CLOSED 2026-11-28: PASS (operator run) |
 
 ## 7. Acceptance
 
@@ -102,7 +102,7 @@ These are refused at compile/negotiate time, never silently degraded:
 - Changed files: `test/e2e/production/live_gate_test.go` (`SecuritySuite` subtest), `test/e2e/production/security_live_test.go` + `security_classify_test.go` (fail-closed block signals), this file, `docs/roadmap/COMPATIBILITY.md`, `docs/roadmap/wave-05/W5-P07-policy-parity-gate.md`.
 - Upstream: sbx `v0.54.0`, Agent Substrate `v1.0.1`, gVisor `release-20261102.0`.
 - Decisions: suite runs inside the production gate (no separate attach run); fail closed if policy is not applied or the positive control fails.
-- Unresolved risks: G1 to G8.
+- Unresolved risks: G1 to G7 (G8 closed).
 - Follow-ups: ADR-020 (N1) operator connection; ADR-019 production browser.
 
 ## 9. Review
