@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,6 +145,8 @@ func (b *Backend) RuntimeCapabilities() backend.Capabilities {
 	caps := backend.PortableBaselineCapabilities(intent.TargetLocal)
 	caps.Isolation.VerifiedSandboxRuntime = pf.checked && pf.ready
 	caps.Network.DefaultDeny = pf.checked && pf.defaultDenyVerified
+	// B9: the forward-bypass network backend cannot verify inner-host enforcement.
+	caps.Network.InnerHostVerification = false
 	caps.Storage.DurabilityTier = v1alpha1.DurabilityTierExternalStorage
 	caps.Storage.SupportsSnapshots = false
 	caps.Storage.ZeroSecretsInSnapshots = true
@@ -269,7 +272,11 @@ func (b *Backend) Ensure(ctx context.Context, desired *intent.OpenClawIntent, op
 			return backend.RuntimeStatus{}, classifySBXCommandError("create sandbox", createRes, createErr)
 		}
 	} else {
-		// Reconcile existing sandbox: start if stopped, and ensure 127.0.0.1 port is published.
+		// Reconcile existing sandbox: start if stopped, re-inspect, then ensure the
+		// 127.0.0.1 port is published. Restart after Stop is idempotent (B7).
+		if err := rejectNonLoopbackGatewayPorts(existing); err != nil {
+			return backend.RuntimeStatus{}, err
+		}
 		if mapSBXState(existing.State) != backend.WorkloadStateRunning {
 			startRes, startErr := b.runner.Run(ctx, CommandSpec{
 				Bin:  b.cfg.SBXBinary,
@@ -277,6 +284,15 @@ func (b *Backend) Ensure(ctx context.Context, desired *intent.OpenClawIntent, op
 			})
 			if startErr != nil {
 				return backend.RuntimeStatus{}, classifySBXCommandError("start existing sandbox", startRes, startErr)
+			}
+			refreshed, rerr := b.inspectSandbox(ctx, sandboxName)
+			if rerr != nil {
+				// Fail closed: the post-start port re-check must run.
+				return backend.RuntimeStatus{}, rerr
+			}
+			existing = refreshed
+			if err := rejectNonLoopbackGatewayPorts(existing); err != nil {
+				return backend.RuntimeStatus{}, err
 			}
 		}
 		if !existing.hasPort(DefaultHostBindIP, b.cfg.HostPort, DefaultGatewayPort) {
@@ -286,7 +302,17 @@ func (b *Backend) Ensure(ctx context.Context, desired *intent.OpenClawIntent, op
 				Args: []string{"port", "publish", "--no-input", sandboxName, pubSpec},
 			})
 			if pubErr != nil {
-				return backend.RuntimeStatus{}, classifySBXCommandError("publish sandbox port", pubRes, pubErr)
+				if !isLoopbackAlreadyPublished(combineOutput(pubRes), b.cfg.HostPort, DefaultGatewayPort) {
+					return backend.RuntimeStatus{}, classifySBXCommandError("publish sandbox port", pubRes, pubErr)
+				}
+				// 409 names the exact loopback binding; confirm via inspect when it reports ports.
+				refreshed, rerr := b.inspectSandbox(ctx, sandboxName)
+				if rerr != nil {
+					return backend.RuntimeStatus{}, rerr
+				}
+				if err := rejectNonLoopbackGatewayPorts(refreshed); err != nil {
+					return backend.RuntimeStatus{}, err
+				}
 			}
 		}
 	}
@@ -664,6 +690,41 @@ func (s sandboxInspectInfo) hasPort(hostIP string, hostPort, containerPort int) 
 		}
 	}
 	return false
+}
+
+// alreadyPublishedRe matches the sbx v0.54 409 body, e.g.
+// "409 Conflict: port 127.0.0.1:18789/tcp4 is already published to sandbox port 18789".
+var alreadyPublishedRe = regexp.MustCompile(`(?i)port\s+([0-9a-f.:\[\]]+):(\d+)/tcp4?\s+is already published to sandbox port\s+(\d+)`)
+
+// isLoopbackAlreadyPublished reports true only when the conflict names exactly the
+// 127.0.0.1 host binding and ports Ensure requested. Any other host IP fails closed.
+func isLoopbackAlreadyPublished(out string, hostPort, sandboxPort int) bool {
+	if !strings.Contains(out, "409") && !strings.Contains(strings.ToLower(out), "conflict") {
+		return false
+	}
+	matches := alreadyPublishedRe.FindAllStringSubmatch(out, -1)
+	if len(matches) != 1 {
+		return false
+	}
+	m := matches[0]
+	hp, err1 := strconv.Atoi(m[2])
+	sp, err2 := strconv.Atoi(m[3])
+	return err1 == nil && err2 == nil && m[1] == DefaultHostBindIP && hp == hostPort && sp == sandboxPort
+}
+
+// rejectNonLoopbackGatewayPorts fails closed if the gateway port is published on any
+// explicit host IP other than 127.0.0.1 (an unparsed empty IP is not trusted as
+// loopback by hasPort, so Ensure still publishes the explicit 127.0.0.1 binding).
+func rejectNonLoopbackGatewayPorts(info sandboxInspectInfo) error {
+	for _, p := range info.Ports {
+		if p.ContainerPort == DefaultGatewayPort && p.HostIP != "" && p.HostIP != DefaultHostBindIP {
+			return backend.NewError(intent.TargetLocal, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("sandbox %q publishes gateway port on non-loopback host IP %q", info.Name, p.HostIP),
+				"unpublish the port ('sbx port unpublish') and re-run; only 127.0.0.1 bindings are allowed",
+				backend.ErrPolicyViolation)
+		}
+	}
+	return nil
 }
 
 func (s sandboxInspectInfo) loopbackPort() int {

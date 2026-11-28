@@ -37,17 +37,38 @@ type diagnoseCheck struct {
 }
 
 type policyEntry struct {
-	Name      string        `json:"name"`
-	ID        string        `json:"id"`
-	Policy    string        `json:"policy"`
-	Decision  string        `json:"decision"`
-	Action    string        `json:"action"`
-	Type      string        `json:"type"`
-	Resource  string        `json:"resource"`
-	Resources string        `json:"resources"`
-	Protocol  string        `json:"protocol"`
-	Rules     []policyEntry `json:"rules"`
-	Policies  []policyEntry `json:"policies"`
+	Name      string     `json:"name"`
+	ID        string     `json:"id"`
+	Policy    string     `json:"policy"`
+	Decision  string     `json:"decision"`
+	Action    string     `json:"action"`
+	Type      string     `json:"type"`
+	Resource  string     `json:"resource"`
+	Resources stringList `json:"resources"`
+	// ResourceType is the sbx v0.54 rule class: "network", "filesystem:read", ...
+	ResourceType string        `json:"resource_type"`
+	Status       string        `json:"status"`
+	Protocol     string        `json:"protocol"`
+	Rules        []policyEntry `json:"rules"`
+	Policies     []policyEntry `json:"policies"`
+}
+
+// stringList decodes either a JSON string or an array of strings (sbx v0.54 emits
+// "resources" as an array). Any other shape fails decoding, which fails closed.
+type stringList []string
+
+func (l *stringList) UnmarshalJSON(b []byte) error {
+	var one string
+	if err := json.Unmarshal(b, &one); err == nil {
+		*l = stringList{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(b, &many); err != nil {
+		return err
+	}
+	*l = stringList(many)
+	return nil
 }
 
 // Preflight verifies fail-closed local Docker Sandbox prerequisites:
@@ -238,18 +259,18 @@ func (b *Backend) runDiagnoseChecks(ctx context.Context) (daemonCheck, authCheck
 	if len(rep.Checks) == 0 && diagErr != nil {
 		msg := fmt.Sprintf("sbx diagnose failed: %s", combineOutput(diagRes))
 		return backend.PreflightCheck{
-				Name:        "sbx-daemon",
-				Passed:      false,
-				Required:    true,
-				Message:     msg,
-				Remediation: "Start the sbx daemon via 'sbx daemon start' and verify sandboxd socket permissions.",
-			}, backend.PreflightCheck{
-				Name:        "docker-login",
-				Passed:      false,
-				Required:    true,
-				Message:     "Docker login state unavailable because sbx diagnose failed",
-				Remediation: "Sign in via 'sbx login' (or headless 'sbx login --username <user> --password-stdin').",
-			}, nil
+			Name:        "sbx-daemon",
+			Passed:      false,
+			Required:    true,
+			Message:     msg,
+			Remediation: "Start the sbx daemon via 'sbx daemon start' and verify sandboxd socket permissions.",
+		}, backend.PreflightCheck{
+			Name:        "docker-login",
+			Passed:      false,
+			Required:    true,
+			Message:     "Docker login state unavailable because sbx diagnose failed",
+			Remediation: "Sign in via 'sbx login' (or headless 'sbx login --username <user> --password-stdin').",
+		}, nil
 	}
 
 	byID := make(map[string]diagnoseCheck, len(rep.Checks))
@@ -417,19 +438,38 @@ func inspectPolicyEntries(entries []policyEntry, inheritedType string) (hasDefau
 		rawName := firstNonEmpty(e.Name, e.Policy, e.ID)
 		name := strings.ToLower(strings.TrimSpace(rawName))
 		decision := strings.ToLower(strings.TrimSpace(firstNonEmpty(e.Decision, e.Action)))
-		res := strings.TrimSpace(firstNonEmpty(e.Resource, e.Resources))
-		typ := strings.ToLower(strings.TrimSpace(e.Type))
+		resources := append([]string{}, e.Resources...)
+		if r := strings.TrimSpace(e.Resource); r != "" {
+			resources = append(resources, r)
+		}
+		wildcard := false
+		for _, r := range resources {
+			if r = strings.TrimSpace(r); r == "**" || r == "*" {
+				wildcard = true
+			}
+		}
+		typ := strings.ToLower(strings.TrimSpace(firstNonEmpty(e.Type, e.ResourceType)))
 		if typ == "" {
 			typ = inheritedType
 		}
+		status := strings.ToLower(strings.TrimSpace(e.Status))
+		active := status == "" || status == "active" || status == "enabled"
+		// Unknown statuses are treated as live for permissive detection (fail closed).
+		disabled := status == "inactive" || status == "disabled"
 
+		// B1: filesystem rules (default-fs-*-allow-all) do not govern network egress.
+		// Rules with an unknown/empty type stay in scope so they fail closed.
+		isFilesystem := strings.HasPrefix(typ, "filesystem") || strings.HasPrefix(typ, "fs")
 		isNetworkRule := typ == "network" || typ == "net"
-		if strings.Contains(name, "allow-all") || (isNetworkRule && strings.Contains(decision, "allow") && (res == "**" || res == "*")) {
-			label := rawName
-			if label == "" {
-				label = res
+		if !isFilesystem && !disabled {
+			if (typ == "" || isNetworkRule) && strings.Contains(name, "allow-all") ||
+				(isNetworkRule || typ == "") && strings.Contains(decision, "allow") && wildcard {
+				label := rawName
+				if label == "" {
+					label = strings.Join(resources, ",")
+				}
+				return false, fmt.Sprintf("permissive global network policy %q detected (must be Locked Down default-deny-all)", label)
 			}
-			return false, fmt.Sprintf("permissive global network policy %q detected (must be Locked Down default-deny-all)", label)
 		}
 
 		if len(e.Rules) > 0 {
@@ -451,7 +491,11 @@ func inspectPolicyEntries(entries []policyEntry, inheritedType string) (hasDefau
 			}
 		}
 
-		if name == "default-deny-all" && (decision == "" || strings.Contains(decision, "deny")) {
+		// The baseline must be an active network deny; when resources are declared
+		// they must cover "**".
+		if name == "default-deny-all" && active && !isFilesystem && (typ == "" || isNetworkRule) &&
+			(decision == "" || strings.Contains(decision, "deny")) &&
+			(len(resources) == 0 || wildcard) {
 			hasDefaultDeny = true
 		}
 	}

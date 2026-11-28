@@ -98,3 +98,25 @@ go test ./internal/backend/docker/runtime/...
   - `SupportsIdleSuspend` remains `false` by default until the supervising `v3` kit is packed and verified in `W3-P05`.
 - **Follow-up phase IDs**:
   - `W3-P02`, `W3-P03`, `W3-P04`, `W3-P05`, `W3-P06`, `W3-P07`
+
+## Revision 2 (W3-P07 blocker)
+
+Reopened for W3-P07 live-gate blockers (docs/roadmap/evidence/W3-P07-local-e2e.md).
+
+| Finding | Fix | Test |
+|---------|-----|------|
+| B1 live `sbx policy ls --json` misparsed | `policyEntry.Resources` decodes string or array (`stringList`); reads `resource_type` and `status`. Filesystem rules (`default-fs-*-allow-all`) are ignored for network classification. Permissive detection still applies to network and untyped rules, including unknown statuses. Baseline requires an active `default-deny-all` network (or untyped) deny covering `**`. Unknown `resources` shape fails decode and falls to the fail-closed text path. Live fixtures copied to `internal/backend/docker/runtime/testdata/`. | `TestB1PolicyLiveShapeV054` (2 live fixtures pass, 10 negative subtests), `TestB1PreflightPassesWithLiveFixture` |
+| B7 Ensure after Stop: 409 on port publish | Ensure rejects any gateway publish on an explicit non-loopback host IP, starts the stopped sandbox, re-inspects, and skips publish when the 127.0.0.1 binding is present. A publish 409 is success only when its body names exactly one binding `127.0.0.1:<hostPort>/tcp4` to the gateway port; a follow-up inspect must show no non-loopback binding. Publish spec stays `127.0.0.1:...`. | `TestB7EnsureAfterStopIdempotent`, `TestB7EnsureAfterStopFailsClosed` (0.0.0.0 409, other host port, other sandbox port, two bindings, non-409 error, existing wildcard publish) |
+| B9 `InnerHostVerification: true` | `RuntimeCapabilities()` sets `Network.InnerHostVerification = false`, matching the forward-bypass network backend. | `TestB9InnerHostVerificationFalse`; conformance suite passes |
+
+Verification: `go build`, `go vet`, `go test -race -count=1` on `./internal/backend/docker/runtime/...` and `./internal/conformance/...`: ok.
+
+## Revision 3 (ADR-015 / B4)
+
+No runtime code change was needed. B4 is fixed in W3-P05 tools: the browser runs in a second sandbox created by the tools Manager from `DefaultSBXShellKit` (its template ships dockerd, verified live on sbx v0.54.0) with no workspace, mounts, ports or secrets. The OpenClaw sandbox needs no dockerd and no `/opt/kubeclaw` mount, and `Ensure` is unchanged. See W3-P05 "Revision 7 (ADR-015 / B4)". Verification: `go build`, `go vet`, `go test -race -count=1 ./internal/backend/docker/runtime/... ./internal/conformance/...`: ok. Status: review.
+
+## Orchestrator acceptance, W3-P07 blocker + ADR-015 revisions (2026-11-27)
+
+Combined independent W3 review: **PASS** (after orchestrator-applied W3-P03 Revision 6 NAT64 blocks). Orchestrator also made the W3-P01 post-start and post-409 re-inspect fail closed (`runtime/backend.go`; tests pass). Status set to `complete`.
+
+Carried to W3-P07 rerun (non-blocking): browser-sandbox inspect decode should require `secrets`/`host_mounts` keys present; preflight wildcard check misses `0.0.0.0/0` and `::/0`; `forbiddenBrowserAllow` misses bracketed IPv4-mapped and numeric loopback forms; `ValidateCDPURL` should require the `/s/kc-ph-<64hex>/` path when the browser is enabled; capability at rest in openclaw.json; Docker Hub pull window; Chromium trust of the sbx proxy CA for HTTPS.
