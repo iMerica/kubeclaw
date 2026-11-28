@@ -2,7 +2,7 @@
 id: "W4-P01"
 wave: 4
 title: "Production prerequisites and substrate bootstrap module"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W2-P08"

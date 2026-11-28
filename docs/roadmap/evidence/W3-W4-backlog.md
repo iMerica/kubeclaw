@@ -41,3 +41,8 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - Local direct mediated Model Gateway route enforces no model policy (allowed models, RPM, fallbacks); it requires `unsafeAllowDirectEgress=true`. A local agentgateway (W4 renderer) would restore parity.
 - Step 04b calls the provider with curl from the sandbox; an OpenClaw agent turn through the gateway is not yet exercised.
 - Review (PASS, non-blocking): `existingGatewayEnvFile` Lstat-then-ensure race could mint a token from `Status` if the file is deleted in between; 04b negative control is only meaningful with the positive assertion; an empty `KUBECLAW_E2E_OPENAI_API_KEY_FILE` silently skips 04b instead of failing. (`requireModelGatewayPlaceholder` prefix-only check is covered: `placeholderEnvArgs` already rejects non-`kc-ph-*` values.)
+
+## W4-P01 review (2026-11-27, PASS)
+- `kube_probe.go:506`/`parseDNSFamilyLine` match only `dns_lookup_family`; also match camelCase `dnsLookupFamily` (availability, not security).
+- `ReconcileEnvironment` has no caller yet; W4-P10 must call it (dry run, then `AllowPrivilegedInstall` + `KindDockerSysctlSetter`). No non-kind `NodeSysctlSetter`.
+- Runtime `proxy_arp` is lost on node restart; rerun reconcile after restarts.
