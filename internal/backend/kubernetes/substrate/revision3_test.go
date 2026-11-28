@@ -159,6 +159,15 @@ func TestW4P02Rev3_ConfigPathIsStateMount(t *testing.T) {
 	if len(args) < 3 || args[0] != "/bin/sh" || !strings.Contains(args[2], "exec node openclaw.mjs gateway") {
 		t.Fatalf("entrypoint args %q", args)
 	}
+	// ADR-020: tokens are random per boot, never in template env.
+	if !strings.Contains(args[2], "randomBytes(32)") || !strings.Contains(args[2], "OPENCLAW_GATEWAY_TOKEN=$(rnd)") {
+		t.Fatalf("entrypoint does not generate per-boot tokens: %q", args[2])
+	}
+	for name := range env {
+		if strings.Contains(name, "TOKEN") {
+			t.Fatalf("token env %q in ActorTemplate", name)
+		}
+	}
 }
 
 func TestW4P02Rev3_BearerTokenRejectsWhitespace(t *testing.T) {

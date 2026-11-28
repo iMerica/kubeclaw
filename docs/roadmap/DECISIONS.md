@@ -642,3 +642,12 @@ Status: accepted
 Date: 2026-11-27 (user)
 
 Decision: W4-P05 (production browser) stays at `review` and is excluded from the W4-P10 smoke gate and from the W4 review pass. ADR-017's smoke list does not include the browser. W4-P10 runs with the browser disabled; COMPATIBILITY.md records the production browser as not yet gated.
+
+## ADR-020 Per-boot random Gateway and model gateway tokens on Kubernetes (Waves 3-4)
+
+Status: accepted
+Date: 2026-11-27 (user)
+
+Context: with ADR-016.4 delivery deferred (ADR-017.1) and C-04 forbidding tokens in snapshotted ActorTemplate env, nothing supplies `OPENCLAW_GATEWAY_TOKEN` or `KUBECLAW_MODEL_GATEWAY_TOKEN` to the OpenClaw Actor, and the Gateway refuses to start.
+
+Decision: the Actor entrypoint generates both tokens at boot (32 random bytes, hex) in the process only: never in template env, on disk or known to KubeClaw. The Gateway starts and answers health under gVisor; no client can authenticate and model calls are refused by the model gateway's client auth (fail closed). Known gaps, recorded in COMPATIBILITY.md: operators cannot connect to a production Gateway, and model calls do not work, until token delivery lands (backlog N1). MEMORY snapshots capture the per-boot tokens in process memory.

@@ -60,6 +60,9 @@ const (
 	// DefaultWakeupProbePath is the OpenClaw Gateway liveness/wakeup HTTP path.
 	DefaultWakeupProbePath = "/healthz"
 
+	// DefaultActorDeleteTimeout bounds the wait for a deleted Actor to disappear.
+	DefaultActorDeleteTimeout = 3 * time.Minute
+
 	// DefaultWorkerPoolResolveTimeout bounds the wait for a WorkerPool to resolve gvisor.
 	DefaultWorkerPoolResolveTimeout = 4 * time.Minute
 
@@ -105,10 +108,6 @@ const (
 	// before the Gateway starts. Replaced by DeliveryOpenClawConfigPath once
 	// ADR-016.4 config delivery lands.
 	StateOpenClawConfigPath = DefaultOpenClawStateMountPath + "/openclaw.json"
-
-	// ModelGatewayTokenPlaceholder is the non-secret value the Actor entrypoint sets for
-	// KUBECLAW_MODEL_GATEWAY_TOKEN so the Gateway starts (backlog N1).
-	ModelGatewayTokenPlaceholder = "kubeclaw-model-gateway-token-not-delivered"
 
 	// EnvOpenClawConfigB64 carries the base64 secret-free openclaw.json (ADR-017.1).
 	EnvOpenClawConfigB64 = "KUBECLAW_OPENCLAW_CONFIG_B64"

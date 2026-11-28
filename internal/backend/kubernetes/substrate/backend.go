@@ -96,6 +96,10 @@ type Config struct {
 	// ModelGatewayEndpoint is the internal Model Gateway URL rendered into openclaw.json.
 	ModelGatewayEndpoint string
 
+	// ActorDeleteTimeout bounds the wait for a deleted Actor to disappear (defaults to
+	// DefaultActorDeleteTimeout).
+	ActorDeleteTimeout time.Duration
+
 	// WorkerPoolResolveTimeout bounds the wait for a created WorkerPool to resolve gvisor
 	// (defaults to DefaultWorkerPoolResolveTimeout).
 	WorkerPoolResolveTimeout time.Duration
@@ -538,7 +542,18 @@ func (b *Backend) Delete(ctx context.Context, ref backend.WorkloadRef, _ backend
 	}
 	b.mu.Unlock()
 
-	if err := b.client.DeleteActor(ctx, atespace, actorName); err != nil && !errors.Is(err, backend.ErrNotFound) {
+	// The Actor's worker must outlive it: wait until the Actor is gone before removing
+	// templates and the WorkerPool. A DeleteActor error on an Actor already being deleted is
+	// resolved by the wait; an Actor still present at the deadline fails Delete and leaves
+	// the WorkerPool in place so a retry can finish.
+	delErr := b.client.DeleteActor(ctx, atespace, actorName)
+	if delErr != nil && errors.Is(delErr, backend.ErrNotFound) {
+		delErr = nil
+	}
+	if err := b.waitActorGone(ctx, atespace, actorName); err != nil {
+		if delErr != nil {
+			return delErr
+		}
 		return err
 	}
 
@@ -1014,4 +1029,29 @@ func (b *Backend) Prepare(ctx context.Context, desired *intent.OpenClawIntent, o
 		}
 	}
 	return nil
+}
+
+// waitActorGone polls until the Actor is NotFound or the delete timeout elapses.
+func (b *Backend) waitActorGone(ctx context.Context, atespace, name string) error {
+	timeout := b.cfg.ActorDeleteTimeout
+	if timeout <= 0 {
+		timeout = DefaultActorDeleteTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		_, err := b.client.GetActor(ctx, atespace, name)
+		if errors.Is(err, backend.ErrNotFound) {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return backend.NewError(intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeTransient,
+				fmt.Sprintf("actor %s/%s still present %s after delete; WorkerPool kept so deletion can finish", atespace, name, timeout),
+				"retry Delete", nil)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
