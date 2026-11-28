@@ -106,6 +106,10 @@ const (
 	// ADR-016.4 config delivery lands.
 	StateOpenClawConfigPath = DefaultOpenClawStateMountPath + "/openclaw.json"
 
+	// ModelGatewayTokenPlaceholder is the non-secret value the Actor entrypoint sets for
+	// KUBECLAW_MODEL_GATEWAY_TOKEN so the Gateway starts (backlog N1).
+	ModelGatewayTokenPlaceholder = "kubeclaw-model-gateway-token-not-delivered"
+
 	// EnvOpenClawConfigB64 carries the base64 secret-free openclaw.json (ADR-017.1).
 	EnvOpenClawConfigB64 = "KUBECLAW_OPENCLAW_CONFIG_B64"
 

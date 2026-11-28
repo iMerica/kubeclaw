@@ -948,11 +948,15 @@ func minInt64(a, b int64) int64 {
 }
 
 // configEntrypoint writes the secret-free openclaw.json from env to the state mount
-// (mode 0600, atomic rename) and then execs the Gateway with the remaining args. It
+// (mode 0600, atomic rename) and then execs the Gateway with the remaining args. The model
+// gateway token env is a fixed non-secret placeholder: production delivery of the real
+// per-workload gateway key is unowned (backlog N1), so model calls are refused by the
+// gateway's client auth (fail closed) until then. It
 // fails closed (does not start the Gateway) if the config is missing or unwritable.
 const configEntrypoint = `set -eu
 umask 077
 : "${` + EnvOpenClawConfigB64 + `:?missing config}"
 node -e 'const fs=require("fs");const p=process.env.OPENCLAW_CONFIG_PATH;const b=Buffer.from(process.env.` + EnvOpenClawConfigB64 + `,"base64");JSON.parse(b);fs.writeFileSync(p+".tmp",b,{mode:0o600});fs.renameSync(p+".tmp",p)'
 unset ` + EnvOpenClawConfigB64 + `
+export ` + openclaw.DefaultModelGatewayTokenEnvVar + `="` + ModelGatewayTokenPlaceholder + `"
 exec node openclaw.mjs gateway "$@"`
