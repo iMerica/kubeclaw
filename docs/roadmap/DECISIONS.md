@@ -579,3 +579,59 @@ Operators who specifically need external HTTPS ingress or ClickStack observabili
 
 Revisit trigger:
 Wave 4/6 user workflows proving external webhook ingress (e.g., Slack/Telegram webhooks waking suspended Actors) requires an opinionated optional TLS Gateway API module, or Wave 9 user demand justifying an opt-in pre-baked QMD memory package.
+
+## ADR-015 Local browser placement, broker authentication and DNS-rebinding posture (amends ADR-012 local topology)
+
+Status: accepted
+Date: 2026-11-27
+Phase: W3-P07 (live gate findings B3, B4, F-DNS)
+
+Context:
+W3-P07 live gate on sbx v0.54 found: (B3) OpenClaw 2026.6.10's `browser` config is strict (`cdpUrl`, `profiles.<name>.cdpUrl` only), so OpenClaw cannot send an `Authorization` header to the broker; (B4) the OpenClaw microVM has no `dockerd` and no `/opt/kubeclaw` mount, so ADR-012's local placement (Chromium container inside the microVM) cannot run; (F-DNS) the sbx proxy connects allowed names that resolve to host loopback.
+
+Decision (user, 2026-11-27):
+1. Broker authentication: capability URL. The rendered `cdpUrl` carries a per-workload capability (sbx placeholder) in its path; the broker validates it in constant time. If sbx does not substitute placeholders in URLs, the broker validates the placeholder value itself, keyed per workload. No header-based auth is required from OpenClaw. The capability is never logged and is redacted by doctor.
+2. Local browser placement: Chromium and the CDP broker run in a second, dedicated sbx sandbox per workload (no credentials, no workspace, own default-deny policy). OpenClaw reaches it only through the single broker allow rule. ADR-012 hardening (no `--no-sandbox`, pinned image, CDP on pipe/loopback only, scheme and IP-literal blocking) still applies inside that sandbox.
+3. DNS rebinding: at policy apply and in doctor, resolve every allowed name on the host and refuse any that resolve to loopback, link-local, private, or host-gateway ranges. Report "DNS rebinding after apply is not enforced by the local runtime" in capability output and COMPATIBILITY.md; track upstream with sbx.
+
+Security impact: preserves session authentication and browser isolation; the capability URL is a bearer secret in a URL (mitigated by per-workload scope, rotation on broker restart, redaction). Rebinding after apply remains a documented local gap.
+
+Implementation contract (orchestrator, 2026-11-27): `internal/backend/docker/tools` exposes `(*Manager).BrowserCDPURL(ref) (string, error)` returning `http://host.docker.internal:<port>/s/<capability>/`; the launcher renders `browser.cdpUrl` from `Config.BrowserCDPURLFunc`. The network broker rule is unchanged (`localhost:<port>`).
+
+## ADR-016 Production C-03 env credentials, browser topology and kind environment (amends ADR-011, ADR-012)
+
+Status: accepted
+Date: 2026-11-27
+Phase: W4-P10 (live gate findings F7, F8, B3, E1, E2)
+
+Context:
+ateapi v1.0.1 has no `SNAPSHOT_FIDELITY_NONE` (server rejects it), no `runAsUser` in ActorTemplate `SecurityContext`, and no Memory `emptyDir` volumes. kind-substrate had `dns_lookup_family: ALL` on `atenet-egress` and lost `proxy_arp` after node restart.
+
+Decision (user, 2026-11-27):
+1. C-03 in production: `expose: env` credentials are a capability error on the Kubernetes target (production always snapshots). Only mediated or file credentials are allowed. Local behaviour is unchanged.
+2. Production browser: use ADR-012's alternative topology. Standalone gVisor pod (`runtimeClassName: gvisor`, preflight-checked), `runAsUser`/`runAsGroup` 1000, Memory `emptyDir` for `/dev/shm` and the FIFO directory, egress routed via `atenet-egress` plus CNI NetworkPolicy default deny. The Actor topology is a follow-up once upstream supports these fields.
+3. Environment: the W4-P10 gate may set `atenet-egress` `dns_lookup_family: V4_ONLY` and node `net.ipv4.conf.all.proxy_arp=1` on kind-substrate, recorded in evidence. The bootstrap module (W4-P01) should own both.
+4. Config and auth-ID delivery (user, 2026-11-27): ateapi v1.0.1 Actors have no Secret/ConfigMap volumes and env is snapshotted. The OpenClaw Actor fetches `openclaw.json` and its auth ID into memory (tmpfs) at start and after every resume/restore from a KubeClaw delivery endpoint, routed via `atenet-egress` and authenticated by the actor's SPIFFE identity (system_info). Never on durable disk, never in snapshots. Source of truth is the credential backend's per-workload delivery Secret (W4-P07 Revision 8).
+5. kind-substrate object store (user, 2026-11-27): the W4-P10 gate TLS-terminates rustfs with a cluster-issued certificate; storage stays HTTPS-only and trusts that CA. Recorded in evidence.
+
+## ADR-017 Waves 3-4 scope reduction
+
+Status: accepted
+Date: 2026-11-27
+Phase: W3-P07, W4-P10 (orchestrator, user decision)
+
+Context: review and live-gate loops were growing faster than progress.
+
+Decision (user, 2026-11-27):
+1. Config delivery deferred. ADR-016 item 4 (SPIFFE-authenticated config fetch endpoint plus in-image agent) moves to a later wave. In Waves 3-4 production renders openclaw.json to the state mount with no secrets: the gateway token and model gateway key stay mediated references. Known gap: when the production browser is enabled, its capability URL is in openclaw.json on the snapshotted state mount (per-workload scope, rotated on broker restart). Recorded in COMPATIBILITY.md by W4-P10.
+2. Live gates are smoke gates. W3-P07 and W4-P10 each pass on one path: start the workload, default deny holds, one allow rule works, one mediated credential works without the workload seeing the real value, restart with persistence, delete cleans up. W4-P10 also runs the workload under gVisor and updates COMPATIBILITY.md. Attack matrices, DNS-rebinding, snapshot scanning, browser attacks and telemetry stay as unit or opt-in live tests; their results are recorded but do not gate completion.
+3. Reviews are blocking-only. One independent review per phase revision. Only blocking findings trigger a revision; non-blocking findings go to `docs/roadmap/evidence/W3-W4-backlog.md`.
+
+Unchanged: the production browser (W4-P05) stays in scope; security semantics are not weakened (fail closed, capability errors for anything unsupported).
+
+## ADR-018 MVP is local only
+
+Status: accepted
+Date: 2026-11-27 (user)
+
+Decision: the first milestone ("hello world") is the local backend only. OpenClaw runs in an sbx sandbox, the gateway is healthy with token auth, default deny holds, one allowed model call goes through a mediated credential, and restart and delete work (the W3-P07 smoke gate, ADR-017). All W4 production work pauses until the MVP passes. The production browser (W4-P05) is deferred past the MVP. W4 phases currently in `review` stay in `review`; their work is kept but not reviewed until W4 resumes.
