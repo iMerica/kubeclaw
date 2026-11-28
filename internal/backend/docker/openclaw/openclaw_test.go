@@ -213,12 +213,16 @@ func testLocalIntent(name string) *intent.OpenClawIntent {
 			Git:     true,
 			Browser: true,
 		},
+		Credentials: []intent.CredentialIntent{{
+			Name: "model-gateway", Expose: intent.CredentialExposeMediated,
+			Env: "KUBECLAW_MODEL_GATEWAY_TOKEN", Hosts: []string{"model-gw.example.com"},
+		}},
 	}
 }
 
 func TestLauncherRenderConfigHardenedDefaults(t *testing.T) {
 	tmp := t.TempDir()
-	l := New(Config{ModelGatewayEndpoint: testModelGW,
+	l := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc,
 		BrowserCDPURLFunc: testCDPURLFunc,
 		BaseDir:           tmp,
 		AllowedOrigins:    []string{"http://127.0.0.1:18789"},
@@ -249,7 +253,7 @@ func TestLauncherRenderConfigHardenedDefaults(t *testing.T) {
 	}
 
 	// Wildcard origin must fail closed.
-	badOrigin := New(Config{ModelGatewayEndpoint: testModelGW,
+	badOrigin := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc,
 		BrowserCDPURLFunc: testCDPURLFunc,
 		BaseDir:           tmp,
 		AllowedOrigins:    []string{"*"},
@@ -259,7 +263,7 @@ func TestLauncherRenderConfigHardenedDefaults(t *testing.T) {
 	}
 
 	// Non-loopback BindIP must fail closed.
-	badBind := New(Config{ModelGatewayEndpoint: testModelGW,
+	badBind := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc,
 		BrowserCDPURLFunc: testCDPURLFunc,
 		BaseDir:           tmp,
 		BindIP:            "0.0.0.0",
@@ -274,7 +278,7 @@ func TestLauncherRepresentativeWorkflowAndRestartSupervision(t *testing.T) {
 	runner := newHealthyFakeRunner()
 	runner.ports = nil // Force explicit loopback port publish path.
 
-	l := New(Config{ModelGatewayEndpoint: testModelGW,
+	l := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc,
 		BrowserCDPURLFunc: testCDPURLFunc,
 		BaseDir:           tmp,
 		AllowedOrigins:    []string{"http://127.0.0.1:18789"},
@@ -399,7 +403,7 @@ func TestLauncherFailClosedChecksAndSecretRedaction(t *testing.T) {
 	tmp := t.TempDir()
 
 	t.Run("rejects kubernetes target", func(t *testing.T) {
-		l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: tmp, Runner: newHealthyFakeRunner()})
+		l := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: tmp, Runner: newHealthyFakeRunner()})
 		in := testLocalIntent("k8s")
 		in.Runtime.Target = intent.TargetKubernetes
 		_, err := l.Launch(context.Background(), in, backend.ApplyOptions{})
@@ -413,7 +417,7 @@ func TestLauncherFailClosedChecksAndSecretRedaction(t *testing.T) {
 		runner.ports = []sandboxPortInfo{
 			{HostIP: "0.0.0.0", HostPort: 18789, ContainerPort: 18789, Protocol: "tcp4"},
 		}
-		l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: tmp, Runner: runner})
+		l := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: tmp, Runner: runner})
 		_, err := l.Launch(context.Background(), testLocalIntent("exposed"), backend.ApplyOptions{})
 		if !errors.Is(err, backend.ErrPolicyViolation) {
 			t.Fatalf("got %v, want ErrPolicyViolation", err)
@@ -424,7 +428,7 @@ func TestLauncherFailClosedChecksAndSecretRedaction(t *testing.T) {
 		runner := newHealthyFakeRunner()
 		runner.gatewayUp = true
 		runner.healthOut = "ok token=sk-ant-api03-supersecretvalue12345 Bearer eyJhbGciOiJIUzI1NiJ9.abcdef.123456"
-		l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: tmp, Runner: runner})
+		l := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: tmp, Runner: runner})
 		defer l.Close()
 
 		st, err := l.Launch(context.Background(), testLocalIntent("redact"), backend.ApplyOptions{})
@@ -443,7 +447,7 @@ func TestLauncherFailClosedChecksAndSecretRedaction(t *testing.T) {
 		runner := newHealthyFakeRunner()
 		runner.healthErr = errors.New("connection refused")
 		runner.healthOut = "gateway unreachable"
-		l := New(Config{ModelGatewayEndpoint: testModelGW,
+		l := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc,
 			BrowserCDPURLFunc: testCDPURLFunc,
 			BaseDir:           tmp,
 			Runner:            runner,
@@ -495,7 +499,7 @@ func TestLauncherKitSupervisedSkipsRedundantSpawn(t *testing.T) {
 	runner := newHealthyFakeRunner()
 	runner.gatewayUp = true // Already supervised by v3 kit entrypoint on sandbox start.
 
-	l := New(Config{ModelGatewayEndpoint: testModelGW,
+	l := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc,
 		BrowserCDPURLFunc: testCDPURLFunc,
 		BaseDir:           tmp,
 		SupervisingKit:    true,
@@ -553,7 +557,7 @@ func TestSecurityReviewRegressionsOpenClaw(t *testing.T) {
 	}
 
 	// Finding 10: Non-default HostPort renders container port 18789 inside openclaw.json (matches pubSpec).
-	l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: t.TempDir(), HostPort: 28789, Runner: newHealthyFakeRunner()})
+	l := New(Config{ModelGatewayEndpoint: testModelGW, GatewayPlaceholderEnvFunc: testModelEnvFunc, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: t.TempDir(), HostPort: 28789, Runner: newHealthyFakeRunner()})
 	rendered, err := l.RenderConfig(testLocalIntent("customport"))
 	if err != nil {
 		t.Fatalf("RenderConfig failed: %v", err)

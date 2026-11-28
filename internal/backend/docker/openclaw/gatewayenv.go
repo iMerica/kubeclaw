@@ -16,6 +16,7 @@ import (
 	dockerruntime "github.com/iMerica/kubeclaw/internal/backend/docker/runtime"
 	dockerstorage "github.com/iMerica/kubeclaw/internal/backend/docker/storage"
 	"github.com/iMerica/kubeclaw/internal/intent"
+	coreopenclaw "github.com/iMerica/kubeclaw/internal/openclaw"
 )
 
 // W3-P07 B5: sbx v0.54 does not export custom-secret placeholder env to running sandboxes or
@@ -182,4 +183,52 @@ func (l *Launcher) removeGatewaySecretsDir(sandboxName string) error {
 		}
 	}
 	return sanitizeError(os.RemoveAll(dir))
+}
+
+// existingGatewayEnvFile returns the validated gateway env file for sandboxName, or "" when it
+// does not exist yet. Unlike ensureGatewayEnvFile it never creates a token (read-only callers).
+func (l *Launcher) existingGatewayEnvFile(sandboxName string) (string, error) {
+	if err := dockerruntime.ValidateSandboxName(sandboxName); err != nil {
+		return "", err
+	}
+	path := filepath.Join(filepath.Clean(l.resolveBaseDir()), sandboxName, GatewaySecretsDirName, GatewayEnvFileName)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return l.ensureGatewayEnvFile(sandboxName)
+}
+
+// modelGatewayKeyRequired reports whether openclaw.json reads the Model Gateway key from env.
+func modelGatewayKeyRequired(rendered *coreopenclaw.RenderedConfig) bool {
+	return rendered != nil && rendered.Config != nil &&
+		slices.Contains(rendered.Config.Secrets.Providers[coreopenclaw.SecretProviderName].Allowlist, coreopenclaw.DefaultModelGatewayTokenEnvVar)
+}
+
+// requireModelGatewayCredential fails closed at render time when openclaw.json reads the Model
+// Gateway key but the intent declares no mediated credential for it (backlog N1).
+func requireModelGatewayCredential(desired *intent.OpenClawIntent, rendered *coreopenclaw.RenderedConfig) error {
+	if !modelGatewayKeyRequired(rendered) {
+		return nil
+	}
+	for _, c := range desired.Credentials {
+		if c.Env == coreopenclaw.DefaultModelGatewayTokenEnvVar && c.Expose == intent.CredentialExposeMediated {
+			return nil
+		}
+	}
+	return envPolicyErr("model gateway is required but no mediated credential declares env " + coreopenclaw.DefaultModelGatewayTokenEnvVar)
+}
+
+// requireModelGatewayPlaceholder fails closed when openclaw.json reads the Model Gateway key
+// from env but no mediated kc-ph-* placeholder supplies it (backlog N1).
+func requireModelGatewayPlaceholder(rendered *coreopenclaw.RenderedConfig, envArgs []string) error {
+	if !modelGatewayKeyRequired(rendered) {
+		return nil
+	}
+	prefix := coreopenclaw.DefaultModelGatewayTokenEnvVar + "="
+	for _, a := range envArgs {
+		if strings.HasPrefix(a, prefix) {
+			return nil
+		}
+	}
+	return envPolicyErr("model gateway is required but no mediated credential supplies " + coreopenclaw.DefaultModelGatewayTokenEnvVar)
 }

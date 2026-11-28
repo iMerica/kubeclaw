@@ -56,7 +56,7 @@ func allArgv(r *fakeSBXRunner) string {
 func TestW3P07B5PlaceholderEnvAndGatewayToken(t *testing.T) {
 	base := t.TempDir()
 	runner := newHealthyFakeRunner()
-	env := map[string]string{"ECHO_TOKEN": "kc-ph-echo1234", "KUBECLAW_BROWSER_BROKER_TOKEN": "kc-ph-brok3r00"}
+	env := map[string]string{"ECHO_TOKEN": "kc-ph-echo1234", "KUBECLAW_BROWSER_BROKER_TOKEN": "kc-ph-brok3r00", testModelEnvName: testModelEnvValue}
 	l := b5Launcher(t, base, runner, func(backend.WorkloadRef) (map[string]string, error) { return env, nil })
 	in := testLocalIntent("b5")
 	ref := backend.WorkloadRefFromIntent(in)
@@ -102,7 +102,7 @@ func TestW3P07B5PlaceholderEnvAndGatewayToken(t *testing.T) {
 	}
 
 	// A changed placeholder restarts the gateway with the new value.
-	env = map[string]string{"ECHO_TOKEN": "kc-ph-echo5678", "KUBECLAW_BROWSER_BROKER_TOKEN": "kc-ph-brok3r00"}
+	env = map[string]string{"ECHO_TOKEN": "kc-ph-echo5678", "KUBECLAW_BROWSER_BROKER_TOKEN": "kc-ph-brok3r00", testModelEnvName: testModelEnvValue}
 	if _, err := l.Launch(context.Background(), in, backend.ApplyOptions{}); err != nil {
 		t.Fatal(err)
 	}

@@ -249,6 +249,9 @@ func (l *Launcher) RenderConfig(desired *intent.OpenClawIntent) (*coreopenclaw.R
 	if err := validateNoSecretOutput("rendered openclaw.json", string(rendered.JSON)); err != nil {
 		return nil, err
 	}
+	if err := requireModelGatewayCredential(desired, rendered); err != nil {
+		return nil, err
+	}
 	return rendered, nil
 }
 
@@ -359,6 +362,11 @@ func (l *Launcher) Launch(ctx context.Context, desired *intent.OpenClawIntent, o
 	envArgs, envSHA, err := l.resolvePlaceholderEnv(ref)
 	if err != nil {
 		return GatewayStatus{}, err
+	}
+	if !opts.DryRun {
+		if err := requireModelGatewayPlaceholder(rendered, envArgs); err != nil {
+			return GatewayStatus{}, err
+		}
 	}
 
 	var kitManifest dockerruntime.KitManifest
@@ -612,12 +620,21 @@ func (l *Launcher) Status(ctx context.Context, ref backend.WorkloadRef) (Gateway
 		return status, nil
 	}
 
+	envFile, envErr := l.existingGatewayEnvFile(sandboxName)
+	if envErr != nil {
+		status.State = backend.WorkloadStateDegraded
+		status.Ready = false
+		status.Healthy = false
+		status.Message = RedactSecrets(envErr.Error())
+		return status, nil
+	}
 	probeRes, probeErr := l.prober.Probe(ctx, HealthProbeRequest{
 		Ref:         ref,
 		SandboxName: sandboxName,
 		HostIP:      DefaultHostBindIP,
 		HostPort:    port,
 		ConfigSHA:   cfgSHA,
+		EnvFile:     envFile,
 	})
 	if probeErr != nil || !probeRes.Healthy {
 		status.State = backend.WorkloadStateDegraded
