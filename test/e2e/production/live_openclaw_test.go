@@ -31,7 +31,7 @@ func TestLiveKindOpenClawRuntime(t *testing.T) {
 	defer cancel()
 	lc := newLiveClients(t)
 	desired := liveIntent(t, 1)
-	desired.Name = "openclaw-smoke"
+	desired.Name = fmt.Sprintf("oc-%d", time.Now().Unix()%100000)
 	ref := backend.WorkloadRefFromIntent(desired)
 
 	ensureNS(ctx, t, lc, nsWorkload, nil)
