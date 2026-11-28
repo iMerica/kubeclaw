@@ -1,5 +1,7 @@
 // Command cdp-broker is the in-sandbox :9443 CDP Broker. It talks to Chromium only over the
-// --remote-debugging-pipe FIFOs and serves authenticated, policy-filtered CDP over mTLS.
+// --remote-debugging-pipe FIFOs and serves authenticated, policy-filtered CDP. Authentication is the
+// ADR-015 capability URL (/s/<capability>/, checked against --capability-sha256). With --tls-dir
+// it serves TLS 1.3 and verifies a client SPIFFE certificate when one is presented.
 package main
 
 import (
@@ -9,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -32,7 +35,8 @@ func run() error {
 	listen := flag.String("listen", "0.0.0.0:9443", "HTTPS broker listener")
 	pipeDir := flag.String("cdp-pipe-dir", browser.CDPPipeMountPath, "directory holding the Chromium DevTools FIFOs")
 	requireAuth := flag.Bool("require-auth", true, "require authenticated broker clients")
-	tlsDir := flag.String("tls-dir", browser.BrokerTLSMountPath, "read-only projected broker TLS directory")
+	tlsDir := flag.String("tls-dir", "", "optional read-only projected broker TLS directory (empty: plain HTTP)")
+	flag.StringVar(&policy.Auth.CapabilitySHA256, "capability-sha256", "", "hex SHA-256 of the cdpUrl capability")
 	flag.StringVar(&policy.SessionID, "session-id", "", "owning session")
 	flag.StringVar(&policy.Auth.AllowedSPIFFEID, "allowed-spiffe-id", "", "owning client SPIFFE identity")
 	flag.StringVar(&policy.BrowserContextID, "browser-context-id", "", "logical BrowserContext ID assigned by the controller")
@@ -49,18 +53,20 @@ func run() error {
 		return nil
 	})
 	flag.Parse()
-	if !*requireAuth || policy.Auth.AllowedSPIFFEID == "" || flag.NArg() != 0 || len(policy.AllowedHosts) == 0 ||
-		policy.SessionID == "" || policy.BrowserContextID == "" {
-		return errors.New("broker requires an owning session, a browser context, an allowed Host and a client SPIFFE identity")
+	if err := validateFlags(*requireAuth, flag.NArg(), *tlsDir, policy); err != nil {
+		return err
 	}
 
-	creds := &tlsReloader{
-		certFile: filepath.Join(*tlsDir, browser.BrokerTLSCertFile),
-		keyFile:  filepath.Join(*tlsDir, browser.BrokerTLSKeyFile),
-		caFile:   filepath.Join(*tlsDir, browser.BrokerTLSCAFile),
-	}
-	if _, err := creds.current(); err != nil {
-		return err
+	var creds *tlsReloader
+	if *tlsDir != "" {
+		creds = &tlsReloader{
+			certFile: filepath.Join(*tlsDir, browser.BrokerTLSCertFile),
+			keyFile:  filepath.Join(*tlsDir, browser.BrokerTLSKeyFile),
+			caFile:   filepath.Join(*tlsDir, browser.BrokerTLSCAFile),
+		}
+		if _, err := creds.current(); err != nil {
+			return err
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -90,7 +96,16 @@ func run() error {
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		Protocols:         new(http.Protocols),
-		TLSConfig: &tls.Config{
+		// Never log requests: the request path carries the capability.
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	if creds != nil {
+		clientAuth := tls.RequireAndVerifyClientCert
+		if policy.Auth.CapabilitySHA256 != "" {
+			// OpenClaw cannot present a client certificate; verify one only if presented.
+			clientAuth = tls.VerifyClientCertIfGiven
+		}
+		server.TLSConfig = &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			// Rotated PodCertificate material is picked up without restart.
 			GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
@@ -100,12 +115,12 @@ func run() error {
 				}
 				return &tls.Config{
 					MinVersion:   tls.VersionTLS13,
-					ClientAuth:   tls.RequireAndVerifyClientCert,
+					ClientAuth:   clientAuth,
 					ClientCAs:    m.roots,
 					Certificates: []tls.Certificate{m.cert},
 				}, nil
 			},
-		},
+		}
 	}
 	server.Protocols.SetHTTP1(true)
 	go func() {
@@ -117,8 +132,14 @@ func run() error {
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 	}()
-	if err := server.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
-		return err
+	var serveErr error
+	if creds != nil {
+		serveErr = server.ListenAndServeTLS("", "")
+	} else {
+		serveErr = server.ListenAndServe()
+	}
+	if !errors.Is(serveErr, http.ErrServerClosed) {
+		return serveErr
 	}
 	select {
 	case <-chromium.Done():
@@ -126,6 +147,18 @@ func run() error {
 	default:
 		return nil
 	}
+}
+
+// validateFlags fails closed: auth is mandatory, and the capability is required unless the broker
+// runs mTLS with a client SPIFFE identity. A plain HTTP listener always needs the capability.
+func validateFlags(requireAuth bool, nargs int, tlsDir string, p browser.BrokerPolicy) error {
+	if !requireAuth || nargs != 0 || len(p.AllowedHosts) == 0 || p.SessionID == "" || p.BrowserContextID == "" {
+		return errors.New("broker requires --require-auth=true, an owning session, a browser context and an allowed Host")
+	}
+	if p.Auth.CapabilitySHA256 == "" && (tlsDir == "" || p.Auth.AllowedSPIFFEID == "") {
+		return errors.New("broker requires --capability-sha256 (or --tls-dir with --allowed-spiffe-id)")
+	}
+	return nil
 }
 
 type tlsMaterial struct {

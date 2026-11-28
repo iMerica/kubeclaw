@@ -17,7 +17,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +30,6 @@ import (
 	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/bootstrap"
 	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/substrate"
 	"github.com/iMerica/kubeclaw/internal/intent"
-	"github.com/iMerica/kubeclaw/internal/openclaw"
 )
 
 // --- Test Fakes ---
@@ -156,111 +154,25 @@ func sampleBrowserIntent(browserEnabled bool) *intent.OpenClawIntent {
 
 // --- NT-10: Static Audit of Rendered Spec (Preferred Actor Topology & Alternative Pod Topology) ---
 
-func TestCompileAndAuditPreferredActorTopology_NT10(t *testing.T) {
-	desired := sampleBrowserIntent(true)
-	compiled, err := Compile(desired, Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
-	if err != nil {
-		t.Fatalf("Compile(Actor topology) failed: %v", err)
+// ADR-016.2: the Agent Substrate Actor topology cannot express runAsUser or Memory emptyDir on
+// ateapi v1.0.1 and is refused; the default is the standalone gVisor Pod.
+func TestCompileActorTopologyRefusedADR0162(t *testing.T) {
+	_, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage, Topology: TopologySubstrateActor}, backend.ApplyOptions{})
+	if !errors.Is(err, backend.ErrCapabilityUnsupported) {
+		t.Fatalf("expected ErrCapabilityUnsupported for substrate-actor, got %v", err)
 	}
-	if !compiled.Enabled {
-		t.Fatalf("expected Enabled=true")
+	if _, err := New(Config{BrokerImage: testBrokerImage, Topology: TopologySubstrateActor}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+		t.Fatalf("New must refuse substrate-actor, got %v", err)
 	}
-	if compiled.Topology != TopologySubstrateActor {
-		t.Fatalf("expected preferred topology %q, got %q", TopologySubstrateActor, compiled.Topology)
-	}
-	if compiled.Pod != nil {
-		t.Fatalf("preferred Actor topology must not emit standalone Pod")
-	}
-	if compiled.ActorTemplate == nil || compiled.Actor == nil || compiled.WorkerPool == nil || compiled.Atespace == nil {
-		t.Fatalf("missing required Agent Substrate Actor resources")
-	}
-	if compiled.ActorTemplate.SandboxClass != GVisorSandboxClass {
-		t.Fatalf("expected SandboxClass %q, got %q", GVisorSandboxClass, compiled.ActorTemplate.SandboxClass)
-	}
-	if compiled.ActorTemplate.Annotations[AnnotationLiveC08Proof] != LiveC08ProofStatusDeferred {
-		t.Fatalf("expected explicit C-08 deferred annotation %q, got %q", LiveC08ProofStatusDeferred, compiled.ActorTemplate.Annotations[AnnotationLiveC08Proof])
-	}
-
-	// Verify rendered broker endpoint passes internal/openclaw.Render security validation (never :9222).
-	renderedOC, err := openclaw.Render(desired, openclaw.RenderOptions{
-		ModelGatewayEndpoint:  "https://kc-gw.kubeclaw-model-gateway.svc.cluster.local:4000",
-		BrowserBrokerEndpoint: compiled.Session.BrokerEndpoint,
-	})
-	if err != nil {
-		t.Fatalf("openclaw.Render rejected compiled BrowserBrokerEndpoint %q: %v", compiled.Session.BrokerEndpoint, err)
-	}
-	if renderedOC.Config.Browser.BrokerEndpoint != compiled.Session.BrokerEndpoint {
-		t.Fatalf("broker endpoint mismatch in openclaw.json")
-	}
-
-	// Verify chromium container specifics.
-	var chromium *BrowserActorContainer
-	for i := range compiled.ActorTemplate.Containers {
-		if compiled.ActorTemplate.Containers[i].Name == "chromium" {
-			chromium = &compiled.ActorTemplate.Containers[i]
-		}
-	}
-	if chromium == nil {
-		t.Fatalf("missing chromium container")
-	}
-	if chromium.Image != PinnedChromiumImage {
-		t.Fatalf("expected pinned Chromium 159 image %q, got %q", PinnedChromiumImage, chromium.Image)
-	}
-	if !slices.Equal(chromium.Command, ChromiumLauncherCommand) {
-		t.Fatalf("chromium must use the FIFO pipe launcher, got %v", chromium.Command)
-	}
-	for _, arg := range chromium.Args {
-		if strings.Contains(arg, "no-sandbox") || strings.Contains(arg, "run.sh") || strings.Contains(arg, "0.0.0.0") {
-			t.Fatalf("forbidden arg %q in chromium container", arg)
-		}
-	}
-	if compiled.Service.Spec.Ports[0].Port != BrokerPort {
-		t.Fatalf("expected Service port %d, got %d", BrokerPort, compiled.Service.Spec.Ports[0].Port)
-	}
-	if compiled.EgressPolicy.CredentialRulesCount != 0 || compiled.EgressPolicy.DefaultAction != "deny" {
-		t.Fatalf("browser egress policy must be default-deny with 0 credential rules")
-	}
-}
-
-func TestCompileAndAuditAlternativeRuntimeClassPodTopology_NT10(t *testing.T) {
-	desired := sampleBrowserIntent(true)
-
-	// Without AtenetEgressRoutingAsserted, alternative Pod topology MUST fail closed.
-	_, err := Compile(desired, Config{
-		BrokerImage:                 testBrokerImage,
-		Topology:                    TopologyRuntimeClassPod,
-		AtenetEgressRoutingAsserted: false,
-	}, backend.ApplyOptions{})
-	if err == nil || !errors.Is(err, backend.ErrCapabilityUnsupported) {
-		t.Fatalf("expected ErrCapabilityUnsupported when atenet-egress routing not asserted, got %v", err)
-	}
-
-	// With AtenetEgressRoutingAsserted=true, compiles and passes NT-10 audit.
-	compiled, err := Compile(desired, Config{
-		BrokerImage:                 testBrokerImage,
-		Topology:                    TopologyRuntimeClassPod,
-		AtenetEgressRoutingAsserted: true,
-	}, backend.ApplyOptions{})
-	if err != nil {
-		t.Fatalf("Compile(Pod topology) failed: %v", err)
-	}
-	if compiled.Pod == nil || compiled.ServiceAccount == nil {
-		t.Fatalf("expected Pod and ServiceAccount in alternative topology")
-	}
-	if compiled.Pod.Spec.RuntimeClassName == nil || *compiled.Pod.Spec.RuntimeClassName != GVisorRuntimeClassName {
-		t.Fatalf("expected runtimeClassName: gvisor")
-	}
-	if compiled.Pod.Spec.AutomountServiceAccountToken == nil || *compiled.Pod.Spec.AutomountServiceAccountToken {
-		t.Fatalf("expected automountServiceAccountToken: false")
-	}
-	if compiled.Pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
-		t.Fatalf("expected restartPolicy: Never")
+	c, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage, AtenetEgressRoutingAsserted: true}, backend.ApplyOptions{})
+	if err != nil || c.Topology != TopologyRuntimeClassPod || c.Pod == nil || c.ActorTemplate != nil {
+		t.Fatalf("default topology must be runtimeclass-pod, got %v %v", c, err)
 	}
 }
 
 func TestNT10StaticAuditRejectsEveryForbiddenMutation(t *testing.T) {
 	baseActor := func() *CompiledBrowser {
-		c, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
+		c, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage, AtenetEgressRoutingAsserted: true}, backend.ApplyOptions{})
 		if err != nil {
 			t.Fatalf("base actor compile failed: %v", err)
 		}
@@ -501,6 +413,9 @@ func TestNT10StaticAuditRejectsEveryForbiddenMutation(t *testing.T) {
 	}
 
 	for _, tc := range cases {
+		if strings.HasPrefix(tc.name, "actor") {
+			continue // actor topology is refused before audit (ADR-016.2)
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			if err := AuditCompiledBrowser(tc.mutate()); err == nil {
 				t.Fatalf("expected AuditCompiledBrowser to reject %q, got nil", tc.name)
@@ -515,7 +430,7 @@ func TestToolsBrowserFalseLaunchesNothing(t *testing.T) {
 	b, err := New(Config{
 		BrokerImage:  testBrokerImage,
 		Client:       fakeClient,
-		ClusterProbe: healthyClusterProbe(),
+		ClusterProbe: healthyClusterProbe(), AtenetEgressRoutingAsserted: true, RuntimeProbe: healthyRuntimeProbe(),
 	})
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
@@ -523,7 +438,7 @@ func TestToolsBrowserFalseLaunchesNothing(t *testing.T) {
 
 	// 1. Compile with tools.browser=false emits zero resources.
 	disabledIntent := sampleBrowserIntent(false)
-	compiled, err := Compile(disabledIntent, Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
+	compiled, err := Compile(disabledIntent, Config{BrokerImage: testBrokerImage, AtenetEgressRoutingAsserted: true}, backend.ApplyOptions{})
 	if err != nil {
 		t.Fatalf("Compile(browser=false) failed: %v", err)
 	}
@@ -537,7 +452,7 @@ func TestToolsBrowserFalseLaunchesNothing(t *testing.T) {
 	bUnhealthy, err := New(Config{
 		BrokerImage:  testBrokerImage,
 		Client:       fakeClient,
-		ClusterProbe: &fakeClusterProbe{}, // gVisor unavailable
+		ClusterProbe: &fakeClusterProbe{}, AtenetEgressRoutingAsserted: true, RuntimeProbe: &fakeRuntimeProbe{}, // gVisor unavailable
 	})
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
@@ -574,7 +489,7 @@ func TestFailClosedWhenGVisorUnavailableAndExplicitC08CapabilityReport(t *testin
 	b, err := New(Config{
 		BrokerImage:  testBrokerImage,
 		Client:       fakeClient,
-		ClusterProbe: probeNoGVisor,
+		ClusterProbe: probeNoGVisor, AtenetEgressRoutingAsserted: true, RuntimeProbe: &fakeRuntimeProbe{status: RuntimeClassStatus{AtenetEgressRoutingActive: true}},
 	})
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
@@ -603,13 +518,13 @@ func TestFailClosedWhenGVisorUnavailableAndExplicitC08CapabilityReport(t *testin
 	bHealthy, err := New(Config{
 		BrokerImage:  testBrokerImage,
 		Client:       fakeClient,
-		ClusterProbe: healthyClusterProbe(),
+		ClusterProbe: healthyClusterProbe(), AtenetEgressRoutingAsserted: true, RuntimeProbe: healthyRuntimeProbe(),
 	})
 	if err != nil {
 		t.Fatalf("New healthy failed: %v", err)
 	}
 	capRep, capErr = bHealthy.Capabilities(ctx)
-	if capErr != nil || !capRep.Supported || !capRep.SandboxVerified || capRep.PreferredTopology != TopologySubstrateActor {
+	if capErr != nil || !capRep.Supported || !capRep.SandboxVerified || capRep.PreferredTopology != TopologyRuntimeClassPod {
 		t.Fatalf("expected healthy Capabilities, got rep=%+v err=%v", capRep, capErr)
 	}
 	if capRep.LiveC08ProofStatus != LiveC08ProofStatusDeferred {
@@ -1102,4 +1017,11 @@ func generateClientCert(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.Pri
 		PrivateKey:  key,
 		Leaf:        leaf,
 	}
+}
+
+func healthyRuntimeProbe() *fakeRuntimeProbe {
+	return &fakeRuntimeProbe{status: RuntimeClassStatus{
+		RuntimeClassPresent: true, RuntimeClassName: GVisorRuntimeClassName, RuntimeClassHandler: GVisorRuntimeHandler,
+		AtenetEgressRoutingActive: true,
+	}}
 }

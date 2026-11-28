@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
-	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/substrate"
 	"github.com/iMerica/kubeclaw/internal/intent"
 )
 
@@ -548,13 +547,6 @@ func TestR2Finding4ResolverDefaultAndIPv6Prefixes(t *testing.T) {
 // --- Finding 5: static audit hardening & RuntimeClass handler ---
 
 func TestR2Finding5StaticAuditHardening(t *testing.T) {
-	baseActor := func() *CompiledBrowser {
-		c, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
-		if err != nil {
-			t.Fatalf("compile actor: %v", err)
-		}
-		return c
-	}
 	basePod := func() *CompiledBrowser {
 		c, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage, Topology: TopologyRuntimeClassPod, AtenetEgressRoutingAsserted: true}, backend.ApplyOptions{})
 		if err != nil {
@@ -562,14 +554,12 @@ func TestR2Finding5StaticAuditHardening(t *testing.T) {
 		}
 		return c
 	}
-	actorChromium := func(c *CompiledBrowser) *BrowserActorContainer { return &c.ActorTemplate.Containers[0] }
-	actorBroker := func(c *CompiledBrowser) *BrowserActorContainer { return &c.ActorTemplate.Containers[1] }
 	podChromium := func(c *CompiledBrowser) *corev1.Container { return &c.Pod.Spec.Containers[0] }
 	podBroker := func(c *CompiledBrowser) *corev1.Container { return &c.Pod.Spec.Containers[1] }
 	appendChromiumArgs := func(args ...string) func() *CompiledBrowser {
 		return func() *CompiledBrowser {
-			c := baseActor()
-			actorChromium(c).Args = append(actorChromium(c).Args, args...)
+			c := basePod()
+			podChromium(c).Args = append(podChromium(c).Args, args...)
 			return c
 		}
 	}
@@ -603,10 +593,10 @@ func TestR2Finding5StaticAuditHardening(t *testing.T) {
 		"chromium unknown switch":                    appendChromiumArgs("--enable-features=Foo"),
 		"chromium positional URL":                    appendChromiumArgs("file:///etc/passwd"),
 		"chromium user-data-dir nested traversal": func() *CompiledBrowser {
-			c := baseActor()
-			for i, a := range actorChromium(c).Args {
+			c := basePod()
+			for i, a := range podChromium(c).Args {
 				if strings.HasPrefix(a, "--user-data-dir=") {
-					actorChromium(c).Args[i] = "--user-data-dir=/tmp/../etc"
+					podChromium(c).Args[i] = "--user-data-dir=/tmp/../etc"
 				}
 			}
 			return c
@@ -615,11 +605,6 @@ func TestR2Finding5StaticAuditHardening(t *testing.T) {
 		"broker command override": func() *CompiledBrowser {
 			c := basePod()
 			podBroker(c).Command = []string{"/bin/sh", "-c", "socat TCP-LISTEN:9443,fork TCP:127.0.0.1:9222"}
-			return c
-		},
-		"actor broker command override": func() *CompiledBrowser {
-			c := baseActor()
-			actorBroker(c).Command = []string{"/bin/sh"}
 			return c
 		},
 		"broker --require-auth=false last-wins":  appendBrokerArgs("--require-auth=false"),
@@ -701,126 +686,67 @@ func TestR2Finding5StaticAuditHardening(t *testing.T) {
 			return c
 		},
 		// Actor structure.
-		"actor duplicate container": func() *CompiledBrowser {
-			c := baseActor()
-			c.ActorTemplate.Containers = append(c.ActorTemplate.Containers, *actorChromium(c))
-			return c
-		},
-		"actor chromium mounts swapped": func() *CompiledBrowser {
-			c := baseActor()
-			actorChromium(c).VolumeMounts = []substrate.VolumeMount{{Name: DevShmVolumeName, MountPath: TmpMountPath}, {Name: TmpVolumeName, MountPath: DevShmMountPath}}
-			return c
-		},
-		"actor extra ephemeral volume": func() *CompiledBrowser {
-			c := baseActor()
-			c.ActorTemplate.EphemeralVolumes = append(c.ActorTemplate.EphemeralVolumes, BrowserEphemeralVolume{Name: "tmp", MountPath: TmpMountPath, SizeLimit: TmpSizeLimit, SizeBytes: TmpSizeLimitBytes})
-			return c
-		},
-		"actor broker hostPort": func() *CompiledBrowser {
-			c := baseActor()
-			actorBroker(c).Ports[0].HostPort = 9443
-			return c
-		},
-		"actor broker session-id mismatch": func() *CompiledBrowser {
-			c := baseActor()
-			for i, a := range actorBroker(c).Args {
-				if strings.HasPrefix(a, "--session-id=") {
-					actorBroker(c).Args[i] = "--session-id=sess-other"
-				}
-			}
-			return c
-		},
 		// Browser NetworkPolicy.
 		"browser egress empty ports (all ports)": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			c.BrowserNetworkPolicy.Spec.Egress[1].Ports = nil
 			return c
 		},
 		"browser egress empty podSelector in ate-system": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			c.BrowserNetworkPolicy.Spec.Egress[1].To[0].PodSelector = &metav1.LabelSelector{}
 			return c
 		},
 		"browser egress EndPort range": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			end := int32(65535)
 			c.BrowserNetworkPolicy.Spec.Egress[1].Ports[0].EndPort = &end
 			return c
 		},
 		"browser egress named port": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			named := intstr.FromString("http")
 			c.BrowserNetworkPolicy.Spec.Egress[1].Ports[0].Port = &named
 			return c
 		},
 		"browser egress to postgres in ate-system": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			c.BrowserNetworkPolicy.Spec.Egress[1].To[0].PodSelector.MatchLabels = map[string]string{"app.kubernetes.io/name": "postgres"}
 			return c
 		},
 		"browser egress DNS rule extra port 80": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			c.BrowserNetworkPolicy.Spec.Egress[0].Ports = append(c.BrowserNetworkPolicy.Spec.Egress[0].Ports, networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: port(80)})
 			return c
 		},
 		"browser ingress named port": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			named := intstr.FromString("cdp-broker")
 			c.BrowserNetworkPolicy.Spec.Ingress[0].Ports[0].Port = &named
 			return c
 		},
 		"browser ingress EndPort range": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			end := int32(9999)
 			c.BrowserNetworkPolicy.Spec.Ingress[0].Ports[0].EndPort = &end
 			return c
 		},
 		"browser ingress from other namespace": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			c.BrowserNetworkPolicy.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] = "evil"
 			return c
 		},
 		// Worker NetworkPolicy.
-		"worker egress IPBlock": func() *CompiledBrowser {
-			c := baseActor()
-			c.WorkerNetworkPolicy.Spec.Egress = append(c.WorkerNetworkPolicy.Spec.Egress, networkingv1.NetworkPolicyEgressRule{
-				To:    []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}}},
-				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: port(443)}},
-			})
-			return c
-		},
-		"worker egress empty ports": func() *CompiledBrowser {
-			c := baseActor()
-			c.WorkerNetworkPolicy.Spec.Egress[2].Ports = nil
-			return c
-		},
-		"worker egress k8s API :6443": func() *CompiledBrowser {
-			c := baseActor()
-			c.WorkerNetworkPolicy.Spec.Egress[2].Ports = append(c.WorkerNetworkPolicy.Spec.Egress[2].Ports, networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: port(6443)})
-			return c
-		},
-		"worker egress raw CDP :9222": func() *CompiledBrowser {
-			c := baseActor()
-			c.WorkerNetworkPolicy.Spec.Egress[1].Ports = []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: port(9222)}}
-			return c
-		},
-		"worker egress nil namespaceSelector": func() *CompiledBrowser {
-			c := baseActor()
-			c.WorkerNetworkPolicy.Spec.Egress[1].To[0].NamespaceSelector = nil
-			return c
-		},
-		"worker egress empty podSelector": func() *CompiledBrowser {
-			c := baseActor()
-			c.WorkerNetworkPolicy.Spec.Egress[2].To[0].PodSelector = &metav1.LabelSelector{}
-			return c
-		},
 		"service named targetPort": func() *CompiledBrowser {
-			c := baseActor()
+			c := basePod()
 			c.Service.Spec.Ports[0].TargetPort = intstr.FromString("cdp-broker")
 			return c
 		},
 	}
 	for name, mutate := range cases {
+		if strings.HasPrefix(name, "actor ") || strings.HasPrefix(name, "worker ") {
+			continue // actor topology is refused before audit (ADR-016.2)
+		}
 		t.Run(name, func(t *testing.T) {
 			if err := AuditCompiledBrowser(mutate()); err == nil {
 				t.Fatalf("expected audit rejection for %q", name)
@@ -829,9 +755,6 @@ func TestR2Finding5StaticAuditHardening(t *testing.T) {
 	}
 
 	t.Run("positive: both compiled topologies pass", func(t *testing.T) {
-		if err := AuditCompiledBrowser(baseActor()); err != nil {
-			t.Fatal(err)
-		}
 		if err := AuditCompiledBrowser(basePod()); err != nil {
 			t.Fatal(err)
 		}
@@ -979,7 +902,7 @@ func TestR2Finding7EmptyAllowlistAndC02Coverage(t *testing.T) {
 	compileWith := func(mut func(*intent.OpenClawIntent)) error {
 		d := sampleBrowserIntent(true)
 		mut(d)
-		_, err := Compile(d, Config{BrokerImage: testBrokerImage}, backend.ApplyOptions{})
+		_, err := Compile(d, Config{BrokerImage: testBrokerImage, AtenetEgressRoutingAsserted: true}, backend.ApplyOptions{})
 		return err
 	}
 	allow := func(hosts ...string) func(*intent.OpenClawIntent) {

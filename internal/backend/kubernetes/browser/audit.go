@@ -120,7 +120,7 @@ type mountBinding struct {
 // expectedContainerMounts is the exact volume binding per container (NT-10): Chromium gets dshm at
 // /dev/shm, tmp (profile) at /tmp and the FIFO volume; the broker gets ONLY the FIFO volume and its
 // read-only projected TLS volume (never the shared tmp that holds the Chromium profile).
-var expectedContainerMounts = map[string][]mountBinding{
+var expectedActorContainerMounts = map[string][]mountBinding{
 	ChromiumContainerName: {
 		{DevShmVolumeName, DevShmMountPath, false},
 		{TmpVolumeName, TmpMountPath, false},
@@ -130,6 +130,13 @@ var expectedContainerMounts = map[string][]mountBinding{
 		{CDPPipeVolumeName, CDPPipeMountPath, false},
 		{BrokerTLSVolumeName, BrokerTLSMountPath, true},
 	},
+}
+
+// expectedPodContainerMounts is the ADR-016.2 standalone gVisor Pod binding: no secret or projected
+// volume at all. The broker authenticates by capability URL (ADR-015) and mounts only the FIFOs.
+var expectedPodContainerMounts = map[string][]mountBinding{
+	ChromiumContainerName: expectedActorContainerMounts[ChromiumContainerName],
+	BrokerContainerName:   {{CDPPipeVolumeName, CDPPipeMountPath, false}},
 }
 
 // allowedContainerEnv is the exact env allowlist per container (name -> required value).
@@ -654,7 +661,7 @@ func auditActorContainer(c BrowserActorContainer) error {
 	if err := auditSecurityContext(c.Name, c.SecurityContext); err != nil {
 		return err
 	}
-	if err := auditMounts(c.Name, c.VolumeMounts); err != nil {
+	if err := auditMounts(c.Name, c.VolumeMounts, expectedActorContainerMounts); err != nil {
 		return err
 	}
 	names := make([]string, 0, len(c.Env))
@@ -771,7 +778,7 @@ func auditPodContainer(c corev1.Container) error {
 		}
 		mounts = append(mounts, substrate.VolumeMount{Name: vm.Name, MountPath: vm.MountPath, ReadOnly: vm.ReadOnly})
 	}
-	if err := auditMounts(c.Name, mounts); err != nil {
+	if err := auditMounts(c.Name, mounts, expectedPodContainerMounts); err != nil {
 		return err
 	}
 
@@ -873,7 +880,7 @@ var (
 		"cdp-pipe-dir": CDPPipeMountPath,
 		"require-auth": "true",
 	}
-	brokerRequiredFlags   = []string{"session-id", "browser-context-id", "allowed-host", "allowed-spiffe-id"}
+	brokerRequiredFlags   = []string{"session-id", "browser-context-id", "allowed-host", "allowed-spiffe-id", "capability-sha256"}
 	brokerRepeatableFlags = []string{"allowed-origin", "allowed-target-host"}
 )
 
@@ -895,6 +902,9 @@ func auditBrokerArgsAndPorts(args []string, ports []corev1.ContainerPort) error 
 			return auditViolation(fmt.Sprintf("cdp-broker arg %q must use canonical --key=value form", arg))
 		}
 		seen[key]++
+		if key == "capability-sha256" && !capabilityDigestRegex.MatchString(val) {
+			return auditViolation("cdp-broker --capability-sha256 must be a lowercase hex SHA-256 (never the capability itself)")
+		}
 		if want, fixed := brokerFixedFlags[key]; fixed {
 			if val != want {
 				return auditViolation(fmt.Sprintf("cdp-broker --%s must be %q, got %q", key, want, val))
@@ -950,8 +960,8 @@ func auditEphemeralVolumes(vols []BrowserEphemeralVolume) error {
 }
 
 func auditPodVolumes(vols []corev1.Volume) error {
-	if len(vols) != 4 {
-		return auditViolation("browser Pod must define exactly the tmp, dshm and cdp-pipe emptyDir volumes plus the broker-tls projected volume")
+	if len(vols) != 3 {
+		return auditViolation("browser Pod must define exactly the tmp, dshm and cdp-pipe emptyDir volumes (no Secret, projected or other source, ADR-016.2)")
 	}
 	seen := map[string]bool{}
 	for _, v := range vols {
@@ -959,12 +969,6 @@ func auditPodVolumes(vols []corev1.Volume) error {
 			return auditViolation(fmt.Sprintf("duplicate browser Pod volume %q", v.Name))
 		}
 		seen[v.Name] = true
-		if v.Name == BrokerTLSVolumeName {
-			if !reflect.DeepEqual(v, brokerTLSPodVolume()) {
-				return auditViolation("browser Pod broker-tls volume must be exactly the read-only PodCertificate + ClusterTrustBundle projection (NT-10)")
-			}
-			continue
-		}
 		other := v.VolumeSource
 		other.EmptyDir = nil
 		if v.EmptyDir == nil || !reflect.DeepEqual(other, corev1.VolumeSource{}) {
@@ -994,7 +998,7 @@ func auditPodVolumes(vols []corev1.Volume) error {
 }
 
 // auditMounts requires the container's mounts to equal its expected (volume, path) bindings exactly.
-func auditMounts(containerName string, mounts []substrate.VolumeMount) error {
+func auditMounts(containerName string, mounts []substrate.VolumeMount, expected map[string][]mountBinding) error {
 	for _, m := range mounts {
 		lower := strings.ToLower(m.MountPath)
 		for _, bad := range forbiddenMountSubstrings {
@@ -1003,7 +1007,7 @@ func auditMounts(containerName string, mounts []substrate.VolumeMount) error {
 			}
 		}
 	}
-	want := expectedContainerMounts[containerName]
+	want := expected[containerName]
 	if len(mounts) != len(want) {
 		return auditViolation(fmt.Sprintf("container %q must mount exactly %v (NT-10)", containerName, want))
 	}

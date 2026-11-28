@@ -271,6 +271,8 @@ type SessionSpec struct {
 	BrokerEndpoint   string
 	AllowedOrigins   []string
 	AllowedHosts     []string
+	// CapabilitySHA256 is the hex SHA-256 of the broker capability (never the capability itself).
+	CapabilitySHA256 string
 }
 
 // CompiledBrowser bundles all validated production resources for a workload's Browser Sandbox.
@@ -299,6 +301,21 @@ type CompiledBrowser struct {
 
 	SpecSHA256       string
 	LiveC08ProofNote string
+
+	// capability is the ADR-015 bearer capability for the broker pod. Unexported and behind a
+	// pointer so it is never serialized, hashed into SpecSHA256, or printed by fmt (%v / %+v show
+	// only the pointer address).
+	capability *brokerCapability
+}
+
+type brokerCapability struct{ value string }
+
+// Capability returns the broker capability generated for this compiled spec. It is a secret.
+func (c *CompiledBrowser) Capability() string {
+	if c == nil || c.capability == nil {
+		return ""
+	}
+	return c.capability.value
 }
 
 // BrowserStatus summarizes the observed state of a workload's production browser sandbox.
@@ -321,6 +338,8 @@ type BrowserClient interface {
 	ApplyBrowser(ctx context.Context, spec *CompiledBrowser) (BrowserStatus, error)
 	DeleteBrowser(ctx context.Context, ref backend.WorkloadRef) error
 	GetBrowserStatus(ctx context.Context, ref backend.WorkloadRef) (BrowserStatus, error)
+	// BrowserCDPURL returns the secret ADR-015 capability cdpUrl of the running broker.
+	BrowserCDPURL(ctx context.Context, ref backend.WorkloadRef) (string, error)
 }
 
 // ClientCall records an operation executed against FakeBrowserClient.
@@ -334,6 +353,7 @@ type ClientCall struct {
 type FakeBrowserClient struct {
 	mu        sync.RWMutex
 	specs     map[string]*CompiledBrowser
+	caps      map[string]string
 	status    map[string]BrowserStatus
 	calls     []ClientCall
 	ApplyErr  error
@@ -347,6 +367,7 @@ var _ BrowserClient = (*FakeBrowserClient)(nil)
 func NewFakeBrowserClient() *FakeBrowserClient {
 	return &FakeBrowserClient{
 		specs:  make(map[string]*CompiledBrowser),
+		caps:   make(map[string]string),
 		status: make(map[string]BrowserStatus),
 	}
 }
@@ -377,6 +398,9 @@ func (f *FakeBrowserClient) ApplyBrowser(ctx context.Context, spec *CompiledBrow
 	key := spec.Ref.Key()
 	f.calls = append(f.calls, ClientCall{Operation: "ApplyBrowser", Key: key, Topology: spec.Topology})
 	f.specs[key] = spec
+	if c := spec.Capability(); c != "" {
+		f.caps[key] = c
+	}
 	st := BrowserStatus{
 		Ref:                spec.Ref,
 		Enabled:            true,
@@ -409,6 +433,7 @@ func (f *FakeBrowserClient) DeleteBrowser(ctx context.Context, ref backend.Workl
 	f.calls = append(f.calls, ClientCall{Operation: "DeleteBrowser", Key: key})
 	delete(f.specs, key)
 	delete(f.status, key)
+	delete(f.caps, key)
 	return nil
 }
 
@@ -434,6 +459,19 @@ func (f *FakeBrowserClient) GetBrowserStatus(ctx context.Context, ref backend.Wo
 		)
 	}
 	return st, nil
+}
+
+// BrowserCDPURL returns the capability cdpUrl recorded at ApplyBrowser.
+func (f *FakeBrowserClient) BrowserCDPURL(ctx context.Context, ref backend.WorkloadRef) (string, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	spec, ok := f.specs[ref.Key()]
+	c := f.caps[ref.Key()]
+	if !ok || c == "" {
+		return "", backend.NewError(intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeNotFound,
+			"browser broker capability is not known for this workload", "reconcile the workload", nil)
+	}
+	return BuildCDPURL(BrokerCDPURLScheme, spec.Session.BrokerHost, c)
 }
 
 // Calls returns a copy of recorded operations.

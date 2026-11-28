@@ -22,16 +22,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
-	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/substrate"
 )
 
 func r3Compile(t *testing.T, pod bool) *CompiledBrowser {
 	t.Helper()
-	cfg := Config{BrokerImage: testBrokerImage}
-	if pod {
-		cfg.Topology = TopologyRuntimeClassPod
-		cfg.AtenetEgressRoutingAsserted = true
-	}
+	_ = pod // ADR-016.2: only the standalone gVisor Pod topology compiles.
+	cfg := Config{BrokerImage: testBrokerImage, Topology: TopologyRuntimeClassPod, AtenetEgressRoutingAsserted: true}
 	c, err := Compile(sampleBrowserIntent(true), cfg, backend.ApplyOptions{})
 	if err != nil {
 		t.Fatalf("compile: %v", err)
@@ -42,17 +38,10 @@ func r3Compile(t *testing.T, pod bool) *CompiledBrowser {
 // --- B1: no TCP DevTools listener anywhere ---
 
 func TestR3B1NoTCPDevToolsListenerConfigured(t *testing.T) {
-	for _, pod := range []bool{false, true} {
-		c := r3Compile(t, pod)
-		var cmd, args []string
-		var ports int
-		if pod {
-			ch := c.Pod.Spec.Containers[0]
-			cmd, args, ports = ch.Command, ch.Args, len(ch.Ports)
-		} else {
-			ch := c.ActorTemplate.Containers[0]
-			cmd, args, ports = ch.Command, ch.Args, len(ch.Ports)
-		}
+	{
+		c := r3Compile(t, true)
+		ch := c.Pod.Spec.Containers[0]
+		cmd, args, ports := ch.Command, ch.Args, len(ch.Ports)
 		if ports != 0 {
 			t.Fatalf("chromium declares container ports")
 		}
@@ -74,7 +63,7 @@ func TestR3B1NoTCPDevToolsListenerConfigured(t *testing.T) {
 
 	appendArgs := func(extra ...string) func(c *CompiledBrowser) {
 		return func(c *CompiledBrowser) {
-			c.ActorTemplate.Containers[0].Args = append(c.ActorTemplate.Containers[0].Args, extra...)
+			c.Pod.Spec.Containers[0].Args = append(c.Pod.Spec.Containers[0].Args, extra...)
 		}
 	}
 	cases := map[string]func(c *CompiledBrowser){
@@ -87,17 +76,17 @@ func TestR3B1NoTCPDevToolsListenerConfigured(t *testing.T) {
 		"--remote-debugging-socket-name=x":             appendArgs("--remote-debugging-socket-name=x"),
 		"duplicate --remote-debugging-pipe":            appendArgs("--remote-debugging-pipe"),
 		"missing --remote-debugging-pipe": func(c *CompiledBrowser) {
-			a := c.ActorTemplate.Containers[0].Args
-			c.ActorTemplate.Containers[0].Args = slices.DeleteFunc(slices.Clone(a), func(s string) bool { return s == "--remote-debugging-pipe" })
+			a := c.Pod.Spec.Containers[0].Args
+			c.Pod.Spec.Containers[0].Args = slices.DeleteFunc(slices.Clone(a), func(s string) bool { return s == "--remote-debugging-pipe" })
 		},
 		"direct headless-shell without pipe fds": func(c *CompiledBrowser) {
-			c.ActorTemplate.Containers[0].Command = []string{HeadlessShellBinary}
+			c.Pod.Spec.Containers[0].Command = []string{HeadlessShellBinary}
 		},
 		"launcher script with socat bridge": func(c *CompiledBrowser) {
-			c.ActorTemplate.Containers[0].Command = []string{"/bin/sh", "-c", ChromiumLauncherScript + "\nsocat TCP-LISTEN:9222,fork STDIO", ChromiumLauncherName}
+			c.Pod.Spec.Containers[0].Command = []string{"/bin/sh", "-c", ChromiumLauncherScript + "\nsocat TCP-LISTEN:9222,fork STDIO", ChromiumLauncherName}
 		},
 		"chromium declares port 9222": func(c *CompiledBrowser) {
-			c.ActorTemplate.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: RawCDPPort}}
+			c.Pod.Spec.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: RawCDPPort}}
 		},
 	}
 	for name, mut := range cases {
@@ -135,7 +124,7 @@ func TestR3B1LauncherScriptLiveFIFOs(t *testing.T) {
 	script = strings.ReplaceAll(script, HeadlessShellBinary, fake)
 	c := r3Compile(t, false)
 	cmd := exec.Command("/bin/sh", "-c", script, ChromiumLauncherName)
-	cmd.Args = append(cmd.Args, c.ActorTemplate.Containers[0].Args...)
+	cmd.Args = append(cmd.Args, c.Pod.Spec.Containers[0].Args...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -336,11 +325,8 @@ func TestR3PipeClientPersistentSessionAndContextScoping(t *testing.T) {
 // --- Broker TLS volume, broker volume isolation, image pins ---
 
 func TestR3BrokerTLSVolumeAndVolumeIsolation(t *testing.T) {
-	for _, pod := range []bool{false, true} {
-		c := r3Compile(t, pod)
-		if err := AuditCompiledBrowser(c); err != nil {
-			t.Fatalf("baseline audit: %v", err)
-		}
+	if err := AuditCompiledBrowser(r3Compile(t, true)); err != nil {
+		t.Fatalf("baseline audit: %v", err)
 	}
 	cases := map[string]func() *CompiledBrowser{
 		"pod broker mounts shared tmp (profile)": func() *CompiledBrowser {
@@ -349,31 +335,22 @@ func TestR3BrokerTLSVolumeAndVolumeIsolation(t *testing.T) {
 			b.VolumeMounts = append(b.VolumeMounts, corev1.VolumeMount{Name: TmpVolumeName, MountPath: TmpMountPath})
 			return c
 		},
-		"pod chromium mounts broker-tls": func() *CompiledBrowser {
+		// ADR-016.2: no projected/secret volume at all in the browser Pod.
+		"pod re-adds broker-tls projected volume and mount": func() *CompiledBrowser {
 			c := r3Compile(t, true)
-			ch := &c.Pod.Spec.Containers[0]
-			ch.VolumeMounts = append(ch.VolumeMounts, corev1.VolumeMount{Name: BrokerTLSVolumeName, MountPath: BrokerTLSMountPath, ReadOnly: true})
+			c.Pod.Spec.Volumes = append(c.Pod.Spec.Volumes, brokerTLSPodVolume())
+			b := &c.Pod.Spec.Containers[1]
+			b.VolumeMounts = append(b.VolumeMounts, corev1.VolumeMount{Name: BrokerTLSVolumeName, MountPath: BrokerTLSMountPath, ReadOnly: true})
 			return c
 		},
-		"pod broker-tls mounted read-write": func() *CompiledBrowser {
+		"pod adds Secret volume": func() *CompiledBrowser {
 			c := r3Compile(t, true)
-			c.Pod.Spec.Containers[1].VolumeMounts[1].ReadOnly = false
+			c.Pod.Spec.Volumes = append(c.Pod.Spec.Volumes, corev1.Volume{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "x"}}})
 			return c
 		},
-		"pod broker-tls adds Secret source": func() *CompiledBrowser {
+		"pod cdp-pipe replaced by Secret": func() *CompiledBrowser {
 			c := r3Compile(t, true)
-			v := &c.Pod.Spec.Volumes[3]
-			v.Projected.Sources = append(v.Projected.Sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "agent-creds"}}})
-			return c
-		},
-		"pod broker-tls signer swapped": func() *CompiledBrowser {
-			c := r3Compile(t, true)
-			c.Pod.Spec.Volumes[3].Projected.Sources[0].PodCertificate.SignerName = "kubernetes.io/kube-apiserver-client"
-			return c
-		},
-		"pod broker-tls replaced by Secret volume": func() *CompiledBrowser {
-			c := r3Compile(t, true)
-			c.Pod.Spec.Volumes[3].VolumeSource = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "x"}}
+			c.Pod.Spec.Volumes[2].VolumeSource = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "x"}}
 			return c
 		},
 		"pod cdp-pipe on disk medium": func() *CompiledBrowser {
@@ -381,25 +358,9 @@ func TestR3BrokerTLSVolumeAndVolumeIsolation(t *testing.T) {
 			c.Pod.Spec.Volumes[2].EmptyDir.Medium = corev1.StorageMediumDefault
 			return c
 		},
-		"actor BrokerTLS missing": func() *CompiledBrowser {
-			c := r3Compile(t, false)
-			c.ActorTemplate.BrokerTLS = nil
-			return c
-		},
-		"actor BrokerTLS trust signer swapped": func() *CompiledBrowser {
-			c := r3Compile(t, false)
-			c.ActorTemplate.BrokerTLS.TrustSignerName = "evil.example/any"
-			return c
-		},
-		"actor broker mounts tmp": func() *CompiledBrowser {
-			c := r3Compile(t, false)
-			b := &c.ActorTemplate.Containers[1]
-			b.VolumeMounts = append(b.VolumeMounts, substrate.VolumeMount{Name: TmpVolumeName, MountPath: TmpMountPath})
-			return c
-		},
-		"actor chromium missing cdp-pipe mount": func() *CompiledBrowser {
-			c := r3Compile(t, false)
-			c.ActorTemplate.Containers[0].VolumeMounts = c.ActorTemplate.Containers[0].VolumeMounts[:2]
+		"pod chromium missing cdp-pipe mount": func() *CompiledBrowser {
+			c := r3Compile(t, true)
+			c.Pod.Spec.Containers[0].VolumeMounts = c.Pod.Spec.Containers[0].VolumeMounts[:2]
 			return c
 		},
 	}
@@ -416,13 +377,13 @@ func TestR3ImagePins(t *testing.T) {
 	attacker := "ghcr.io/attacker/chromedp/headless-shell@sha256:" + strings.Repeat("a", 64)
 	t.Run("audit rejects non-pinned chromium image", func(t *testing.T) {
 		c := r3Compile(t, false)
-		c.ActorTemplate.Containers[0].Image = attacker
+		c.Pod.Spec.Containers[0].Image = attacker
 		if AuditCompiledBrowser(c) == nil {
 			t.Fatal("expected rejection")
 		}
 	})
 	t.Run("compile rejects non-pinned chromium image", func(t *testing.T) {
-		if _, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage, ChromiumImage: attacker}, backend.ApplyOptions{}); err == nil {
+		if _, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: testBrokerImage, AtenetEgressRoutingAsserted: true, ChromiumImage: attacker}, backend.ApplyOptions{}); err == nil {
 			t.Fatal("expected rejection")
 		}
 	})
@@ -434,7 +395,7 @@ func TestR3ImagePins(t *testing.T) {
 		"uppercase hex digest": BrokerImageRepository + "@sha256:" + strings.Repeat("B", 64),
 	} {
 		t.Run("broker image "+name, func(t *testing.T) {
-			if _, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: img}, backend.ApplyOptions{}); err == nil {
+			if _, err := Compile(sampleBrowserIntent(true), Config{BrokerImage: img, AtenetEgressRoutingAsserted: true}, backend.ApplyOptions{}); err == nil {
 				t.Fatalf("expected compile rejection for %q", img)
 			}
 			c := r3Compile(t, true)

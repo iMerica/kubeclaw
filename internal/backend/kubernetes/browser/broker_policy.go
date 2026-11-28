@@ -2,9 +2,11 @@ package browser
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -134,6 +136,11 @@ type SessionAuth struct {
 
 	// TokenExpiresAt optionally bounds BearerToken validity (zero means caller manages short TTL externally).
 	TokenExpiresAt time.Time
+
+	// CapabilitySHA256 is the lowercase hex SHA-256 of the ADR-015 capability carried in the
+	// cdpUrl path (/s/<capability>/). When set, every request must present the capability; an
+	// mTLS SPIFFE identity, if presented and configured, is checked as well.
+	CapabilitySHA256 string
 }
 
 // BrokerPolicy configures fail-closed authentication, Host/Origin validation, URL scheme/SSRF
@@ -160,6 +167,8 @@ type AuthInput struct {
 	Authorization    string
 	PeerCertificates []*x509.Certificate
 	PeerSPIFFEID     string // Optional pre-extracted SPIFFE ID for unit tests.
+	// Capability is the /s/<capability>/ path segment, stripped from the path before routing.
+	Capability string
 }
 
 // HTTPRequestInfo describes an incoming HTTP or WebSocket upgrade request to the CDP Broker.
@@ -203,7 +212,18 @@ func RequestInfoFromHTTP(r *http.Request) (HTTPRequestInfo, string, error) {
 		Upgrade:     r.Header.Values("Upgrade"),
 		Connection:  r.Header.Values("Connection"),
 	}
-	var err error
+	if info.EscapedPath != info.Path && strings.HasPrefix(info.Path, CapabilityPathPrefix) {
+		// Never decode-and-strip: a percent-encoded capability path is rejected without echo.
+		return HTTPRequestInfo{}, "", fmt.Errorf("%w: percent-encoded request paths are forbidden", ErrBrokerPolicyDenied)
+	}
+	capability, rest, present, err := splitCapabilityPath(info.Path)
+	if err != nil {
+		return HTTPRequestInfo{}, "", err
+	}
+	if present {
+		info.Auth.Capability = capability
+		info.Path, info.EscapedPath = rest, rest
+	}
 	if info.Origin, err = single("Origin"); err != nil {
 		return HTTPRequestInfo{}, "", err
 	}
@@ -255,13 +275,21 @@ type BrokerEvaluator struct {
 	blockedHosts   map[string]struct{}
 	resolver       HostResolver
 	now            func() time.Time
+	capDigest      []byte
 }
 
 // NewBrokerEvaluator validates policy fail-closed and constructs a BrokerEvaluator.
 func NewBrokerEvaluator(policy BrokerPolicy) (*BrokerEvaluator, error) {
 	hasSPIFFE := strings.TrimSpace(policy.Auth.AllowedSPIFFEID) != ""
 	hasBearer := strings.TrimSpace(policy.Auth.BearerToken) != ""
-	if !hasSPIFFE && !hasBearer {
+	var capDigest []byte
+	if policy.Auth.CapabilitySHA256 != "" {
+		if !capabilityDigestRegex.MatchString(policy.Auth.CapabilitySHA256) {
+			return nil, policyConfigError("capability digest must be 64 lowercase hex characters", "pass --capability-sha256=<sha256 hex>")
+		}
+		capDigest, _ = hex.DecodeString(policy.Auth.CapabilitySHA256)
+	}
+	if !hasSPIFFE && !hasBearer && capDigest == nil {
 		return nil, backend.NewError(
 			intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
 			"cdp broker requires per-session SPIFFE mTLS identity or short-lived bearer token (fail-closed auth)",
@@ -336,6 +364,7 @@ func NewBrokerEvaluator(policy BrokerPolicy) (*BrokerEvaluator, error) {
 		blockedHosts:   blockedHostSet,
 		resolver:       resolver,
 		now:            nowFn,
+		capDigest:      capDigest,
 	}, nil
 }
 
@@ -380,11 +409,33 @@ func canonicalOrigin(raw string) (string, error) {
 // Returns ErrBrokerUnauthorized (401) for missing/malformed/expired/invalid credentials and
 // ErrBrokerForbidden (403) when a valid SPIFFE identity belongs to a different session/tenant.
 func (e *BrokerEvaluator) ValidateAuth(in AuthInput) error {
-	// 1. Check SPIFFE mTLS identity if presented.
 	presentedSPIFFE, spiffePresent, err := extractSPIFFEID(in)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrBrokerUnauthorized, err)
 	}
+
+	// 0. ADR-015 capability URL. Constant-time on the SHA-256 so length is not leaked either.
+	if e.capDigest != nil {
+		if in.Capability == "" {
+			return fmt.Errorf("%w: missing broker capability", ErrBrokerUnauthorized)
+		}
+		d := sha256.Sum256([]byte(in.Capability))
+		if subtle.ConstantTimeCompare(d[:], e.capDigest) != 1 {
+			return fmt.Errorf("%w: invalid broker capability", ErrBrokerUnauthorized)
+		}
+		if spiffePresent && strings.TrimSpace(e.policy.Auth.AllowedSPIFFEID) != "" {
+			if validateSPIFFEID(presentedSPIFFE) != nil ||
+				subtle.ConstantTimeCompare([]byte(presentedSPIFFE), []byte(e.policy.Auth.AllowedSPIFFEID)) != 1 {
+				return fmt.Errorf("%w: peer SPIFFE ID does not match owning session", ErrBrokerForbidden)
+			}
+		}
+		return nil
+	}
+	if in.Capability != "" {
+		return fmt.Errorf("%w: capability auth not enabled for session", ErrBrokerUnauthorized)
+	}
+
+	// 1. Check SPIFFE mTLS identity if presented.
 	if spiffePresent {
 		if strings.TrimSpace(e.policy.Auth.AllowedSPIFFEID) == "" {
 			return fmt.Errorf("%w: mTLS SPIFFE auth not enabled for session", ErrBrokerForbidden)

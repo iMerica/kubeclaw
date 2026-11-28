@@ -124,7 +124,7 @@ func Compile(desired *intent.OpenClawIntent, cfg Config, opts backend.ApplyOptio
 	serviceNS := browserServiceNamespace(normCfg, rawNS, tenant)
 	serviceName := hashedDNSLabel("kc-browser-"+workloadLabel, rawNS+"/"+desired.Name+"/browser", 63)
 	brokerHost := fmt.Sprintf("%s.%s.svc.cluster.local:%d", serviceName, serviceNS, BrokerPort)
-	brokerEndpoint := fmt.Sprintf("https://%s", brokerHost)
+	brokerEndpoint := fmt.Sprintf("%s://%s", BrokerCDPURLScheme, brokerHost)
 	userDataDir := fmt.Sprintf("%s/chrome-session-%s", TmpMountPath, sessionHash(sessionID))
 	browserContextID := "bc-" + sessionHash(sessionID)
 
@@ -196,6 +196,15 @@ func Compile(desired *intent.OpenClawIntent, cfg Config, opts backend.ApplyOptio
 	}
 	if compiled.Pod != nil {
 		compiled.Pod.Annotations[AnnotationBrowserDigest] = digest
+		// The capability is generated per compile and excluded from SpecSHA256 so the spec identity
+		// is stable; the live client keeps the running pod's capability when the digest matches.
+		capability, capDigest, err := GenerateCapability()
+		if err != nil {
+			return nil, err
+		}
+		compiled.capability = &brokerCapability{value: capability}
+		compiled.Session.CapabilitySHA256 = capDigest
+		setBrokerCapabilityDigest(compiled.Pod, capDigest)
 	}
 
 	if err := AuditCompiledBrowser(compiled); err != nil {
@@ -447,6 +456,7 @@ func compilePodTopology(
 	dshmLimit := resource.MustParse(DevShmSizeLimit)
 	tmpLimit := resource.MustParse(TmpSizeLimit)
 	pipeLimit := resource.MustParse(CDPPipeSizeLimit)
+	brokerMemLimit := resource.MustParse(BrokerMemoryLimit)
 
 	pod := &corev1.Pod{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
@@ -519,9 +529,9 @@ func compilePodTopology(
 						},
 					},
 					SecurityContext: containerSC.DeepCopy(),
+					// ADR-016.2: FIFOs only. No TLS/Secret/projected mount; auth is the ADR-015 capability.
 					VolumeMounts: []corev1.VolumeMount{
 						{Name: CDPPipeVolumeName, MountPath: CDPPipeMountPath},
-						{Name: BrokerTLSVolumeName, MountPath: BrokerTLSMountPath, ReadOnly: true},
 					},
 					Resources: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{
@@ -530,7 +540,7 @@ func compilePodTopology(
 						},
 						Limits: corev1.ResourceList{
 							corev1.ResourceCPU:    resource.MustParse("250m"),
-							corev1.ResourceMemory: resource.MustParse("128Mi"),
+							corev1.ResourceMemory: brokerMemLimit,
 						},
 					},
 				},
@@ -562,13 +572,29 @@ func compilePodTopology(
 						},
 					},
 				},
-				brokerTLSPodVolume(),
 			},
 		},
 	}
 
 	compiled.ServiceAccount = sa
 	compiled.Pod = pod
+}
+
+// setBrokerCapabilityDigest replaces (or adds) the single --capability-sha256 broker arg.
+func setBrokerCapabilityDigest(pod *corev1.Pod, digest string) {
+	for i := range pod.Spec.Containers {
+		c := &pod.Spec.Containers[i]
+		if c.Name != BrokerContainerName {
+			continue
+		}
+		args := c.Args[:0:0]
+		for _, a := range c.Args {
+			if !strings.HasPrefix(a, "--capability-sha256=") {
+				args = append(args, a)
+			}
+		}
+		c.Args = append(args, "--capability-sha256="+digest)
+	}
 }
 
 func buildChromiumArgs(userDataDir string) []string {
@@ -934,7 +960,7 @@ func buildWorkerPoolEgressNetworkPolicy(
 
 func normalizeTopologyDefault(t Topology) Topology {
 	if strings.TrimSpace(string(t)) == "" {
-		return TopologySubstrateActor
+		return TopologyRuntimeClassPod
 	}
 	return t
 }
@@ -945,23 +971,14 @@ func normalizeAndValidateConfig(cfg Config) (Config, error) {
 
 	switch out.Topology {
 	case TopologySubstrateActor:
-		if strings.TrimSpace(out.SandboxClass) == "" {
-			out.SandboxClass = GVisorSandboxClass
-		}
-		if out.SandboxClass != GVisorSandboxClass {
-			return Config{}, backend.NewError(
-				intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeCapabilityUnsupported,
-				fmt.Sprintf("browser sandbox class %q is forbidden (only %q allowed, never runc)", out.SandboxClass, GVisorSandboxClass),
-				"use gvisor sandbox class or disable tools.browser",
-				nil,
-			)
-		}
-		if strings.TrimSpace(out.WorkerImage) == "" {
-			out.WorkerImage = PinnedWorkerImage
-		}
-		if err := bootstrap.ValidateImageReference(out.WorkerImage, true); err != nil {
-			return Config{}, err
-		}
+		// ADR-016.2: ateapi v1.0.1 ActorTemplates cannot set runAsUser/runAsGroup, readOnlyRootFilesystem,
+		// seccomp or Memory emptyDir volumes, so the browser contract (F8, B3) cannot be expressed.
+		return Config{}, backend.NewError(
+			intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeCapabilityUnsupported,
+			"substrate-actor browser topology is unsupported on Agent Substrate v1.0.1 (no runAsUser or Memory emptyDir, ADR-016.2)",
+			"use the default runtimeclass-pod topology (standalone gVisor Pod)",
+			nil,
+		)
 	case TopologyRuntimeClassPod:
 		// Alternative RuntimeClass:gvisor Pod topology is permitted ONLY if atenet-egress routing is asserted.
 		if !out.AtenetEgressRoutingAsserted {

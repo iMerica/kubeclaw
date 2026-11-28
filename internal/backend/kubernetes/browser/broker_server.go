@@ -125,6 +125,7 @@ func NewCDPBroker(cfg BrokerServerConfig) (*CDPBroker, error) {
 	usedDirs := make(map[string]string, len(cfg.Sessions))
 	usedSPIFFE := make(map[string]string, len(cfg.Sessions))
 	usedTokens := make(map[string]string, len(cfg.Sessions))
+	usedCaps := make(map[string]string, len(cfg.Sessions))
 	for _, sp := range cfg.Sessions {
 		if err := validateSessionID(sp.SessionID); err != nil {
 			return nil, err
@@ -153,6 +154,13 @@ func NewCDPBroker(cfg BrokerServerConfig) (*CDPBroker, error) {
 				return nil, auditViolation(fmt.Sprintf("bearer token shared between sessions %q and %q", owner, sp.SessionID))
 			}
 			usedTokens[tok] = sp.SessionID
+		}
+
+		if c := sp.Auth.CapabilitySHA256; c != "" {
+			if owner, dup := usedCaps[c]; dup {
+				return nil, auditViolation(fmt.Sprintf("capability shared between sessions %q and %q", owner, sp.SessionID))
+			}
+			usedCaps[c] = sp.SessionID
 		}
 
 		if strings.TrimSpace(sp.UserDataDir) != "" {
@@ -211,6 +219,7 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bc := sess.policy.BrowserContextID
+	dbg := debuggerURLBuilder(r, info.Auth.Capability)
 
 	switch d.route {
 	case routeVersion:
@@ -219,7 +228,7 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": msgUpstreamUnavailable})
 			return
 		}
-		ver.WebSocketDebuggerURL = brokerDebuggerURL(r.Host, "browser", "browser")
+		ver.WebSocketDebuggerURL = dbg("browser", "browser")
 		writeJSON(w, http.StatusOK, ver)
 
 	case routeList:
@@ -233,7 +242,7 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if t.BrowserContextID != bc || !isSafeTargetID(t.ID) {
 				continue
 			}
-			t.WebSocketDebuggerURL = brokerDebuggerURL(r.Host, "page", t.ID)
+			t.WebSocketDebuggerURL = dbg("page", t.ID)
 			out = append(out, t)
 		}
 		writeJSON(w, http.StatusOK, out)
@@ -249,7 +258,7 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": msgUpstreamUnavailable})
 			return
 		}
-		t.WebSocketDebuggerURL = brokerDebuggerURL(r.Host, "page", t.ID)
+		t.WebSocketDebuggerURL = dbg("page", t.ID)
 		writeJSON(w, http.StatusOK, t)
 
 	case routeActivate, routeClose:
@@ -374,10 +383,22 @@ func (b *CDPBroker) authenticateSession(requestedSession string, authIn AuthInpu
 	return nil, httpStatusForPolicyError(lastErr), lastErr
 }
 
-// brokerDebuggerURL builds the only DevTools URL clients ever see: the authenticated :9443 broker.
-// Chromium has no TCP DevTools listener, so there is no upstream URL to scrub.
-func brokerDebuggerURL(brokerHost, kind, id string) string {
-	return (&url.URL{Scheme: "wss", Host: brokerHost, Path: "/devtools/" + kind + "/" + id}).String()
+// debuggerURLBuilder returns a builder for the only DevTools URLs clients ever see: the
+// authenticated :9443 broker (ws over plain HTTP, wss over TLS), carrying the caller's validated
+// capability prefix so the WebSocket is authenticated the same way. Chromium has no TCP DevTools
+// listener, so there is no upstream URL to scrub.
+func debuggerURLBuilder(r *http.Request, capability string) func(kind, id string) string {
+	scheme := "ws"
+	if r.TLS != nil {
+		scheme = "wss"
+	}
+	prefix := ""
+	if capability != "" {
+		prefix = CapabilityPathPrefix + capability
+	}
+	return func(kind, id string) string {
+		return (&url.URL{Scheme: scheme, Host: r.Host, Path: prefix + "/devtools/" + kind + "/" + id}).String()
+	}
 }
 
 func httpStatusForPolicyError(err error) int {

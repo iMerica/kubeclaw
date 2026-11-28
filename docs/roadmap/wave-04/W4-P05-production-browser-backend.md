@@ -2,7 +2,7 @@
 id: "W4-P05"
 wave: 4
 title: "Production browser backend"
-status: "complete"
+status: "review"
 priority: "critical"
 dependencies:
   - "W4-P02"
@@ -220,3 +220,67 @@ Carried to W4-P10 (non-blocking):
 - TLS reload CA error path; WebSocket deadline in bearer mode without `TokenExpiresAt`.
 - CDP events are not forwarded (Puppeteer/Playwright compatibility); broker restart kills Chromium (fails closed).
 - PodCertificate/ClusterTrustBundle signers `kubeclaw.ai/browser-broker` and `kubeclaw.ai/session-identity` need issuers.
+
+## Revision 4 (W4-P10 blocker / ADR-016)
+
+Reopened for W4-P10 blockers B3 and F8, ADR-016.2 (standalone gVisor Pod) and the ADR-015 capability URL (W2-P06 Revision 2 removed `brokerAuth` from openclaw.json). Status: `review`.
+
+### Topology (ADR-016.2)
+
+- Default topology is now `runtimeclass-pod`. `substrate-actor` is refused by `New` and `Compile` with `ErrCapabilityUnsupported` (ateapi v1.0.1 has no `runAsUser` or Memory `emptyDir`). The Actor compile and audit code stays for the follow-up but is unreachable.
+- Pod: `runtimeClassName: gvisor`, pod and both containers `runAsUser`/`runAsGroup` 1000, `runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, `drop: [ALL]`, seccomp `RuntimeDefault`, `automountServiceAccountToken: false`, digest-pinned images. Volumes are exactly `dshm` (Memory 512Mi), `tmp` (256Mi) and `cdp-pipe` (Memory 1Mi). The `broker-tls` projected volume is gone (no issuer exists; no secret or projected mounts). The broker mounts only `cdp-pipe`. Because Chromium and the broker both run as 1000:1000, the launcher's 0600 FIFOs are openable by the broker (F8).
+- Preflight: `KubeRuntimeProbe` reads RuntimeClass `gvisor` (handler must be `runsc`) and the `ate-system/atenet-egress` Service. Missing RuntimeClass, a `runc` handler or missing atenet-egress fails closed before anything is created.
+- NetworkPolicy (unchanged shape): ingress only from the owning OpenClaw workload to TCP 9443; egress only to kube-dns and atenet-egress. The live client creates it before the Pod and deletes it after.
+
+### Live BrowserClient (`kube_client.go`)
+
+`KubeBrowserClient` (client-go): creates a kubeclaw-labelled namespace (refuses to adopt a foreign one), then ServiceAccount, NetworkPolicy, Service, Pod. An existing Pod is kept only when its spec digest matches and this process holds its capability; otherwise it is deleted and recreated (rotation). Delete removes Pod, Service, ServiceAccount, then NetworkPolicy by owner labels. Errors keep only the API reason.
+
+### Broker auth (ADR-015 capability URL)
+
+- `cdpUrl = http://<svc>.<ns>.svc.cluster.local:9443/s/<capability>/`. Capability: 32 random bytes, base64url (43 chars). `Compile` generates one per compile, outside `SpecSHA256`; the Pod carries only `--capability-sha256=<hex>`. The capability is held in an unexported pointer field (not serialized, not printed by fmt) and in the client's memory. It is never written to the API server or logged (the broker `http.Server` has a discard `ErrorLog`; errors never echo the path).
+- Broker: `RequestInfoFromHTTP` strips `/s/<cap>` before routing (percent-encoded capability paths rejected). `ValidateAuth` compares SHA-256 in constant time. If an mTLS client certificate is presented and `--allowed-spiffe-id` is configured, it is still checked. Bearer headers do not substitute for the capability. DevTools URLs returned to the client keep the prefix and use `ws://` over HTTP and `wss://` over TLS. `--tls-dir` is optional: with it the broker serves TLS 1.3 (`VerifyClientCertIfGiven` in capability mode, `RequireAndVerifyClientCert` otherwise); without it, plain HTTP is allowed only with a capability.
+- Rotation: one capability per broker Pod UID; Pod recreated (spec change, exit, controller restart) means a new capability.
+
+### What substrate / W4-P10 must wire
+
+1. Construct `browser.New(Config{Client: NewKubeBrowserClient(cs), RuntimeProbe: KubeRuntimeProbe{Client: cs}, AtenetEgressRoutingAsserted: true, BrokerImage: <pinned>, PodNamespacePrefix: ...})` and call `Ensure` before rendering openclaw.json.
+2. Call `(*Backend).BrowserCDPURL(ctx, ref)` and pass the result as `openclaw.RenderOptions.BrowserCDPURL`. Per ADR-016.4 the rendered openclaw.json reaches the OpenClaw Actor by mediated SPIFFE-authenticated fetch into tmpfs; never put it in a template, annotation, log or event.
+3. Re-render after every `Ensure` that recreated the Pod (the URL changes). An error from `BrowserCDPURL` means: reconcile again; do not reuse an old URL.
+4. Label the OpenClaw workload pods with `kubeclaw.ai/managed-by`, `LabelTenant`, `LabelWorkloadKey` so the ingress NetworkPolicy matches.
+
+### Carry-items
+
+| Item | Fix | Test |
+|---|---|---|
+| ExecuteCDP targetId assertion | `scopeTargetParam` requires `params.targetId == req.TargetID` before ownership check | `TestR4CarryItems/ExecuteCDP_rejects_*` |
+| O_NOFOLLOW + Fstat | `openFIFO` opens with `O_NOFOLLOW` and `Fstat`s the fd | `TestR4CarryItems/openFIFO_*` |
+| maxPipeFrameBytes vs memory | 64 MiB to 16 MiB; broker limit 128Mi to 256Mi (`BrokerMemoryLimit`) | `TestR4CompiledPodADR0162/F8_*` |
+
+### Finding -> fix -> test
+
+| # | Fix | Test (`revision4_test.go` unless noted) |
+|---|---|---|
+| B3 no live client | `KubeBrowserClient`, `KubeRuntimeProbe` | `TestR4KubeBrowserClientFakeClientset` (create order, no capability in any API object, no-op reapply, restart rotation, delete, foreign namespace, nil clientset, actor refused, API error not echoed), `TestR4LivePreflightFailsClosedWithoutRuntimeClass`, `live_kind_test.go` |
+| B3 actor volume types | Actor refused; Pod topology default | `TestCompileActorTopologyRefusedADR0162` (`browser_test.go`) |
+| F8 uid mismatch | Pod-level and container 1000:1000 | `TestR4CompiledPodADR0162` (root broker, uid 1001 chromium, runc, Secret mount, automount rejected) |
+| ADR-015 capability | Capability URL auth | `TestR4CapabilityURLAuth` (positive plus 12 negatives: missing, wrong, other valid, truncated, extended, no trailing path, root only, wrong segment, empty, traversal, percent-encoded, bearer substitution, capability to bearer session; bad digests; shared capability), `TestValidateFlagsFailClosed` (`cmd/cdp-broker`) |
+
+Existing tests: actor-specific cases removed from `TestNT10StaticAuditRejectsEveryForbiddenMutation`, `TestR2Finding5StaticAuditHardening` and the R3 tests; Chromium/broker/NetworkPolicy/Service mutations now run against the Pod. `TestR3BrokerTLSVolumeAndVolumeIsolation` now asserts that a re-added `broker-tls` projected volume or any Secret volume is rejected.
+
+### Verification (Revision 4)
+
+- `go build`, `go vet ./internal/backend/kubernetes/browser/...`: PASS; `gofmt -l`: clean
+- `go test -race -count=1 ./internal/backend/kubernetes/browser/...`: PASS (279 passing tests and subtests, 0 failures, 1 skip: the live test without `KUBECLAW_LIVE_KIND`)
+- `go test ./internal/conformance/...`: PASS; `go build ./test/e2e/production/`: PASS
+- Live `KUBECLAW_LIVE_KIND=1 go test -run TestLiveKind ./internal/backend/kubernetes/browser/` on `kind-substrate`: PASS. Probe: `runtimeClassPresent=false`, atenet-egress present. `Ensure` returned `CapabilityUnsupported`, and nothing was created.
+- Live runc diagnostic on kind (namespace `kc-e2e-browser-f8`, harness only, no runtimeClass): FIFOs created `prw------- 1000 1000`, and the peer container runs as uid 1000 (no EACCES, F8). Chromium then exited with `No usable sandbox!` under runc with RuntimeDefault seccomp. That is the expected result: without gVisor, Chromium will not start without `--no-sandbox`. Namespace deleted; `kubectl get ns | grep kc-e2e-browser` is empty.
+- Positive control (local Docker, runc, seccomp unconfined, not kind): pinned Chromium 159 with the launcher, and the linux `cdp-broker` binary, both as `--user 1000:1000 --read-only --cap-drop ALL`, sharing a tmpfs volume. `/s/<cap>/json/version` returned 200 (`Chrome/159.0.8154.13`, ws URL with prefix). No cap returned 401, a wrong cap 401, a bad Host 403. `PUT /json/new?https://example.com/` returned 200 in `bc-r4`. The broker logs contained the capability 0 times. B1 chain through the broker (`Runtime.evaluate` in the page): `fetch http://127.0.0.1:9222`, `http://localhost:9222`, `file:///run/kubeclaw/cdp/in` and `ws://127.0.0.1:9222` were all blocked. `Page.navigate` to `127.0.0.1:9222` was denied by broker SSRF policy. Chromium had no TCP listeners. Containers and volume removed.
+
+### Unresolved risks (Revision 4)
+
+- B1 rerun under runsc was not possible. kind-substrate has no RuntimeClass `gvisor`, and the node containerd has no runsc shim (gVisor exists only inside Substrate worker pods). Creating either is cluster-scoped and outside the allowed `kc-e2e-browser-*` namespaces. The live result is the fail-closed preflight. W4-P01/W4-P10 must install runsc plus a RuntimeClass on kind-substrate to run C-08 live.
+- Egress routing: atenet-egress is an mTLS CONNECT terminator that authenticates Actor SPIFFE certs. A standalone Pod has no such identity and Chromium has no proxy configured, so in practice browser egress is limited to DNS (fail closed, but browsing does not work). `KubeRuntimeProbe` only checks that the atenet-egress Service exists. Needed: a non-actor client identity for atenet-egress (Wave 5) or Cilium `toFQDNs`, plus `--proxy-server` in the audited Chromium args.
+- The capability crosses the pod network in cleartext (no PodCertificate issuer yet). Exposure is limited by the ingress NetworkPolicy and per-pod rotation. Pass `--tls-dir` once issuers exist (Wave 5).
+- The capability is lost on controller restart. The next `Ensure` recreates the broker Pod, which kills the browser session.
+- Still open: `PinnedBrokerImageDigest` and Dockerfile `GO_IMAGE` pins (C-10); CDP events not forwarded; issuers for the PodCertificate signers.

@@ -115,6 +115,14 @@ exec ` + HeadlessShellBinary + ` "$@"`
 	BrokerTLSCertFile = "tls.crt"
 	BrokerTLSCAFile   = "ca.crt"
 
+	// BrokerMemoryLimit bounds the broker container; it must stay well above maxPipeFrameBytes.
+	BrokerMemoryLimit = "256Mi"
+
+	// BrokerCDPURLScheme is the cdpUrl scheme for the production broker. The Pod has no TLS
+	// material (no PodCertificate issuer exists yet, ADR-016.2), so the capability crosses the pod
+	// network in cleartext, restricted by NetworkPolicy to the owning workload.
+	BrokerCDPURLScheme = "http"
+
 	// BrokerPort is the authenticated, policy-filtering CDP Broker listener port (ADR-012 / C-08).
 	BrokerPort int32 = 9443
 

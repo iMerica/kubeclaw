@@ -10,8 +10,11 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/browser"
 )
 
 func writeSelfSigned(t *testing.T, dir, cn string, mtime time.Time) {
@@ -67,5 +70,27 @@ func TestTLSReloaderFailsClosedWithoutMaterial(t *testing.T) {
 	r := &tlsReloader{certFile: filepath.Join(dir, "tls.crt"), keyFile: filepath.Join(dir, "tls.key"), caFile: filepath.Join(dir, "ca.crt")}
 	if _, err := r.current(); err == nil {
 		t.Fatal("expected error without TLS material")
+	}
+}
+
+func TestValidateFlagsFailClosed(t *testing.T) {
+	ok := browser.BrokerPolicy{SessionID: "s", BrowserContextID: "bc", AllowedHosts: []string{"h:9443"},
+		Auth: browser.SessionAuth{CapabilitySHA256: strings.Repeat("a", 64)}}
+	if err := validateFlags(true, 0, "", ok); err != nil {
+		t.Fatalf("capability over plain HTTP should be accepted: %v", err)
+	}
+	noCap := ok
+	noCap.Auth = browser.SessionAuth{AllowedSPIFFEID: "spiffe://x/y"}
+	if err := validateFlags(true, 0, "", noCap); err == nil {
+		t.Fatal("plain HTTP without capability accepted")
+	}
+	if err := validateFlags(true, 0, "/tls", noCap); err != nil {
+		t.Fatalf("mTLS SPIFFE mode refused: %v", err)
+	}
+	if err := validateFlags(false, 0, "", ok); err == nil {
+		t.Fatal("--require-auth=false accepted")
+	}
+	if err := validateFlags(true, 1, "", ok); err == nil {
+		t.Fatal("positional args accepted")
 	}
 }

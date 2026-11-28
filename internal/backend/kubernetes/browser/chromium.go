@@ -10,11 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
-// maxPipeFrameBytes bounds a single NUL-delimited frame read from Chromium (screenshots can be large).
-const maxPipeFrameBytes = 64 << 20
+// maxPipeFrameBytes bounds a single NUL-delimited frame read from Chromium (screenshots can be
+// large). It stays well under BrokerMemoryLimit so buffering plus JSON decoding of one maximal frame
+// cannot OOM the broker container (W4-P05 carry-item).
+const maxPipeFrameBytes = 16 << 20
 
 var errPipeClosed = errors.New("Chromium DevTools pipe closed")
 
@@ -80,12 +83,14 @@ func OpenChromiumPipe(ctx context.Context, dir string) (*Chromium, error) {
 	}
 	ch := make(chan opened, 1)
 	go func() {
-		w, err := os.OpenFile(in, os.O_WRONLY, 0)
+		// O_NOFOLLOW refuses a symlink swapped in after the Lstat check; Fstat on the opened fd
+		// proves the object actually opened is a FIFO (no TOCTOU between check and open).
+		w, err := openFIFO(in, os.O_WRONLY)
 		if err != nil {
 			ch <- opened{err: err}
 			return
 		}
-		r, err := os.OpenFile(out, os.O_RDONLY, 0)
+		r, err := openFIFO(out, os.O_RDONLY)
 		if err != nil {
 			_ = w.Close()
 			ch <- opened{err: err}
@@ -108,6 +113,19 @@ func OpenChromiumPipe(ctx context.Context, dir string) (*Chromium, error) {
 		}
 		return NewChromiumPipe(o.r, o.w), nil
 	}
+}
+
+func openFIFO(path string, flag int) (*os.File, error) {
+	f, err := os.OpenFile(path, flag|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+		_ = f.Close()
+		return nil, errors.New("DevTools pipe path is not a FIFO")
+	}
+	return f, nil
 }
 
 func isFIFO(path string) bool {
@@ -460,6 +478,11 @@ func (c *Chromium) ExecuteCDP(ctx context.Context, logical string, req CDPComman
 			return CDPCommandResponse{}, err
 		}
 	case scopeTargetParam:
+		// Defense in depth: the targetId Chromium acts on must be the routed, ownership-checked one.
+		p, err := decodeStrictJSONObject(params)
+		if err != nil || req.TargetID == "" || p["targetId"] != req.TargetID {
+			return CDPCommandResponse{}, ErrBrokerForbidden
+		}
 		if err := c.owns(ctx, logical, req.TargetID); err != nil {
 			return CDPCommandResponse{}, err
 		}

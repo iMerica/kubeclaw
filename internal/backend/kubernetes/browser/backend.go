@@ -63,7 +63,7 @@ func (b *Backend) Capabilities(ctx context.Context) (CapabilityReport, error) {
 
 	report := CapabilityReport{
 		Supported:              false,
-		PreferredTopology:      TopologySubstrateActor,
+		PreferredTopology:      TopologyRuntimeClassPod,
 		ActiveTopology:         b.cfg.Topology,
 		SandboxVerified:        false,
 		SeparateSandbox:        true,
@@ -317,4 +317,22 @@ func (b *Backend) Status(ctx context.Context, ref backend.WorkloadRef) (BrowserS
 		)
 	}
 	return b.client.GetBrowserStatus(ctx, ref)
+}
+
+// BrowserCDPURL returns the browser.cdpUrl that substrate / the W4-P10 composer renders into
+// openclaw.json (internal/openclaw RenderOptions.BrowserCDPURL) for ref:
+// http://<broker svc>.<ns>.svc.cluster.local:9443/s/<capability>/. The value is a secret: never log
+// it, and re-read it after every Ensure because the capability rotates when the broker Pod is
+// recreated. Fails closed when the browser is not running or the capability is unknown.
+func (b *Backend) BrowserCDPURL(ctx context.Context, ref backend.WorkloadRef) (string, error) {
+	if err := ref.Validate(); err != nil {
+		return "", err
+	}
+	if b.client == nil {
+		return "", backend.NewError(
+			intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeBackendUnavailable,
+			"browser client is not configured", "provide a BrowserClient in Config", nil,
+		)
+	}
+	return b.client.BrowserCDPURL(ctx, ref)
 }
