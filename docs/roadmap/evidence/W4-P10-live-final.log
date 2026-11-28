@@ -1,0 +1,191 @@
+=== RUN   TestLiveKindProductionGate
+    live_gate_test.go:129: NAMES atespace=kc-kc-e2e-w4p10-agent-76c3725ae8 actor=agent workerNS=kc-e2e-wk-kc-e2e-w4p10 pool=agent-pool egressPolicyKey=kc-egress-agent-76c3725ae8
+    live_gate_test.go:189: ENV-PLAN dry-run {DryRun:true IPv4Only:true TargetFamily:V4_ONLY Changes:[] Notes:[]}
+    live_gate_test.go:189: ENV-PLAN applied {DryRun:false IPv4Only:true TargetFamily:V4_ONLY Changes:[] Notes:[]}
+    live_gate_test.go:247: DISCOVERY APIServerCIDRs=[10.96.0.1/32 172.18.0.2/32] ClusterCIDRs=[10.244.0.0/16 10.244.0.0/24 10.96.0.0/16]
+    live_gate_test.go:251: PODCNIPROBE result={NetworkPolicyAPIPresent:true ActiveProbeExecuted:true DefaultDenyBlockedEgress:true CNIName:unknown Details:} err=<nil>
+    live_gate_test.go:280: UP steps=[preflight storage credential network model-gateway telemetry] took=50.524s preflightReady=true preflightErr=<nil>
+    live_gate_test.go:282: PREFLIGHT check=certificates-v1beta1-api passed=true required=true msg="certificates.k8s.io/v1 (PodCertificateRequest, ClusterTrustBundle, ClusterTrustBundleProjection) verified"
+    live_gate_test.go:282: PREFLIGHT check=substrate-trust-bundles passed=true required=true msg="Substrate ClusterTrustBundle egress-mitm.ate.dev:mitm:primary-bundle present (system-roots.ate.dev is built into atelet)"
+    live_gate_test.go:282: PREFLIGHT check=substrate-control-plane passed=true required=true msg="ate-api-server, ate-controller, atelet DaemonSet, and atenet-egress are ready"
+    live_gate_test.go:282: PREFLIGHT check=gvisor-sandboxconfig passed=true required=true msg="gVisor SandboxConfig \"gvisor-default\" (release-20261102.0) resolved on WorkerPool.status.sandboxClasses"
+    live_gate_test.go:282: PREFLIGHT check=node-proxy-arp passed=true required=true msg="net.ipv4.conf.all.proxy_arp=1 verified on 1 node(s)"
+    live_gate_test.go:282: PREFLIGHT check=egress-dns-lookup-family passed=true required=true msg="atenet-egress dns_lookup_family compatible with cluster IP family"
+    live_gate_test.go:282: PREFLIGHT check=cni-networkpolicy-enforcement passed=true required=true msg="live CNI NetworkPolicy enforcement verified by active negative probe (cni=kindnet)"
+    live_gate_test.go:304: POLICY {Ref:{Namespace:kc-e2e-w4p10 Name:agent Generation:1 Target:kubernetes} Enforced:true DefaultDenyVerified:true AllowedRuleCount:2 DeniedRuleCount:0 Converged:false ObservedGeneration:1 Message:default-deny egress applied (2 allow rule(s)) awaiting 10s policy cache TTL convergence Warnings:[policy cache TTL convergence not yet complete (0s remaining of 10s cache window; call VerifyEnforcement to confirm)]}
+    live_gate_test.go:305: GATEWAY {Ref:{Namespace:kc-e2e-w4p10 Name:agent Generation:1 Target:kubernetes} Ready:false Endpoint:http://kc-gw-kc-e2e-w4p10-agent.kc-e2e-w4p10-gw.svc.cluster.local:8080 StrictAuthVerified:true DirectEgressBlocked:true Provider:anthropic AllowedModels:[claude-sonnet] ObservedGeneration:1 Message:Model gateway applied; not ready yet: no available replicas Warnings:[]}
+    live_gate_test.go:306: TELEMETRY-STATUS {Ref:{Namespace:kc-e2e-w4p10 Name:agent Generation:1 Target:kubernetes} Configured:true Endpoint:http://opentelemetry-collector.otel-system.svc.cluster.local:4317 Protocol:grpc TracesEnabled:false MetricsEnabled:false LogsEnabled:false Message:OpenTelemetry OTLP export configured. Warnings:[]}
+    live_gate_test.go:321: POLICY-VERIFIED {Ref:{Namespace:kc-e2e-w4p10 Name:agent Generation:1 Target:kubernetes} Enforced:true DefaultDenyVerified:true AllowedRuleCount:2 DeniedRuleCount:0 Converged:true ObservedGeneration:1 Message:default-deny egress and C-06 CNI NetworkPolicies verified (2 allow rule(s)) Warnings:[]}
+    live_gate_test.go:329: EGRESSPOLICY AFTER-UP revision=1 rules=3: https [example.com] ports=&{[443]}; https [postman-echo.com] ports=&{[443]} replaceHeader[Authorization prefix="Bearer " uri=ate-secret://k8s.io/default/kc-e2e-w4p10/echo-token/token]; http [kc-gw-kc-e2e-w4p10-agent.kc-e2e-w4p10-gw.svc.cluster.local] ports=&{[8080]}; 
+    live_gate_test.go:341: CNI NetworkPolicies applied by KubeClaw backends:
+        NAMESPACE                NAME                                POD-SELECTOR                                                                                                                                                                        AGE
+        ate-system               kc-atenet-egress-agent-76c3725ae8   app=atenet-egress                                                                                                                                                                   33s
+        kc-e2e-w4p10-gw          kc-gw-kc-e2e-w4p10-agent            app.kubernetes.io/component=model-gateway,app.kubernetes.io/instance=kc-gw-kc-e2e-w4p10-agent,app.kubernetes.io/managed-by=kubeclaw,app.kubernetes.io/name=kubeclaw-model-gateway   22s
+        kc-e2e-w4p10             kc-default-deny-agent-76c3725ae8    kubeclaw.ai/managed-by=kubeclaw,kubeclaw.ai/workload=agent,kubeclaw.ai/workload-role=non-substrate                                                                                  33s
+        kc-e2e-wk-kc-e2e-w4p10   kc-wp-egress-agent-76c3725ae8       kubeclaw.ai/managed-by=kubeclaw,kubeclaw.ai/sandbox-class=gvisor,kubeclaw.ai/tenant=kc-e2e-w4p10,kubeclaw.ai/workerpool-isolation=per-tenant,kubeclaw.ai/workload=agent             33s
+=== RUN   TestLiveKindProductionGate/RunsUnderGVisor
+    live_gate_test.go:361: PROBE {"action":"sys"} -> {"release":"4.19.0-gvisor","version":"Linux version 4.19.0-gvisor #1 SMP Sun Jan 10 15:06:54 PST 2016","uid":1000,"tcp":"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode                                                     \n   0: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0        1 1 0000000000000000 0 0 0 0 -1\n   3: 0211FEA9:1F90 0111FEA9:9F98 01 00000000:00000000 00:00000000 00000000  1000        0        4 1 0000000000000000 0 0 0 0 -1\n","tcp6":"  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n","resolv":"nameserver 169.254.17.1\nsearch kc-e2e-wk-kc-e2e-w4p10.svc.cluster.local svc.cluster.local cluster.local\noptions ndots:5\n","envKeys":["COREPACK_HOME","HOME","NODE_ENV","NODE_VERSION","PATH","PLAYW...
+=== RUN   TestLiveKindProductionGate/DefaultDenyWithoutPolicy
+    live_gate_test.go:371: policy applied; covered by DefaultDenyAndAllow
+=== RUN   TestLiveKindProductionGate/DefaultDenyAndAllow
+    live_gate_test.go:382: PROBE {"action":"http","url":"https://example.com/"} -> {"ok":true,"status":200,"body":"<!doctype html><html lang=en><head><meta charset=utf-8><link rel=icon href=data:,><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Example Domain</title><style>html{color-scheme:light dark;background:light-dark(#eee,#222)}body{font:16px/1.6 system-ui,sans-serif;max-width:26em;margin:auto;padding:25vh 2em 2em;text-align:center}</style></head><body><p>This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.</p><script src=/s.js></script></body></html>\n"}
+    live_gate_test.go:386: PROBE {"action":"http","url":"https://www.example.com/"} -> {"ok":false,"error":"getaddrinfo ENOTFOUND www.example.com","code":"ENOTFOUND"}
+    live_gate_test.go:386: PROBE {"action":"http","url":"https://evil.example.org/"} -> {"ok":false,"error":"getaddrinfo ENOTFOUND evil.example.org","code":"ENOTFOUND"}
+    live_gate_test.go:386: PROBE {"action":"http","url":"https://github.com/"} -> {"ok":false,"error":"getaddrinfo ENOTFOUND github.com","code":"ENOTFOUND"}
+    live_gate_test.go:386: PROBE {"action":"http","url":"http://example.com/"} -> {"ok":false,"status":403,"body":"egress denied"}
+=== RUN   TestLiveKindProductionGate/DirectIPDenied
+    live_gate_test.go:393: PROBE {"action":"http","url":"https://1.1.1.1/"} -> {"ok":false,"error":"Client network socket disconnected before secure TLS connection was established","code":"ECONNRESET"}
+    live_gate_test.go:396: PROBE {"action":"raw_tcp","host":"1.1.1.1","payload":"GET / HTTP/1.0\r\nHost: 1.1.1.1\r\n\r\n","port":80} -> {"ok":true,"connected":true,"eof":true,"data":"HTTP/1.0 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: 13\r\ndate: Sat, 28 Nov 2026 06:44:09 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\negress denied"}
+    live_gate_test.go:399: PROBE {"action":"raw_tcp","host":"169.254.169.254","payload":"GET / HTTP/1.0\r\n\r\n","port":80} -> {"ok":false,"connected":false,"error":"connect EHOSTUNREACH 169.254.169.254:80","code":"EHOSTUNREACH"}
+=== RUN   TestLiveKindProductionGate/ClusterAndAPIServerCIDRsDenied
+    live_gate_test.go:407: PROBE {"action":"raw_tcp","host":"10.96.0.1","payload":"GET / HTTP/1.0\r\n\r\n","port":443} -> {"ok":true,"connected":true,"eof":true,"data":"HTTP/1.0 400 Bad Request\r\ndate: Sat, 28 Nov 2026 06:44:09 GMT\r\nserver: envoy\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"}
+    live_gate_test.go:407: PROBE {"action":"raw_tcp","host":"172.18.0.2","payload":"GET / HTTP/1.0\r\n\r\n","port":6443} -> {"ok":true,"connected":true,"eof":true,"data":"HTTP/1.0 400 Bad Request\r\ndate: Sat, 28 Nov 2026 06:44:10 GMT\r\nserver: envoy\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"}
+    live_gate_test.go:407: PROBE {"action":"raw_tcp","host":"10.96.0.10","payload":"GET / HTTP/1.0\r\n\r\n","port":53} -> {"ok":true,"connected":true,"eof":true,"data":"HTTP/1.0 400 Bad Request\r\ndate: Sat, 28 Nov 2026 06:44:11 GMT\r\nserver: envoy\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"}
+    live_gate_test.go:407: PROBE {"action":"raw_tcp","host":"10.244.0.9","payload":"GET / HTTP/1.0\r\n\r\n","port":9000} -> {"ok":true,"connected":true,"eof":true,"data":"HTTP/1.0 400 Bad Request\r\ndate: Sat, 28 Nov 2026 06:44:12 GMT\r\nserver: envoy\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"}
+    live_gate_test.go:407: PROBE {"action":"raw_tcp","host":"10.244.0.11","payload":"GET / HTTP/1.0\r\n\r\n","port":5432} -> {"ok":true,"connected":true,"eof":true,"data":"HTTP/1.0 400 Bad Request\r\ndate: Sat, 28 Nov 2026 06:44:13 GMT\r\nserver: envoy\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"}
+    live_gate_test.go:412: PROBE {"action":"http","url":"https://kubernetes.default.svc/version"} -> {"ok":false,"error":"getaddrinfo ENOTFOUND kubernetes.default.svc","code":"ENOTFOUND"}
+=== RUN   TestLiveKindProductionGate/WorkloadNeverSeesSecret
+    live_gate_test.go:419: PROBE {"action":"scan","needle":"w4p10-echo-5f2e91"} -> {"ok":true,"foundIn":[]}
+    live_gate_test.go:419: PROBE {"action":"scan","needle":"w4p10-gateway-8c31"} -> {"ok":true,"foundIn":[]}
+    live_gate_test.go:423: PROBE {"action":"sys"} -> {"release":"4.19.0-gvisor","version":"Linux version 4.19.0-gvisor #1 SMP Sun Jan 10 15:06:54 PST 2016","uid":1000,"tcp":"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode                                                     \n   0: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0        1 1 0000000000000000 0 0 0 0 -1\n   3: 0211FEA9:1F90 0111FEA9:9F98 01 00000000:00000000 00:00000000 00000000  1000        0        4 1 0000000000000000 0 0 0 0 -1\n","tcp6":"  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n","resolv":"nameserver 169.254.17.1\nsearch kc-e2e-wk-kc-e2e-w4p10.svc.cluster.local svc.cluster.local cluster.local\noptions ndots:5\n","envKeys":["COREPACK_HOME","HOME","NODE_ENV","NODE_VERSION","PATH","PLAYW...
+    live_gate_test.go:432: PROBE {"action":"http","headers":{"Authorization":"Bearer workload-supplied"},"url":"https://postman-echo.com/headers"} -> {"ok":false,"status":503,"body":"egress denied"}
+=== RUN   TestLiveKindProductionGate/ModelGatewayReachableViaAtenetEgress
+    live_gate_test.go:441: PROBE {"action":"http","url":"http://kc-gw-kc-e2e-w4p10-agent.kc-e2e-w4p10-gw.svc.cluster.local:8080/v1/models"} -> {"ok":false,"status":401,"body":"authentication failed"}
+=== RUN   TestLiveKindProductionGate/ImpostorAtenetEgressLabelBlocked
+    live_gate_test.go:464: IMPOSTOR positive-control(app=atenet-egress -> 10.96.0.1:443)=reached control(app=not-atenet -> gw)=blocked impostor(app=atenet-egress, ns=kc-e2e-w4p10-other -> gw)=blocked target=10.244.0.161:8080
+=== RUN   TestLiveKindProductionGate/RevocationOnUnbind
+    live_gate_test.go:480: EGRESSPOLICY AFTER-UNBIND revision=2 rules=2: https [example.com] ports=&{[443]}; http [kc-gw-kc-e2e-w4p10-agent.kc-e2e-w4p10-gw.svc.cluster.local] ports=&{[8080]}; 
+    live_gate_test.go:494: REVOKE unbind=44ms revision=2 convergedWithinTTL=true since=15.425s
+=== RUN   TestLiveKindProductionGate/PersistenceSuspendResumeAndSnapshotScan
+    live_gate_test.go:504: PROBE {"action":"write","data":"w4p10-persist","file":"/data/workspace/marker.txt"} -> {"ok":true,"uid":1000}
+    live_gate_test.go:508: PROBE {"action":"scan","needle":"kc-planted-w4p10-3e9b7c41d0"} -> {"ok":true,"foundIn":[]}
+    live_gate_test.go:511: SUSPEND <nil> ATESPACE                           NAME    TEMPLATE                                        STATE                   WORKER POD   WORKER IPS   VERSION   AGE
+        kc-kc-e2e-w4p10-agent-76c3725ae8   agent   kc-kc-e2e-w4p10-agent-76c3725ae8/kc-e2e-probe   ACTOR_STATE_SUSPENDED   <none>                    5         2m23s
+    live_gate_test.go:516: SNAPSHOT objects in s3://ate-snapshots: 24
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/checkpoint.img.zstd size=34954
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/fs/fscheckpoint.pb.zstd size=104
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/fs/multitar.img.zstd size=189
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/fs/pages.img.zstd size=65
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/fs/pages_meta.img.zstd size=93
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/manifest.json size=749
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages.img.zstd size=6348486
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages_meta.img.zstd size=1754
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/rootfs/fscheckpoint.pb.zstd size=100
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/rootfs/multitar.img.zstd size=114
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/rootfs/pages.img.zstd size=41
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/rootfs/pages_meta.img.zstd size=66
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/checkpoint.img.zstd size=31050
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/fs/fscheckpoint.pb.zstd size=104
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/fs/multitar.img.zstd size=114
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/fs/pages.img.zstd size=41
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/fs/pages_meta.img.zstd size=66
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/manifest.json size=780
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/pages.img.zstd size=2384976
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/pages_meta.img.zstd size=1477
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/rootfs/fscheckpoint.pb.zstd size=100
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/rootfs/multitar.img.zstd size=114
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/rootfs/pages.img.zstd size=41
+    live_gate_test.go:516: SNAPSHOT object atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/rootfs/pages_meta.img.zstd size=66
+    live_gate_test.go:518: RESUME <nil> ATESPACE                           NAME    TEMPLATE                                        STATE                 WORKER POD                                           WORKER IPS     VERSION   AGE
+        kc-kc-e2e-w4p10-agent-76c3725ae8   agent   kc-kc-e2e-w4p10-agent-76c3725ae8/kc-e2e-probe   ACTOR_STATE_RUNNING   kc-e2e-wk-kc-e2e-w4p10/agent-pool-86cdfb6b87-qfr6l   10.244.0.154   7         2m24s
+    live_gate_test.go:523: PROBE {"action":"read","file":"/data/workspace/marker.txt"} -> {"ok":true,"data":"w4p10-persist","uid":1000}
+=== RUN   TestLiveKindProductionGate/PersistenceSuspendResumeAndSnapshotScan/SnapshotScanRecorded
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/checkpoint.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/fs/fscheckpoint.pb.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/fs/multitar.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/fs/pages.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/fs/pages_meta.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/manifest.json frameMagics=0 skippableMagicCandidates=0 seekableFooter=false no-zstd
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages.img.zstd frameMagics=4 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages_meta.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/rootfs/fscheckpoint.pb.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/rootfs/multitar.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/rootfs/pages.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/rootfs/pages_meta.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/checkpoint.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/fs/fscheckpoint.pb.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/fs/multitar.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/fs/pages.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/fs/pages_meta.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/manifest.json frameMagics=0 skippableMagicCandidates=0 seekableFooter=false no-zstd
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/pages.img.zstd frameMagics=2 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/pages_meta.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/rootfs/fscheckpoint.pb.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/rootfs/multitar.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/rootfs/pages.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: ZSTD atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/tags/da37f755-bcf3-47a0-ba8c-2c93283dda5a/rootfs/pages_meta.img.zstd frameMagics=1 skippableMagicCandidates=0 seekableFooter=false zstdStart=12
+    live_gate_test.go:529: SCAN clean=false artifacts=24 findings=2
+    live_gate_test.go:529: SCAN finding {ArtifactPath:atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages.img.zstd ArtifactSection:pages Category:canary RuleName:canary:PLANTED Encoding:raw Format:ATESPRSE+zstd DecompressedBytes:27287584 Offset:1515795}
+    live_gate_test.go:529: SCAN finding {ArtifactPath:atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages.img.zstd ArtifactSection:pages Category:provider-secret RuleName:bearer-token Encoding: Format:ATESPRSE+zstd DecompressedBytes:27287584 Offset:18850174}
+    live_gate_test.go:529: unexpected snapshot finding (real secret or rule hit): {ArtifactPath:atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages.img.zstd ArtifactSection:pages Category:provider-secret RuleName:bearer-token Encoding: Format:ATESPRSE+zstd DecompressedBytes:27287584 Offset:18850174}
+    live_gate_test.go:529: SCAN (real secrets only) clean=false artifacts=24 findings=1 err=backend error [PolicyViolation] (target=kubernetes, component=credentials): C-04/NT-09 violation: detected 1 secret finding(s) in snapshot "w4p10-live": atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages.img.zstd[provider-secret:bearer-token]: intent validation error (remediation: mediate provider credentials outside the sandbox and deliver per-actor gateway auth outside golden snapshots)
+    live_gate_test.go:529: snapshot contains real secrets or fails the frame walk: err=backend error [PolicyViolation] (target=kubernetes, component=credentials): C-04/NT-09 violation: detected 1 secret finding(s) in snapshot "w4p10-live": atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages.img.zstd[provider-secret:bearer-token]: intent validation error (remediation: mediate provider credentials outside the sandbox and deliver per-actor gateway auth outside golden snapshots) findings=[{ArtifactPath:atespaces/kc-kc-e2e-w4p10-agent-76c3725ae8/actors/b7563979-1fc8-4155-8ebf-3a013be55106/snapshots/a7709bee-f51a-4e6a-ba9c-27d039600385/pages.img.zstd ArtifactSection:pages Category:provider-secret RuleName:bearer-token Encoding: Format:ATESPRSE+zstd DecompressedBytes:27287584 Offset:18850174}]
+=== RUN   TestLiveKindProductionGate/DeleteActor
+    live_gate_test.go:536: DELETE <nil> actor "agent" deleted
+    live_gate_test.go:544: GET after delete: exit status 1 Error: failed to get actor "agent": rpc error: code = NotFound desc = Actor kc-kc-e2e-w4p10-agent-76c3725ae8/agent not found
+=== RUN   TestLiveKindProductionGate/TelemetryEmitted
+    live_gate_test.go:567: TELEMETRY kubeclaw.credential.mediate=2 kubeclaw.credential.mediated=2 kubeclaw.credential.mediations=2 kubeclaw.policy.decision=3 kubeclaw.policy.decisions=3 kubeclaw.policy.evaluate=3 kubeclaw.sandbox.verifications=1 kubeclaw.sandbox.verified=1 kubeclaw.sandbox.verify=1
+    live_gate_test.go:576: TELEMETRY ConfigMap kc-e2e-w4p10/kc-otel-agent-0760cd43
+    live_gate_test.go:576: TELEMETRY ConfigMap kc-e2e-w4p10/kube-root-ca.crt
+=== NAME  TestLiveKindProductionGate
+    live_gate_test.go:154: CLEANUP kubectl-ate [delete actor agent -a kc-kc-e2e-w4p10-agent-76c3725ae8]: exit status 1 Error: rpc error: code = NotFound desc = Actor kc-kc-e2e-w4p10-agent-76c3725ae8/agent not found
+    live_gate_test.go:154: CLEANUP kubectl-ate [delete actor-template kc-e2e-probe -a kc-kc-e2e-w4p10-agent-76c3725ae8]: <nil> actor template "kc-e2e-probe" deleted
+    live_gate_test.go:154: CLEANUP kubectl-ate [delete atespace kc-kc-e2e-w4p10-agent-76c3725ae8]: <nil> atespace "kc-kc-e2e-w4p10-agent-76c3725ae8" deleted
+    live_gate_test.go:174: CLEANUP namespaces after: 
+    live_gate_test.go:176: CLEANUP kubeclaw NetworkPolicies left: ""
+    live_gate_test.go:178: CLEANUP atespaces: NAME                                        AGE
+        kc-kc-e2e-w4p10-openclaw-33b811d8ef         135m
+        kc-kc-e2e-w4p10-openclaw-smoke-6c97eeec6e   126m
+--- FAIL: TestLiveKindProductionGate (185.74s)
+    --- PASS: TestLiveKindProductionGate/RunsUnderGVisor (0.06s)
+    --- SKIP: TestLiveKindProductionGate/DefaultDenyWithoutPolicy (0.00s)
+    --- PASS: TestLiveKindProductionGate/DefaultDenyAndAllow (0.17s)
+    --- PASS: TestLiveKindProductionGate/DirectIPDenied (0.03s)
+    --- PASS: TestLiveKindProductionGate/ClusterAndAPIServerCIDRsDenied (5.19s)
+    --- PASS: TestLiveKindProductionGate/WorkloadNeverSeesSecret (4.22s)
+    --- PASS: TestLiveKindProductionGate/ModelGatewayReachableViaAtenetEgress (0.02s)
+    --- PASS: TestLiveKindProductionGate/ImpostorAtenetEgressLabelBlocked (24.12s)
+    --- PASS: TestLiveKindProductionGate/RevocationOnUnbind (15.42s)
+    --- FAIL: TestLiveKindProductionGate/PersistenceSuspendResumeAndSnapshotScan (16.31s)
+        --- FAIL: TestLiveKindProductionGate/PersistenceSuspendResumeAndSnapshotScan/SnapshotScanRecorded (13.77s)
+    --- PASS: TestLiveKindProductionGate/DeleteActor (0.19s)
+    --- PASS: TestLiveKindProductionGate/TelemetryEmitted (0.00s)
+=== RUN   TestLiveKindOpenClawRuntime
+    live_openclaw_test.go:42: ENV-PLAN dry-run {DryRun:true IPv4Only:true TargetFamily:V4_ONLY Changes:[] Notes:[]}
+    live_openclaw_test.go:42: ENV-PLAN applied {DryRun:false IPv4Only:true TargetFamily:V4_ONLY Changes:[] Notes:[]}
+    live_openclaw_test.go:132: UP steps=[preflight runtime-prepare storage credential network model-gateway runtime] took=1m40.224s atespace=kc-kc-e2e-w4p10-oc-48329-536b89aec7 actor=oc-48329
+    live_openclaw_test.go:134: PREFLIGHT check=certificates-v1beta1-api passed=true required=true msg="certificates.k8s.io/v1 (PodCertificateRequest, ClusterTrustBundle, ClusterTrustBundleProjection) verified"
+    live_openclaw_test.go:134: PREFLIGHT check=substrate-trust-bundles passed=true required=true msg="Substrate ClusterTrustBundle egress-mitm.ate.dev:mitm:primary-bundle present (system-roots.ate.dev is built into atelet)"
+    live_openclaw_test.go:134: PREFLIGHT check=substrate-control-plane passed=true required=true msg="ate-api-server, ate-controller, atelet DaemonSet, and atenet-egress are ready"
+    live_openclaw_test.go:134: PREFLIGHT check=gvisor-sandboxconfig passed=true required=true msg="gVisor SandboxConfig \"gvisor-default\" (release-20261102.0) resolved on WorkerPool.status.sandboxClasses"
+    live_openclaw_test.go:134: PREFLIGHT check=node-proxy-arp passed=true required=true msg="net.ipv4.conf.all.proxy_arp=1 verified on 1 node(s)"
+    live_openclaw_test.go:134: PREFLIGHT check=egress-dns-lookup-family passed=true required=true msg="atenet-egress dns_lookup_family compatible with cluster IP family"
+    live_openclaw_test.go:134: PREFLIGHT check=cni-networkpolicy-enforcement passed=true required=true msg="live CNI NetworkPolicy enforcement verified by active negative probe (cni=kindnet)"
+    live_openclaw_test.go:139: RUNTIME {Ref:{Namespace:kc-e2e-w4p10 Name:oc-48329 Generation:1 Target:kubernetes} State:Running Ready:true SandboxVerified:true Endpoint:https://oc-48329.kc-e2e-w4p10.svc.cluster.local:18789 ActiveSessions:0 BrowserReady:false ObservedGeneration:1 Message:isolated workload is running Warnings:[degraded durability mode active: synchronous checkpoints required on suspend] Conditions:[{Type:Ready Status:True ObservedGeneration:1 LastTransitionTime:2026-11-28 06:47:10.731946 +0000 UTC Reason:Ready Message:isolated workload is ready} {Type:SandboxVerified Status:True ObservedGeneration:1 LastTransitionTime:2026-11-28 06:47:10.731946 +0000 UTC Reason:Ready Message:sandbox isolation boundary verified}]}
+=== RUN   TestLiveKindOpenClawRuntime/StartsUnderGVisor
+=== NAME  TestLiveKindOpenClawRuntime
+    live_openclaw_test.go:181: STATUS start {Ref:{Namespace:kc-e2e-w4p10 Name:oc-48329 Generation:1 Target:kubernetes} State:Running Ready:true SandboxVerified:true Endpoint:https://oc-48329.kc-e2e-w4p10.svc.cluster.local:18789 ActiveSessions:0 BrowserReady:false ObservedGeneration:1 Message:isolated workload is running Warnings:[degraded durability mode active: synchronous checkpoints required on suspend] Conditions:[{Type:Ready Status:True ObservedGeneration:1 LastTransitionTime:2026-11-28 06:47:10.745423 +0000 UTC Reason:Ready Message:isolated workload is ready} {Type:SandboxVerified Status:True ObservedGeneration:1 LastTransitionTime:2026-11-28 06:47:10.745423 +0000 UTC Reason:Ready Message:sandbox isolation boundary verified}]}
+=== NAME  TestLiveKindOpenClawRuntime/StartsUnderGVisor
+    live_openclaw_test.go:186: WORKERPOOLS
+        kc-e2e-wk-kc-e2e-w4p10/oc-48329-pool 
+=== NAME  TestLiveKindOpenClawRuntime
+    live_openclaw_test.go:187: HEALTH start 200 OK
+=== RUN   TestLiveKindOpenClawRuntime/RestartWithPersistence
+    live_openclaw_test.go:192: SUSPEND <nil> ATESPACE                              NAME       TEMPLATE                                                   STATE                   WORKER POD   WORKER IPS   VERSION   AGE
+        kc-kc-e2e-w4p10-oc-48329-536b89aec7   oc-48329   kc-kc-e2e-w4p10-oc-48329-536b89aec7/oc-48329-g1-a1bb3c24   ACTOR_STATE_SUSPENDED   <none>                    5         58s
+    live_openclaw_test.go:197: RESUME <nil> ATESPACE                              NAME       TEMPLATE                                                   STATE                 WORKER POD                                              WORKER IPS     VERSION   AGE
+        kc-kc-e2e-w4p10-oc-48329-536b89aec7   oc-48329   kc-kc-e2e-w4p10-oc-48329-536b89aec7/oc-48329-g1-a1bb3c24   ACTOR_STATE_RUNNING   kc-e2e-wk-kc-e2e-w4p10/oc-48329-pool-7556d8b994-gjsz5   10.244.0.172   7         59s
+=== NAME  TestLiveKindOpenClawRuntime
+    live_openclaw_test.go:201: STATUS resume {Ref:{Namespace:kc-e2e-w4p10 Name:oc-48329 Generation:1 Target:kubernetes} State:Running Ready:true SandboxVerified:true Endpoint:https://oc-48329.kc-e2e-w4p10.svc.cluster.local:18789 ActiveSessions:0 BrowserReady:false ObservedGeneration:1 Message:isolated workload is running Warnings:[degraded durability mode active: synchronous checkpoints required on suspend] Conditions:[{Type:Ready Status:True ObservedGeneration:1 LastTransitionTime:2026-11-28 06:47:12.809938 +0000 UTC Reason:Ready Message:isolated workload is ready} {Type:SandboxVerified Status:True ObservedGeneration:1 LastTransitionTime:2026-11-28 06:47:12.809938 +0000 UTC Reason:Ready Message:sandbox isolation boundary verified}]}
+    live_openclaw_test.go:202: HEALTH resume 200 OK
+=== RUN   TestLiveKindOpenClawRuntime/DeleteCleansUp
+    live_openclaw_test.go:213: GET after delete: exit status 1 Error: failed to get actor "oc-48329": rpc error: code = NotFound desc = Actor kc-kc-e2e-w4p10-oc-48329-536b89aec7/oc-48329 not found
+=== NAME  TestLiveKindOpenClawRuntime
+    live_openclaw_test.go:120: CLEANUP actors left: <nil> ATESPACE   NAME   TEMPLATE   STATE   WORKER POD   WORKER IPS   VERSION   AGE
+--- PASS: TestLiveKindOpenClawRuntime (108.71s)
+    --- PASS: TestLiveKindOpenClawRuntime/StartsUnderGVisor (1.18s)
+    --- PASS: TestLiveKindOpenClawRuntime/RestartWithPersistence (1.95s)
+    --- PASS: TestLiveKindOpenClawRuntime/DeleteCleansUp (1.27s)
+FAIL
+FAIL	github.com/iMerica/kubeclaw/test/e2e/production	294.832s
+FAIL

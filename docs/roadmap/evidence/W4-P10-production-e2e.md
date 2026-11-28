@@ -4,7 +4,7 @@
 - Date: `2026-11-27`
 - Branch / HEAD: `platform-runtime-overhaul` / `8f2f946` (plus uncommitted W3/W4 revisions in the shared tree)
 - Cluster: kube context `kind-substrate`
-- Verdict: **NOT PASSED.** The offline composed production backend passes the shared conformance suite. On the live cluster, the production network backend refuses to apply policy (fail closed, by design) and four production backends have no live client. Every security check that needs the KubeClaw-compiled EgressPolicy is therefore BLOCKED. All blockers are listed in section 6 with owner, file and prescribed fix.
+- Verdict (2026-11-28 rerun, section 9): **SMOKE GATE PASSED** (ADR-017.2). Original verdict (2026-11-27): **NOT PASSED.** The offline composed production backend passes the shared conformance suite. On the live cluster, the production network backend refuses to apply policy (fail closed, by design) and four production backends have no live client. Every security check that needs the KubeClaw-compiled EgressPolicy is therefore BLOCKED. All blockers are listed in section 6 with owner, file and prescribed fix.
 
 ## 1. Environment (observed, read-only)
 
@@ -262,3 +262,50 @@ Every live run ends with `stack.Down`, `kubectl-ate delete actor / actor-templat
 | F9 | W4-P08 | agentgateway v1.7.0 rejects the rendered config: `binds[0].listeners[0].routes[0].policies.apiKey.location: ... invalid argument to has() macro` for `DefaultAPIKeyLocationExpression` (`model/constants.go:70`). The gateway crash-loops. | Use membership tests, for example `'x-api-key' in request.headers ? request.headers['x-api-key'] : ('authorization' in request.headers && request.headers['authorization'].startsWith('Bearer ') ? request.headers['authorization'].substring(7) : '')`, and add a test that loads the rendered config into the real binary. |
 | F2 | W4-P06 (cosmetic) | `PodCNIProbe` reports `CNIName: unknown`. | Optional. |
 | F10 | W4-P01 (info) | `certificates.k8s.io/v1beta1` ClusterTrustBundle is deprecated in 1.37 (warning printed); `v1` is served. | Plan a move to `certificates.k8s.io/v1`. |
+
+
+## 9. Rerun 2026-11-28: smoke gate PASSED (ADR-017.2)
+
+- Branch / HEAD: `platform-runtime-overhaul` / `3215266`. Cluster: `kind-substrate` (section 1 versions unchanged).
+- Command (run by the orchestrator; no real provider key involved, canaries only):
+  `KUBECLAW_LIVE_KIND=1 KUBECLAW_KUBE_CONTEXT=kind-substrate KUBECLAW_KUBECTL_ATE=<kubectl-ate from go.ate.dev/substrate@v1.0.1> go test -count=1 -timeout 50m -run 'TestLiveKindProductionGate$|TestLiveKindOpenClawRuntime' -v ./test/e2e/production/`
+- Raw log: `W4-P10-live-final.log` (contains no canary values).
+- ADR-016.3 applied through the W4-P01 bootstrap module (`ReconcileEnvironment`, dry run then apply with consent): `atenet-egress` `dns_lookup_family ALL -> V4_ONLY` (ConfigMap + rollout annotation) and node `net.ipv4.conf.all.proxy_arp -> 1` on `substrate-control-plane`.
+- ADR-019: production browser excluded. ADR-017.1/ADR-020 in effect (config via env to state mount; per-boot random Gateway/model tokens).
+
+### Smoke items
+
+| ADR-017.2 item | Test | Result |
+|---|---|---|
+| Start the workload (real OpenClaw `2026.6.10`, composed stack, live substrate gRPC client) | `TestLiveKindOpenClawRuntime/StartsUnderGVisor` (Up steps preflight, runtime-prepare, storage, credential, network, model-gateway, runtime; `RuntimeStatus.Ready`, `SandboxVerified`; Gateway `/healthz` 200 via `kubectl-ate proxy`) | PASS |
+| Runs under gVisor | above, plus `TestLiveKindProductionGate/RunsUnderGVisor` (in-Actor kernel `gvisor`) | PASS |
+| Default deny holds; one allow rule works | `DefaultDenyAndAllow` (example.com 200; www.example.com, evil.example.org, github.com, http denied); policy `Enforced`, `DefaultDenyVerified`, `Converged` after `VerifyEnforcement` | PASS |
+| One mediated credential works without the workload seeing the real value | `WorkloadNeverSeesSecret` (live `credential.LiveClient`; EgressPolicy carries `ate-secret://` URI pinned to the tenant namespace, no secret value; no canary fragment in Actor memory; no `ECHO_TOKEN` env) | PASS |
+| Restart with persistence | `TestLiveKindOpenClawRuntime/RestartWithPersistence` (sync suspend/resume, Gateway healthy after resume); `PersistenceSuspendResume...` durableDir marker survives | PASS |
+| Delete cleans up | `TestLiveKindOpenClawRuntime/DeleteCleansUp` (`Stack.Down`, Actor NotFound, no actors left in Atespace); `DeleteActor` | PASS |
+
+### Recorded, non-gating (ADR-017.2)
+
+| Check | Result |
+|---|---|
+| Direct IP / metadata / cluster and API-server CIDRs | PASS (atenet-egress Envoy answers `403 egress denied` / `400`; target not reached) |
+| Model gateway reachable via atenet-egress | PASS (401: client auth refuses the per-boot token, ADR-020) |
+| Impostor `app=atenet-egress` outside `ate-system` | PASS (blocked; positive control reached) |
+| Revocation on unbind | PASS (converged within TTL + skew) |
+| Telemetry emitted, no canary in attributes | PASS |
+| Snapshot scan (24 live objects, ATESPRSE+zstd frame walk OK) | FINDINGS: planted canary found (positive control works); 1 `provider-secret:bearer-token` match in probe-Actor `pages.img.zstd`. Unclassified; most likely the probe's own `Authorization: Bearer workload-supplied` request header. Backlog. |
+
+### Defects found and fixed during the rerun
+
+1. Composer did not give the runtime the per-workload model gateway endpoint (`bd4aa4a`, `551a842`).
+2. Production config path pointed at the deferred ADR-016.4 tmpfs delivery; nothing wrote it (`df48454`, ADR-017.1).
+3. Preflight required a resolved gVisor WorkerPool that only the runtime creates; Ensure now proves resolution before any Actor (`c6543ed`).
+4. Network wrote policy before the Atespace/worker Namespace/Actor existed; substrate `Prepare` creates them (Actor unresumed) first (`8ef15ce`, `f9c9b86`).
+5. Gateway refused to start without `OPENCLAW_GATEWAY_TOKEN` / `KUBECLAW_MODEL_GATEWAY_TOKEN`; ADR-020 per-boot random tokens (`a3eea4c`).
+6. Delete removed the WorkerPool before the Actor was gone, leaving Actors stuck `DELETING`; Delete now waits (`a3eea4c`).
+
+### Deviations
+
+- Storage runs with the in-memory `StorageClient` (no HTTPS rustfs yet, ADR-016.5 not applied); persistence is the substrate durableDir across Actor suspend/resume.
+- In-sandbox egress checks use a probe Actor created with `kubectl-ate` under the compiled names (kubectl-ate has no exec into the OpenClaw Actor); the OpenClaw Actor is driven by the composed stack end to end.
+- Two Actors from failed pre-fix runs remain `DELETING` on `kind-substrate` (Atespaces `kc-kc-e2e-w4p10-openclaw-33b811d8ef`, `kc-kc-e2e-w4p10-openclaw-smoke-6c97eeec6e`).

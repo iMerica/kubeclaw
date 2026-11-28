@@ -72,3 +72,11 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - Endpoint is `http://`; client key crosses the pod network in cleartext, guarded only by NetworkPolicy.
 - W4-P10: provider Secret `anthropic-api-key/api-key` must exist in `kubeclaw-model-gateway`; drop the hand-planted legacy `ClientAPIKeySecretName` (`live_gate_test.go:187`); OTLP off unless composer sets `model.Options.OTLPEndpoint`.
 - Carried: `EgressPodLabels` accepts any map; ate-system pod creators can impersonate egress; ConfigMap tamper relies on RBAC + drift reconcile; Vertex `projectId` not plumbed; model key delivery to OpenClaw unowned (N1).
+
+## W4-P10 live gate (2026-11-28, smoke PASS)
+- Snapshot scan: 1 `provider-secret:bearer-token` match in probe-Actor memory pages; classify (likely the probe's own `Bearer workload-supplied` header) and exclude test-authored values.
+- Gateway token and model gateway key delivery (N1 + ADR-016.4): ADR-020 per-boot random tokens are a stopgap; operators cannot connect and model calls are refused.
+- Live storage client: needs HTTPS rustfs (ADR-016.5) before swapping out `NewFakeStorageClient`.
+- In-sandbox checks against the OpenClaw Actor itself need an exec/probe path (kubectl-ate has none).
+- Two stuck `DELETING` Actors on kind-substrate from pre-fix runs; investigate upstream delete without a worker pool.
+- `StartsUnderGVisor` WorkerPool listing jsonpath prints nothing (cosmetic).
