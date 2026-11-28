@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iMerica/kubeclaw/test/security"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -528,6 +530,20 @@ func TestLiveKindProductionGate(t *testing.T) {
 		t.Run("SnapshotScanRecorded", func(t *testing.T) {
 			scanSnapshots(ctx, t, objs)
 		})
+	})
+
+	// W5-P07: shared negative security suite against the gate's probe Actor,
+	// after resume, with the KubeClaw-compiled EgressPolicy applied. Fails
+	// closed: no policy or a failed positive control fails the subtest.
+	t.Run("SecuritySuite", func(t *testing.T) {
+		if !netApplied {
+			t.Fatal("KubeClaw EgressPolicy not applied; security suite cannot run")
+		}
+		p := actorProber{base: pc.base}
+		if r := p.Probe(ctx, security.Case{Probe: &security.Probe{Kind: security.ProbeHTTP, URL: "https://example.com/"}}); r.Err != nil || r.Blocked {
+			t.Fatalf("positive control https://example.com/ failed: %+v", r)
+		}
+		security.RunLive(t, security.BackendProduction, p)
 	})
 
 	t.Run("DeleteActor", func(t *testing.T) {
