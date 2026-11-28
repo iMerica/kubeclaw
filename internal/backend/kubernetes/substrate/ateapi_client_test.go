@@ -895,3 +895,27 @@ func TestW4P10_EnsureFailsClosedOnUnresolvedWorkerPool(t *testing.T) {
 		t.Fatalf("%d actors created despite unresolved WorkerPool", n)
 	}
 }
+
+// Prepare creates the Actor without resuming it; Ensure then resumes it.
+func TestW4P10_PrepareCreatesSuspendedActor(t *testing.T) {
+	h := newSubstrateHarness(t)
+	h.autoResolveWorkerPools()
+	_, in := canonicalK8sIntent(t, "agent", "tenant-a", 1)
+	b, err := New(Config{Client: h.client(t), ClusterProbe: healthyClusterProbe(), ModelGatewayEndpoint: testModelGatewayEndpoint, VolumeKind: VolumeKindDurableDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := b.Prepare(ctx, in, backend.ApplyOptions{}); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	cw, _ := Compile(in, b.cfg, backend.ApplyOptions{})
+	a, err := h.client(t).GetActor(ctx, cw.Actor.Atespace, cw.Actor.Name)
+	if err != nil || a.State == ActorStateRunning {
+		t.Fatalf("after Prepare actor = %+v, %v; want created, not running", a, err)
+	}
+	st, err := b.Ensure(ctx, in, backend.ApplyOptions{})
+	if err != nil || st.State != backend.WorkloadStateRunning {
+		t.Fatalf("Ensure after Prepare = %+v, %v", st, err)
+	}
+}

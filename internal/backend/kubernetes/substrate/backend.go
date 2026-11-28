@@ -968,10 +968,10 @@ func (b *Backend) ensureResolvedWorkerPool(ctx context.Context, spec WorkerPool)
 	}
 }
 
-// Prepare creates the workload's Atespace and gvisor-resolved WorkerPool (and so its worker
-// Namespace) without creating any Actor. Composed stacks call it before the network backend,
+// Prepare creates the workload's Atespace, gvisor-resolved WorkerPool (and so its worker
+// Namespace), ActorTemplate and a not-yet-resumed Actor. Composed stacks call it before the network backend,
 // which writes the CNI NetworkPolicy into the worker Namespace and the EgressPolicy into the
-// Atespace; no workload runs until Ensure, after policy is in place. It is idempotent and
+// Atespace (a child of the Actor); no workload runs until Ensure resumes it, after policy is in place. It is idempotent and
 // fails closed on preflight like Ensure.
 func (b *Backend) Prepare(ctx context.Context, desired *intent.OpenClawIntent, opts backend.ApplyOptions) error {
 	pfRes, pfErr := b.Preflight(ctx)
@@ -997,5 +997,21 @@ func (b *Backend) Prepare(ctx context.Context, desired *intent.OpenClawIntent, o
 	if _, err := b.client.EnsureAtespace(ctx, compiled.Atespace); err != nil {
 		return err
 	}
-	return b.ensureResolvedWorkerPool(ctx, compiled.WorkerPool)
+	if err := b.ensureResolvedWorkerPool(ctx, compiled.WorkerPool); err != nil {
+		return err
+	}
+	if _, err := b.client.EnsureActorTemplate(ctx, compiled.ActorTemplate); err != nil {
+		return err
+	}
+	// ateapi EgressPolicy is a child of the Actor, so the Actor must exist before policy is
+	// applied. It is created but not resumed: nothing runs until Ensure.
+	if _, err := b.client.GetActor(ctx, compiled.Actor.Atespace, compiled.Actor.Name); err != nil {
+		if !errors.Is(err, backend.ErrNotFound) {
+			return err
+		}
+		if _, err := b.client.EnsureActor(ctx, compiled.Actor); err != nil {
+			return err
+		}
+	}
+	return nil
 }
