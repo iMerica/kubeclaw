@@ -2,7 +2,7 @@
 id: "W5-P07"
 wave: 5
 title: "Policy parity gate"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W5-P06"

@@ -104,3 +104,11 @@ These are refused at compile/negotiate time, never silently degraded:
 - Decisions: suite runs inside the production gate (no separate attach run); fail closed if policy is not applied or the positive control fails.
 - Unresolved risks: G1 to G8.
 - Follow-ups: ADR-020 (N1) operator connection; ADR-019 production browser.
+
+## 9. Review
+
+- Gate wiring review: PASS.
+- Independent security review r1: 2 blockers (generic connection codes accepted as blocks; prod raw-tcp-22 was a DNS-level block). Fixed in `d9f5c4c`; production gate re-run PASS (186.8s).
+- Independent security review r2: PASS. Watch item: the `ECONNRESET` control dial assumes the test host and worker share a network path to the IP (holds on kind).
+
+W5-P07 complete. Wave 5 complete.
