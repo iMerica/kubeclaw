@@ -31,7 +31,7 @@ func TestLiveKindOpenClawRuntime(t *testing.T) {
 	defer cancel()
 	lc := newLiveClients(t)
 	desired := liveIntent(t, 1)
-	desired.Name = "openclaw"
+	desired.Name = "openclaw-smoke"
 	ref := backend.WorkloadRefFromIntent(desired)
 
 	ensureNS(ctx, t, lc, nsWorkload, nil)
@@ -105,6 +105,19 @@ func TestLiveKindOpenClawRuntime(t *testing.T) {
 		defer ccancel()
 		if err := stack.Down(cctx, ref, backend.DeleteOptions{Force: true}); err != nil {
 			t.Logf("CLEANUP stack.Down: %v", err)
+		}
+		// Namespaces go last: an Actor still DELETING needs its worker pool to finish.
+		if at, actor, err := dir.Names(desired); err == nil {
+			deadline := time.Now().Add(3 * time.Minute)
+			for time.Now().Before(deadline) {
+				out, err := ate(cctx, ateBin, "get", "actor", actor, "-a", at)
+				if err != nil || strings.Contains(out, "NotFound") {
+					break
+				}
+				time.Sleep(5 * time.Second)
+			}
+			out, err := ate(cctx, ateBin, "get", "actors", "-a", at)
+			t.Logf("CLEANUP actors left: %v %s", err, out)
 		}
 		_ = egress.Close()
 		_ = subClient.Close()
