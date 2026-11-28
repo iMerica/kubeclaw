@@ -113,6 +113,9 @@ func TestLiveKindProductionGate(t *testing.T) {
 		Client:                substrate.NewFakeSubstrateClient(), // B1: no live SubstrateClient exists
 		WorkerNamespacePrefix: workerPrefix,
 		SubstrateNamespace:    "ate-system",
+		ModelGatewayEndpointFunc: func(r backend.WorkloadRef) (string, error) {
+			return model.EndpointFor(r, nsGateway, model.DefaultGatewayPort), nil
+		},
 	}
 	dir := NewActorDirectory(subCfg)
 	cw, err := substrate.Compile(desired, subCfg, backend.ApplyOptions{})
