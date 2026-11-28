@@ -3,6 +3,7 @@ package substrate
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -113,7 +114,11 @@ func Compile(desired *intent.OpenClawIntent, cfg Config, opts backend.ApplyOptio
 	// zero wildcard origins, zero --no-sandbox, zero raw CDP :9222).
 	modelEndpoint := normCfg.ModelGatewayEndpoint
 	if cfg.ModelGatewayEndpointFunc != nil {
-		if modelEndpoint, err = cfg.ModelGatewayEndpointFunc(backend.WorkloadRefFromIntent(desired)); err != nil {
+		modelEndpoint, err = cfg.ModelGatewayEndpointFunc(backend.WorkloadRefFromIntent(desired))
+		if err == nil && strings.TrimSpace(modelEndpoint) == "" {
+			err = errors.New("empty endpoint")
+		}
+		if err != nil {
 			return nil, backend.NewError(intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
 				fmt.Sprintf("failed to resolve model gateway endpoint: %v", err),
 				"configure the model gateway backend", intent.ErrValidation)

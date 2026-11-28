@@ -46,3 +46,9 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - `kube_probe.go:506`/`parseDNSFamilyLine` match only `dns_lookup_family`; also match camelCase `dnsLookupFamily` (availability, not security).
 - `ReconcileEnvironment` has no caller yet; W4-P10 must call it (dry run, then `AllowPrivilegedInstall` + `KindDockerSysctlSetter`). No non-kind `NodeSysctlSetter`.
 - Runtime `proxy_arp` is lost on node restart; rerun reconcile after restarts.
+
+## W4-P02 review (2026-11-27, PASS)
+- Fixed inline: `ModelGatewayEndpointFunc` returning "" now fails closed (`model_endpoint_func_test.go`).
+- Func errors are wrapped with `%v` into a user-facing message; keep func errors free of secrets.
+- Open (phase doc): ateapi `SecurityContext` lacks `runAsUser`/read-only rootfs; tmpfs pages land in MEMORY snapshots; side table lost on restart (ObservedGeneration 0 until next UpdateActor); 40-bit atespace hash.
+- Live template Create + `proto.Equal` immutability check never run against a real server; server-filled defaults could read as `ErrConflict` (fails closed, may block gate).

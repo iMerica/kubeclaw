@@ -2,7 +2,7 @@
 id: "W4-P02"
 wave: 4
 title: "Agent Substrate RuntimeBackend"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W4-P01"
