@@ -16,7 +16,7 @@ import (
 func TestRev4SlashRefsRejectedAndKeysDistinct(t *testing.T) {
 	ctx := context.Background()
 	fc := rev3Seed()
-	b, _ := New(Config{Client: fc})
+	b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 
 	victim := rev3Intent("tenant-a", "c")
 	if _, err := b.BindCredentials(ctx, victim, backend.ApplyOptions{}); err != nil {
@@ -59,7 +59,7 @@ func TestRev4SlashRefsRejectedAndKeysDistinct(t *testing.T) {
 }
 
 func TestRev4ExplicitZeroPortRejected(t *testing.T) {
-	b, _ := New(Config{Client: rev3Seed()})
+	b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: rev3Seed()})
 	in := rev3Intent("tenant-a", "port0")
 	in.Network.Allow = append(in.Network.Allow, intent.NetworkAllowRuleIntent{Host: "example.com", Port: 0, PortExplicit: true, Protocol: "https"})
 	if _, err := b.BindCredentials(context.Background(), in, backend.ApplyOptions{}); !errors.Is(err, intent.ErrValidation) {
@@ -102,7 +102,7 @@ func TestRev4RestoreRBACFallbacks(t *testing.T) {
 		fc := rev3Seed()
 		// UpsertRBAC #1 initial bind, #2 re-bind forward, #3 restore (fails).
 		c := &failNthRBACClient{FakeClient: fc, n: 3}
-		b, _ := New(Config{Client: c})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: c})
 		if _, err := b.BindCredentials(ctx, rev3Intent("tenant-a", "w"), backend.ApplyOptions{}); err != nil {
 			t.Fatalf("initial bind: %v", err)
 		}
@@ -137,7 +137,7 @@ func TestRev4RestoreRBACFallbacks(t *testing.T) {
 				t.Fatal(err)
 			}
 			fc.SetFaults(FakeClientFaults{UpsertEgressPolicyErr: errors.New("ateapi unavailable")})
-			b, _ := New(Config{Client: fc})
+			b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 			if _, err := b.BindCredentials(ctx, rev3Intent("tenant-a", "w"), backend.ApplyOptions{}); !errors.Is(err, backend.ErrPolicyViolation) {
 				t.Fatalf("expected foreign-snapshot rejection in rollback, got %v", err)
 			}
@@ -149,7 +149,7 @@ func TestRev4RestoreRBACFallbacks(t *testing.T) {
 
 	t.Run("own_snapshot_restored", func(t *testing.T) {
 		fc := rev3Seed()
-		b, _ := New(Config{Client: fc})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 		if _, err := b.BindCredentials(ctx, rev3Intent("tenant-a", "w"), backend.ApplyOptions{}); err != nil {
 			t.Fatalf("initial bind: %v", err)
 		}

@@ -107,6 +107,12 @@ type FakeClient struct {
 
 var _ Client = (*FakeClient)(nil)
 
+// inMemoryCredentialClient marks the in-package test fake (and test wrappers that
+// embed it). Any other Client is treated as live.
+type inMemoryCredentialClient interface{ inMemoryCredentialClient() }
+
+func (*FakeClient) inMemoryCredentialClient() {}
+
 // NewFakeClient creates an initialized in-memory FakeClient starting in default-deny
 // (`policies: []`) state.
 func NewFakeClient() *FakeClient {

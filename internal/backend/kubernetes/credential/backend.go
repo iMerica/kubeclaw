@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
+	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/network"
 	"github.com/iMerica/kubeclaw/internal/intent"
 )
 
@@ -59,6 +60,17 @@ type Config struct {
 	// SnapshotFidelity optionally specifies the runtime SnapshotFidelity enum string
 	// (e.g. "SNAPSHOT_FIDELITY_MEMORY", "SNAPSHOT_FIDELITY_NONE").
 	SnapshotFidelity string
+
+	// EgressContributions is the single-writer hand-off to the network backend, which is
+	// the ONLY writer of the per-workload ateapi/v1 EgressPolicy (W4-P10). When set,
+	// BindCredentials publishes the credential-owned replaceHeaders values as a typed
+	// contribution and never calls Client.UpsertEgressPolicy/DeleteEgressPolicy.
+	// Required unless UnsafeDirectEgressPolicyWrites is set.
+	EgressContributions *network.ContributionRegistry
+
+	// UnsafeDirectEgressPolicyWrites restores the legacy direct Client EgressPolicy writes
+	// (a second writer of the same object). TESTS ONLY.
+	UnsafeDirectEgressPolicyWrites bool
 }
 
 // Backend implements backend.CredentialBackend for production Kubernetes clusters
@@ -140,20 +152,42 @@ func New(cfg Config) (*Backend, error) {
 	// fail closed. "" / UNSPECIFIED are accepted but behave as the Substrate default
 	// (SNAPSHOT_FIDELITY_MEMORY + golden snapshots), so expose: env stays rejected.
 	cfg.SnapshotFidelity = strings.ToUpper(strings.TrimSpace(cfg.SnapshotFidelity))
+	if cfg.SnapshotFidelity == SnapshotFidelityNone {
+		// ADR-016.1: ateapi v1.0.1 has no NONE; production always snapshots.
+		return nil, backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeCapabilityUnsupported,
+			"SNAPSHOT_FIDELITY_NONE is not supported on the Kubernetes target (ADR-016.1)",
+			"use SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS, or SNAPSHOT_FIDELITY_MEMORY", backend.ErrCapabilityUnsupported)
+	}
 	if !knownSnapshotFidelities[cfg.SnapshotFidelity] {
 		return nil, backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentCredentials,
 			backend.ErrorCodePolicyViolation,
 			fmt.Sprintf("C-03 violation: unknown config.snapshotFidelity %q", cfg.SnapshotFidelity),
-			"use SNAPSHOT_FIDELITY_NONE, SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS, or SNAPSHOT_FIDELITY_MEMORY",
+			"use SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS, or SNAPSHOT_FIDELITY_MEMORY",
 			intent.ErrValidation,
 		)
 	}
 
-	if cfg.Client == nil {
+	if cfg.EgressContributions == nil && !cfg.UnsafeDirectEgressPolicyWrites {
+		return nil, backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeBackendUnavailable,
+			"credential backend requires EgressContributions: the network backend is the single EgressPolicy writer",
+			"share one network.ContributionRegistry between the credential and network backends", backend.ErrBackendUnavailable)
+	}
+
+	if cfg.Client == nil || isTypedNil(cfg.Client) {
 		return nil, backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeBackendUnavailable,
 			"credential client is unavailable", "configure the Kubernetes credential client", backend.ErrBackendUnavailable)
+	}
+
+	// UnsafeDirectEgressPolicyWrites is a test-only second writer. It is rejected
+	// with any live client and whenever the single-writer registry is configured.
+	if cfg.UnsafeDirectEgressPolicyWrites {
+		if _, mem := cfg.Client.(inMemoryCredentialClient); !mem || cfg.EgressContributions != nil {
+			return nil, backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodePolicyViolation,
+				"UnsafeDirectEgressPolicyWrites is forbidden with a live credential client or an EgressContributions registry",
+				"remove UnsafeDirectEgressPolicyWrites; the network backend is the single EgressPolicy writer", backend.ErrPolicyViolation)
+		}
 	}
 
 	return &Backend{
@@ -232,10 +266,18 @@ func (b *Backend) BindCredentials(
 		return backend.CredentialStatus{}, err
 	}
 
-	prevEgress, readErr := b.client.GetEgressPolicy(ctx, plan.atespace, plan.actor)
-	hadEgress := readErr == nil
-	if readErr != nil && !errors.Is(readErr, backend.ErrNotFound) {
-		return backend.CredentialStatus{}, sanitizeClientError("read previous EgressPolicy", readErr)
+	direct := b.cfg.EgressContributions == nil
+	var (
+		prevEgress EgressPolicy
+		hadEgress  bool
+	)
+	if direct {
+		var readErr error
+		prevEgress, readErr = b.client.GetEgressPolicy(ctx, plan.atespace, plan.actor)
+		hadEgress = readErr == nil
+		if readErr != nil && !errors.Is(readErr, backend.ErrNotFound) {
+			return backend.CredentialStatus{}, sanitizeClientError("read previous EgressPolicy", readErr)
+		}
 	}
 
 	// Rollback must run even if ctx was canceled mid-bind.
@@ -315,8 +357,14 @@ func (b *Backend) BindCredentials(
 	}
 	compiled.NamespacePolicyConfigMap = cm
 
-	// Reconcile ateapi/v1 EgressPolicy with replaceHeaders for mediated credentials.
-	if err := b.client.UpsertEgressPolicy(ctx, plan.atespace, plan.actor, compiled.EgressPolicy); err != nil {
+	// Single writer: publish the credential-owned values; the network backend merges
+	// them into the EgressPolicy it owns for the same generation.
+	if !direct {
+		contrib := buildContribution(plan.ref, desired.Generation, compiled.EgressPolicy)
+		if err := b.cfg.EgressContributions.Publish(contrib); err != nil {
+			return backend.CredentialStatus{}, errors.Join(sanitizeClientError("publish EgressPolicy credential contribution", err), restoreAll())
+		}
+	} else if err := b.client.UpsertEgressPolicy(ctx, plan.atespace, plan.actor, compiled.EgressPolicy); err != nil {
 		// A transport error can arrive after the remote write committed.
 		var rollbackErr error
 		if hadEgress {
@@ -394,7 +442,15 @@ func (b *Backend) UnbindCredentials(ctx context.Context, ref backend.WorkloadRef
 		return !opts.Force
 	}
 
-	if err := b.client.DeleteEgressPolicy(ctx, atespace, actor); err != nil && !errors.Is(err, backend.ErrNotFound) {
+	if b.cfg.EgressContributions != nil {
+		// Block until the single EgressPolicy writer has removed credential-bearing
+		// rules from the live object; never report unbind success before that.
+		if err := b.cfg.EgressContributions.WithdrawAndRevoke(ctx, ref, 0); err != nil {
+			if fail(sanitizeClientError("revoke EgressPolicy credentials", err)) {
+				return errors.Join(errs...)
+			}
+		}
+	} else if err := b.client.DeleteEgressPolicy(ctx, atespace, actor); err != nil && !errors.Is(err, backend.ErrNotFound) {
 		if fail(sanitizeClientError("delete EgressPolicy", err)) {
 			return errors.Join(errs...)
 		}
@@ -734,4 +790,13 @@ func sanitizeClientError(op string, err error) error {
 	}
 	return backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeTransient,
 		fmt.Sprintf("%s failed", op), "retry credential reconciliation and inspect controller logs", backend.ErrTransient)
+}
+
+func isTypedNil(v any) bool {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return rv.IsNil()
+	}
+	return false
 }

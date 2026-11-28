@@ -213,7 +213,7 @@ func validateWorkloadIntent(desired *intent.OpenClawIntent, cfg Config) (validat
 	if len(desired.Credentials) > 0 && workloadNS != "" {
 		lowerWL := strings.ToLower(workloadNS)
 		if strings.EqualFold(lowerWL, strings.TrimSpace(cfg.GatewayNamespace)) ||
-			(lowerWL != "default" && forbiddenNS[lowerWL]) {
+			(lowerWL != "default" && (forbiddenNS[lowerWL] || IsProtectedNamespace(lowerWL))) {
 			return validatedPlan{}, backend.NewError(
 				intent.TargetKubernetes,
 				backend.ComponentCredentials,
@@ -372,32 +372,16 @@ func validateWorkloadIntent(desired *intent.OpenClawIntent, cfg Config) (validat
 					backend.ErrPolicyViolation,
 				)
 			}
-			if isMemoryOrGoldenSnapshotActive(desired, cfg) {
-				return validatedPlan{}, backend.NewError(
-					intent.TargetKubernetes,
-					backend.ComponentCredentials,
-					backend.ErrorCodeCapabilityUnsupported,
-					fmt.Sprintf("credential %q cannot use expose=env unless snapshotFidelity is explicitly SNAPSHOT_FIDELITY_NONE with memory/golden snapshots and idleSuspend disabled (C-03)", cred.Name),
-					"migrate credentials to expose='mediated' or explicitly set SNAPSHOT_FIDELITY_NONE and disable golden snapshots and idleSuspend",
-					backend.ErrCapabilityUnsupported,
-				)
-			}
-			if err := validateEnvVar(baseField+".env", cred.Env, cred.Name, seenEnv); err != nil {
-				return validatedPlan{}, err
-			}
-			if len(cred.Hosts) > 0 || cred.Inject != nil {
-				return validatedPlan{}, backend.NewError(
-					intent.TargetKubernetes,
-					backend.ComponentCredentials,
-					backend.ErrorCodePolicyViolation,
-					fmt.Sprintf("credential %q with expose=env must not set hosts or inject", cred.Name),
-					"remove hosts and inject from env credentials",
-					intent.ErrValidation,
-				)
-			}
-			norm.IncompatibleWithMemorySnapshot = true
-			unsafeEnvCreds = append(unsafeEnvCreds, norm)
-			warnings = append(warnings, fmt.Sprintf("credential %q uses unsafe expose=env (%s); memory and golden snapshots must remain disabled (C-03)", cred.Name, cred.Env))
+			// ADR-016.1: production always snapshots, so expose: env is an
+			// unconditional capability error on the Kubernetes target.
+			return validatedPlan{}, backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentCredentials,
+				backend.ErrorCodeCapabilityUnsupported,
+				fmt.Sprintf("credential %q cannot use expose=env on the Kubernetes target: production always snapshots (C-03, ADR-016.1)", cred.Name),
+				"migrate credentials to expose='mediated' or 'gateway'",
+				backend.ErrCapabilityUnsupported,
+			)
 
 		default:
 			return validatedPlan{}, backend.NewError(
@@ -405,7 +389,7 @@ func validateWorkloadIntent(desired *intent.OpenClawIntent, cfg Config) (validat
 				backend.ComponentCredentials,
 				backend.ErrorCodeCapabilityUnsupported,
 				fmt.Sprintf("unsupported credential expose mode %q for credential %q", expose, cred.Name),
-				"use expose='mediated', 'gateway', or explicitly opted-in 'env'",
+				"use expose='mediated' or 'gateway'",
 				backend.ErrCapabilityUnsupported,
 			)
 		}
@@ -434,24 +418,6 @@ func validateWorkloadIntent(desired *intent.OpenClawIntent, cfg Config) (validat
 		warnings:            warnings,
 		forbiddenNamespaces: forbiddenNS,
 	}, nil
-}
-
-// isMemoryOrGoldenSnapshotActive reports whether expose: env must be rejected because
-// Actor state may be snapshotted (C-03). It fails closed: only an explicit
-// SNAPSHOT_FIDELITY_NONE with memory/golden snapshots and idleSuspend disabled is safe.
-// "", SNAPSHOT_FIDELITY_UNSPECIFIED (Substrate defaults to MEMORY + golden), VOLUMES,
-// ROOTFS, MEMORY, and unknown values all count as active.
-func isMemoryOrGoldenSnapshotActive(desired *intent.OpenClawIntent, cfg Config) bool {
-	if cfg.MemorySnapshotsEnabled || cfg.GoldenSnapshotsEnabled {
-		return true
-	}
-	if !strings.EqualFold(strings.TrimSpace(cfg.SnapshotFidelity), SnapshotFidelityNone) {
-		return true
-	}
-	if desired == nil || desired.Scale.IdleSuspend {
-		return true
-	}
-	return false
 }
 
 // ValidateNamespaceName checks that ns is a valid RFC 1123 Kubernetes namespace label.
@@ -495,7 +461,7 @@ func validateTenantSecretNamespace(ns string, forbidden map[string]bool, gateway
 		)
 	}
 	if strings.EqualFold(lower, strings.TrimSpace(gatewayNS)) || forbidden[lower] ||
-		slices.Contains(DefaultForbiddenNamespaces, lower) {
+		IsProtectedNamespace(lower) {
 		return backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentCredentials,

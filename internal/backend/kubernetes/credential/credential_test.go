@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -147,7 +148,7 @@ func TestBindCredentialsCompilationWildcardNarrowingAndCanaryHygiene(t *testing.
 		SeedSecret("tenant-a", "slack-webhook", "bot-token", slackCanary).
 		SeedSecret(DefaultGatewayNamespace, "anthropic-api-key", "api-key", anthCanary)
 
-	b, err := New(Config{Client: fc})
+	b, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
@@ -319,7 +320,7 @@ func TestNT08RuntimeMediationCrossHostLeakAndFailClosed403(t *testing.T) {
 		SeedSecret("tenant-a", "slack-webhook", "bot-token", slackCanary).
 		SeedSecret(DefaultGatewayNamespace, "anthropic-api-key", "api-key", anthCanary)
 
-	b, err := New(Config{Client: fc})
+	b, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -512,9 +513,10 @@ func TestC05ForbiddenNamespacesAndDedicatedTenantRequirement(t *testing.T) {
 	}
 
 	b, err := New(Config{
-		Client:              fc,
-		ControllerNamespace: "custom-controller-ns",
-		ForbiddenNamespaces: []string{"extra-restricted-ns"},
+		UnsafeDirectEgressPolicyWrites: true,
+		Client:                         fc,
+		ControllerNamespace:            "custom-controller-ns",
+		ForbiddenNamespaces:            []string{"extra-restricted-ns"},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -558,7 +560,8 @@ func TestC05ForbiddenNamespacesAndDedicatedTenantRequirement(t *testing.T) {
 		SeedSecret(DefaultGatewayNamespace, "anthropic-api-key", "api-key", "kc-canary-gw-ns")
 
 	bDedicated, err := New(Config{
-		Client: fc2,
+		UnsafeDirectEgressPolicyWrites: true,
+		Client:                         fc2,
 		SecretNamespaceForWorkload: func(ref backend.WorkloadRef) string {
 			return ref.Namespace + "-secrets"
 		},
@@ -578,7 +581,8 @@ func TestC05ForbiddenNamespacesAndDedicatedTenantRequirement(t *testing.T) {
 
 	// Hook returning kubeclaw-model-gateway fails closed.
 	bBadHook, err := New(Config{
-		Client: fc2,
+		UnsafeDirectEgressPolicyWrites: true,
+		Client:                         fc2,
 		SecretNamespaceForWorkload: func(_ backend.WorkloadRef) string {
 			return DefaultGatewayNamespace
 		},
@@ -789,7 +793,7 @@ func TestNegativeValidationC01C03C04AndADR009(t *testing.T) {
 		SeedSecret("tenant-a", "legacy-secret", "token", "kc-canary-val-03").
 		SeedSecret(DefaultGatewayNamespace, "anthropic-api-key", "api-key", "kc-canary-val-04")
 
-	b, err := New(Config{Client: fc})
+	b, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -981,54 +985,48 @@ func TestC03UnsafeEnvMemorySnapshotRejectionAndStatusReporting(t *testing.T) {
 	}
 
 	// 1. Forbidden when MemorySnapshotsEnabled=true.
-	bMem, _ := New(Config{Client: fc, MemorySnapshotsEnabled: true})
+	bMem, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc, MemorySnapshotsEnabled: true})
 	if _, err := bMem.BindCredentials(ctx, envIntent(), backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
 		t.Fatalf("C-03 failure: expected ErrCapabilityUnsupported with MemorySnapshotsEnabled=true, got %v", err)
 	}
 
 	// 2. Forbidden when GoldenSnapshotsEnabled=true.
-	bGold, _ := New(Config{Client: fc, GoldenSnapshotsEnabled: true})
+	bGold, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc, GoldenSnapshotsEnabled: true})
 	if _, err := bGold.BindCredentials(ctx, envIntent(), backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
 		t.Fatalf("C-03 failure: expected ErrCapabilityUnsupported with GoldenSnapshotsEnabled=true, got %v", err)
 	}
 
 	// 3. Forbidden when SnapshotFidelity=SNAPSHOT_FIDELITY_MEMORY.
-	bFid, _ := New(Config{Client: fc, SnapshotFidelity: SnapshotFidelityMemory})
+	bFid, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc, SnapshotFidelity: SnapshotFidelityMemory})
 	if _, err := bFid.BindCredentials(ctx, envIntent(), backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
 		t.Fatalf("C-03 failure: expected ErrCapabilityUnsupported with SNAPSHOT_FIDELITY_MEMORY, got %v", err)
 	}
 
-	// 4. Forbidden when Scale.IdleSuspend=true.
-	bIdle, _ := New(Config{Client: fc, SnapshotFidelity: SnapshotFidelityNone})
-	inIdle := envIntent()
-	inIdle.Scale.IdleSuspend = true
-	if _, err := bIdle.BindCredentials(ctx, inIdle, backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
-		t.Fatalf("C-03 failure: expected ErrCapabilityUnsupported with Scale.IdleSuspend=true, got %v", err)
+	// 4. ADR-016.1: SNAPSHOT_FIDELITY_NONE is not a valid Kubernetes fidelity.
+	if _, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc, SnapshotFidelity: SnapshotFidelityNone}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+		t.Fatalf("ADR-016.1 failure: New(SNAPSHOT_FIDELITY_NONE) must fail with ErrCapabilityUnsupported, got %v", err)
 	}
 
-	// 5. Allowed with UnsafeAllowEnv=true, IsolationSandboxed, snapshots disabled:
-	// MUST report Mediated=false, UnsafeEnvActive=true, non-empty warnings, zero secret canary leaks,
-	// and zero namespace-policy grants / RBAC (since zero mediated credentials).
-	bAllowed, _ := New(Config{Client: fc, SnapshotFidelity: SnapshotFidelityNone})
-	st, err := bAllowed.BindCredentials(ctx, envIntent(), backend.ApplyOptions{})
+	// 5. ADR-016.1: expose: env is unconditionally refused, even with the least-capturing
+	// fidelity, golden snapshots off and idleSuspend off. Nothing is written.
+	bVol, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc, SnapshotFidelity: SnapshotFidelityVolumes})
 	if err != nil {
-		t.Fatalf("BindCredentials allowed unsafe env failed: %v", err)
+		t.Fatalf("New(VOLUMES): %v", err)
 	}
-	if st.Mediated {
-		t.Fatal("C-03 failure: CredentialStatus.Mediated = true, want false when expose: env is active")
-	}
-	if !st.UnsafeEnvActive {
-		t.Fatal("C-03 failure: CredentialStatus.UnsafeEnvActive = false, want true")
-	}
-	if st.BoundCount != 2 || st.GatewayBoundCount != 1 || len(st.Warnings) == 0 {
-		t.Fatalf("unexpected C-03 status: %+v", st)
+	st, err := bVol.BindCredentials(ctx, envIntent(), backend.ApplyOptions{})
+	if !errors.Is(err, backend.ErrCapabilityUnsupported) {
+		t.Fatalf("ADR-016.1 failure: expose: env must be ErrCapabilityUnsupported, got (%+v, %v)", st, err)
 	}
 	doc, _ := fc.GetNamespacePolicy(ctx)
-	if len(doc.Policies) != 0 || len(fc.RBACSnapshot()) != 0 {
-		t.Fatalf("expected zero namespace-policy grants and zero RBAC for non-mediated workload, got pol=%+v rbac=%+v", doc, fc.RBACSnapshot())
+	if len(doc.Policies) != 0 || len(fc.RBACSnapshot()) != 0 || fc.EgressPolicyCount() != 0 {
+		t.Fatalf("refused env bind must write nothing, got pol=%+v rbac=%+v", doc, fc.RBACSnapshot())
 	}
-	binding, _ := bAllowed.Binding(backend.WorkloadRefFromIntent(envIntent()))
-	assertZeroCanaries(t, []string{legacyCanary, "kc-canary-c03-gw-654321"}, nil, []backend.CredentialStatus{st}, []CompiledBinding{binding}, nil)
+	if _, ok := bVol.Binding(backend.WorkloadRefFromIntent(envIntent())); ok {
+		t.Fatal("refused env bind must not record a binding")
+	}
+	if err == nil || strings.Contains(err.Error(), legacyCanary) {
+		t.Fatalf("error must not echo secret material: %v", err)
+	}
 }
 
 func TestValidateSourcesFailClosedAndErrorSanitization(t *testing.T) {
@@ -1040,7 +1038,7 @@ func TestValidateSourcesFailClosedAndErrorSanitization(t *testing.T) {
 		SeedSecret("tenant-a", "github-token", "token", "gh-val").
 		SeedSecret("tenant-a", "anthropic-api-key", "api-key", "wrong-ns-val") // NOT in kubeclaw-model-gateway!
 
-	b, _ := New(Config{Client: fc})
+	b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 	in := buildTestK8sIntent("tenant-a", "src-check")
 	in.Credentials = in.Credentials[:2] // gateway + github
 
@@ -1060,7 +1058,7 @@ func TestValidateSourcesFailClosedAndErrorSanitization(t *testing.T) {
 	fcLeaky.SetFaults(FakeClientFaults{
 		VerifySecretErr: fmt.Errorf("k8s api trace contained secret=%s", canary),
 	})
-	bLeaky, _ := New(Config{Client: fcLeaky})
+	bLeaky, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fcLeaky})
 	err := bLeaky.ValidateSources(ctx, in)
 	if !errors.Is(err, backend.ErrBackendUnavailable) {
 		t.Fatalf("expected ErrBackendUnavailable, got %v", err)
@@ -1077,7 +1075,7 @@ func TestUnbindIdempotencyMultiTenantPruningAndConcurrentSafety(t *testing.T) {
 		SeedSecret("tenant-b", "slack-webhook", "bot-token", "kc-canary-b-sl").
 		SeedSecret(DefaultGatewayNamespace, "anthropic-api-key", "api-key", "kc-canary-gw")
 
-	b, _ := New(Config{Client: fc})
+	b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 
 	inA := buildTestK8sIntent("tenant-a", "app-a")
 	inB := buildTestK8sIntent("tenant-b", "app-b")
@@ -1223,8 +1221,8 @@ func TestConformancePortableSuiteWithKubernetesCredential(t *testing.T) {
 		SeedSecret("conformance", "legacy-secret", "token", legacyCanary).
 		SeedSecret(DefaultGatewayNamespace, "anthropic-api-key", "api-key", anthCanary)
 
-	// expose: env (legacy) requires explicit SNAPSHOT_FIDELITY_NONE (C-03 fail-closed default).
-	credBackend, err := New(Config{Client: fc, SnapshotFidelity: SnapshotFidelityNone})
+	// ADR-016.1: production always snapshots (default MEMORY); expose: env is a capability error.
+	credBackend, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -1242,10 +1240,19 @@ func TestConformancePortableSuiteWithKubernetesCredential(t *testing.T) {
 		cred:        credBackend,
 	}
 
-	conformance.RunPortableSuite(t, conformance.SuiteConfig{
-		Backend: comp,
-		Target:  intent.TargetKubernetes,
-	})
+	// StatusRollup's expose:env subcase is a capability error on Kubernetes (ADR-016.1),
+	// matching substrate's TestConformancePortableSuiteIntegration; every other case runs.
+	for _, tc := range conformance.PortableCases(conformance.SuiteConfig{Backend: comp, Target: intent.TargetKubernetes}) {
+		if tc.Name == "StatusRollup" {
+			continue
+		}
+		tc := tc
+		t.Run(tc.Name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			tc.Run(t, ctx, comp)
+		})
+	}
 
 	// After conformance cleanup, zero leftover EgressPolicies, RBAC, or namespace grants remain.
 	if fc.EgressPolicyCount() != 0 || len(fc.RBACSnapshot()) != 0 {
@@ -1288,7 +1295,7 @@ func TestInitialBindFailureRollsBackPartialGrantsAndRBAC(t *testing.T) {
 		UpsertEgressPolicyErr: errors.New("ateapi unavailable"),
 	})
 
-	b, err := New(Config{Client: fc})
+	b, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

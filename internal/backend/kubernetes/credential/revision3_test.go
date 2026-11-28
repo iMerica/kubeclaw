@@ -104,7 +104,7 @@ func TestRev3CanonicalWorkloadKeyAliases(t *testing.T) {
 
 	t.Run("whitespace_alias_unbind_revokes_everything", func(t *testing.T) {
 		fc := rev3Seed()
-		b, _ := New(Config{Client: fc})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 		in := rev3Intent("tenant-a", "w")
 		if _, err := b.BindCredentials(ctx, in, backend.ApplyOptions{}); err != nil {
 			t.Fatalf("bind: %v", err)
@@ -131,7 +131,7 @@ func TestRev3CanonicalWorkloadKeyAliases(t *testing.T) {
 
 	t.Run("empty_namespace_alias_of_default", func(t *testing.T) {
 		fc := rev3Seed().SeedSecret(DefaultGatewayNamespace, "anthropic-api-key", "api-key", "kc-canary-rev3-gw")
-		b, _ := New(Config{Client: fc})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 		in := buildTestK8sIntent("default", "x")
 		in.Credentials = in.Credentials[:1] // gateway-only: allowed in the default workload namespace
 		if _, err := b.BindCredentials(ctx, in, backend.ApplyOptions{}); err != nil {
@@ -163,7 +163,7 @@ func TestRev3GatedBindBlocksUnbindIncludingAliases(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fc := rev3Seed()
 			gc := &gatedClient{FakeClient: fc, entered: make(chan struct{}), gate: make(chan struct{})}
-			b, _ := New(Config{Client: gc})
+			b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: gc})
 			in := rev3Intent("tenant-a", "w")
 
 			bindErr := make(chan error, 1)
@@ -207,7 +207,7 @@ func TestRev3RollbackFallsBackToStrictlyNarrower(t *testing.T) {
 		fc := rev3Seed()
 		// Put #1: initial bind. Put #2: re-bind forward write. Put #3: restore (fails). Put #4: prune.
 		c := &failNthPutClient{FakeClient: fc, n: 3}
-		b, _ := New(Config{Client: c})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: c})
 		if _, err := b.BindCredentials(ctx, rev3Intent("tenant-a", "w"), backend.ApplyOptions{}); err != nil {
 			t.Fatalf("initial bind: %v", err)
 		}
@@ -235,7 +235,7 @@ func TestRev3RollbackFallsBackToStrictlyNarrower(t *testing.T) {
 			t.Fatal(err)
 		}
 		fc.SetFaults(FakeClientFaults{UpsertEgressPolicyErr: errors.New("ateapi unavailable")})
-		b, _ := New(Config{Client: fc})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 		if _, err := b.BindCredentials(ctx, rev3Intent("tenant-a", "w"), backend.ApplyOptions{}); !errors.Is(err, backend.ErrPolicyViolation) {
 			t.Fatalf("expected rollback to report the audit failure, got %v", err)
 		}
@@ -247,7 +247,7 @@ func TestRev3RollbackFallsBackToStrictlyNarrower(t *testing.T) {
 
 func TestRev3DuplicateHostPortRejected(t *testing.T) {
 	fc := rev3Seed()
-	b, _ := New(Config{Client: fc})
+	b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 	for name, dup := range map[string]intent.NetworkAllowRuleIntent{
 		"identical":        {Host: "api.github.com", Port: 443, Protocol: "https"},
 		"default_port":     {Host: "api.github.com", Protocol: "https"},
@@ -304,7 +304,7 @@ func (c *writeAcknowledgmentLost) PutNamespacePolicy(ctx context.Context, cm *co
 func TestFirstBindRollsBackAfterLostAcknowledgment(t *testing.T) {
 	for _, egress := range []bool{false, true} {
 		c := &writeAcknowledgmentLost{FakeClient: rev3Seed(), egress: egress}
-		b, err := New(Config{Client: c})
+		b, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: c})
 		if err != nil {
 			t.Fatal(err)
 		}

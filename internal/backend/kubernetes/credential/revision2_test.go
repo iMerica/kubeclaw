@@ -50,7 +50,7 @@ func TestRev2F1SnapshotFidelityFailsClosedForExposeEnv(t *testing.T) {
 
 	for _, fid := range []string{"", SnapshotFidelityUnspecified, SnapshotFidelityRootFS, SnapshotFidelityVolumes, SnapshotFidelityMemory} {
 		t.Run("rejects_fidelity_"+fid, func(t *testing.T) {
-			b, err := New(Config{Client: fc, SnapshotFidelity: fid})
+			b, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc, SnapshotFidelity: fid})
 			if err != nil {
 				t.Fatalf("New(%q): %v", fid, err)
 			}
@@ -64,16 +64,17 @@ func TestRev2F1SnapshotFidelityFailsClosedForExposeEnv(t *testing.T) {
 	}
 
 	t.Run("default_config_rejects_env", func(t *testing.T) {
-		b, _ := New(Config{Client: fc})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 		if _, err := b.BindCredentials(ctx, rev2EnvIntent(), backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
 			t.Fatalf("Config{} must reject expose: env, got %v", err)
 		}
 	})
 
-	t.Run("none_with_golden_rejected", func(t *testing.T) {
-		b, _ := New(Config{Client: fc, SnapshotFidelity: SnapshotFidelityNone, GoldenSnapshotsEnabled: true})
-		if _, err := b.BindCredentials(ctx, rev2EnvIntent(), backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
-			t.Fatalf("NONE + golden must reject expose: env, got %v", err)
+	t.Run("none_rejected_in_New_ADR016_1", func(t *testing.T) {
+		for _, none := range []string{SnapshotFidelityNone, " snapshot_fidelity_none "} {
+			if _, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc, SnapshotFidelity: none}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+				t.Fatalf("New(%q) must fail with ErrCapabilityUnsupported, got %v", none, err)
+			}
 		}
 	})
 
@@ -82,17 +83,6 @@ func TestRev2F1SnapshotFidelityFailsClosedForExposeEnv(t *testing.T) {
 			if _, err := New(Config{SnapshotFidelity: bad}); !errors.Is(err, intent.ErrValidation) {
 				t.Fatalf("New(SnapshotFidelity=%q) must fail, got %v", bad, err)
 			}
-		}
-	})
-
-	t.Run("explicit_none_allows_env", func(t *testing.T) {
-		b, err := New(Config{Client: fc, SnapshotFidelity: " snapshot_fidelity_none "})
-		if err != nil {
-			t.Fatalf("New: %v", err)
-		}
-		st, err := b.BindCredentials(ctx, rev2EnvIntent(), backend.ApplyOptions{})
-		if err != nil || !st.UnsafeEnvActive || st.Mediated {
-			t.Fatalf("explicit NONE should allow expose: env with UnsafeEnvActive status, got (%+v, %v)", st, err)
 		}
 	})
 }
@@ -191,7 +181,7 @@ func TestRev2F2ForbiddenNamespacesAlwaysMerged(t *testing.T) {
 
 	t.Run("backend_custom_gateway_rejected_for_mediated", func(t *testing.T) {
 		fc := NewFakeClient().SeedSecret("custom-gw", "github-token", "token", "kc-canary-rev2-f2")
-		b, err := New(Config{Client: fc, GatewayNamespace: "custom-gw", SecretNamespaceForWorkload: func(backend.WorkloadRef) string { return "custom-gw" }})
+		b, err := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc, GatewayNamespace: "custom-gw", SecretNamespaceForWorkload: func(backend.WorkloadRef) string { return "custom-gw" }})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -292,7 +282,7 @@ func TestRev2F3AuditRBACBypasses(t *testing.T) {
 func TestRev2F4SharedNamespacePolicyConfigMapHasNoOwnerLabels(t *testing.T) {
 	ctx := context.Background()
 	fc := NewFakeClient().SeedSecret("tenant-a", "github-token", "token", "kc-canary-rev2-f4")
-	b, _ := New(Config{Client: fc})
+	b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 	in := buildTestK8sIntent("tenant-a", "f4")
 	in.Credentials = in.Credentials[1:2]
 	owner := map[string]string{
@@ -330,7 +320,7 @@ func TestRev2F5ProtocolConflictAndWildcardShadowing(t *testing.T) {
 		fc := NewFakeClient().
 			SeedSecret("tenant-a", "slack-a", "token", "kc-canary-rev2-slack-a").
 			SeedSecret("tenant-a", "slack-b", "token", "kc-canary-rev2-slack-b")
-		b, _ := New(Config{Client: fc})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 		return b, fc
 	}
 	mk := func(allow []intent.NetworkAllowRuleIntent, creds ...intent.CredentialIntent) *intent.OpenClawIntent {
@@ -456,7 +446,7 @@ func TestRev2F6RollbackConcurrencyAndForceUnbind(t *testing.T) {
 
 	t.Run("rebind_failure_restores_previous_narrower_rbac", func(t *testing.T) {
 		fc := seed()
-		b, _ := New(Config{Client: fc})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 		if _, err := b.BindCredentials(ctx, githubOnly(), backend.ApplyOptions{}); err != nil {
 			t.Fatalf("initial bind: %v", err)
 		}
@@ -474,11 +464,11 @@ func TestRev2F6RollbackConcurrencyAndForceUnbind(t *testing.T) {
 
 	t.Run("post_restart_transient_failure_keeps_live_grants", func(t *testing.T) {
 		fc := seed()
-		b1, _ := New(Config{Client: fc})
+		b1, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 		if _, err := b1.BindCredentials(ctx, githubOnly(), backend.ApplyOptions{}); err != nil {
 			t.Fatalf("initial bind: %v", err)
 		}
-		b2, _ := New(Config{Client: fc}) // simulated controller restart: empty in-memory bindings
+		b2, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc}) // simulated controller restart: empty in-memory bindings
 		fc.SetFaults(FakeClientFaults{UpsertEgressPolicyErr: errors.New("transient")})
 		if _, err := b2.BindCredentials(ctx, githubOnly(), backend.ApplyOptions{}); err == nil {
 			t.Fatal("expected bind to fail")
@@ -498,7 +488,7 @@ func TestRev2F6RollbackConcurrencyAndForceUnbind(t *testing.T) {
 	t.Run("snapshot_read_failure_mutates_nothing", func(t *testing.T) {
 		fc := seed()
 		fc.SetFaults(FakeClientFaults{GetRBACErr: errors.New("apiserver down")})
-		b, _ := New(Config{Client: fc})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 		if _, err := b.BindCredentials(ctx, githubOnly(), backend.ApplyOptions{}); err == nil {
 			t.Fatal("expected bind to fail when prior RBAC cannot be read")
 		}
@@ -516,7 +506,7 @@ func TestRev2F6RollbackConcurrencyAndForceUnbind(t *testing.T) {
 	} {
 		t.Run("force_unbind_continues_but_returns_error_"+name, func(t *testing.T) {
 			fc := seed()
-			b, _ := New(Config{Client: fc})
+			b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc})
 			if _, err := b.BindCredentials(ctx, githubOnly(), backend.ApplyOptions{}); err != nil {
 				t.Fatalf("bind: %v", err)
 			}
@@ -551,15 +541,16 @@ func TestRev2F7GatewayTokenChecksCaseInsensitive(t *testing.T) {
 	fc := NewFakeClient().SeedSecret("tenant-a", "legacy-secret", "token", "kc-canary-rev2-f7")
 
 	t.Run("env_expose_substring_name_rejected", func(t *testing.T) {
-		b, _ := New(Config{Client: fc, SnapshotFidelity: SnapshotFidelityNone})
+		// ADR-016.1: expose: env is refused before env-name checks run.
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: fc, SnapshotFidelity: SnapshotFidelityVolumes})
 		in := rev2EnvIntent()
 		in.Credentials[0].Env = "OPENCLAW_GATEWAY_TOKEN_V2"
-		if _, err := b.BindCredentials(ctx, in, backend.ApplyOptions{}); !errors.Is(err, backend.ErrPolicyViolation) {
-			t.Fatalf("expected ErrPolicyViolation, got %v", err)
+		if _, err := b.BindCredentials(ctx, in, backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+			t.Fatalf("expected ErrCapabilityUnsupported, got %v", err)
 		}
 	})
 	t.Run("mediated_prefixed_name_rejected", func(t *testing.T) {
-		b, _ := New(Config{Client: NewFakeClient().SeedSecret("tenant-a", "github-token", "token", "kc-canary-rev2-f7b")})
+		b, _ := New(Config{UnsafeDirectEgressPolicyWrites: true, Client: NewFakeClient().SeedSecret("tenant-a", "github-token", "token", "kc-canary-rev2-f7b")})
 		in := buildTestK8sIntent("tenant-a", "f7")
 		in.Credentials = in.Credentials[1:2]
 		in.Credentials[0].Env = "X_OPENCLAW_GATEWAY_TOKEN"

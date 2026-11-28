@@ -2,6 +2,7 @@ package credential
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/bootstrap"
@@ -58,7 +59,8 @@ const (
 	// PlaceholderPrefix prefixes non-secret placeholder tokens exposed inside gVisor Actor env.
 	PlaceholderPrefix = "kc-ph-"
 
-	// SnapshotFidelityNone disables Actor runtime snapshots (required if unsafe expose: env is opted in).
+	// SnapshotFidelityNone is not a valid Kubernetes fidelity (ADR-016.1): ateapi v1.0.1
+	// has no NONE and the server rejects it. New() refuses it with ErrCapabilityUnsupported.
 	SnapshotFidelityNone = "SNAPSHOT_FIDELITY_NONE"
 
 	// SnapshotFidelityMemory captures Actor process memory snapshots (strictly forbidden with expose: env, C-03).
@@ -92,15 +94,31 @@ var DefaultForbiddenNamespaces = []string{
 	"default",
 }
 
+// DefaultWorkerNamespace is the substrate WorkerPool namespace (and per-tenant prefix).
+const DefaultWorkerNamespace = bootstrap.DefaultWorkerNamespace
+
+// IsProtectedNamespace reports whether ns is a system or substrate namespace that may
+// never hold tenant credentials or deliveries (C-05): DefaultForbiddenNamespaces, any
+// kube-* namespace, and the substrate worker namespace or any "<worker>-*" namespace.
+func IsProtectedNamespace(ns string) bool {
+	n := strings.ToLower(strings.TrimSpace(ns))
+	if n == "" {
+		return false
+	}
+	return slices.Contains(DefaultForbiddenNamespaces, n) ||
+		strings.HasPrefix(n, "kube-") ||
+		n == DefaultWorkerNamespace || strings.HasPrefix(n, DefaultWorkerNamespace+"-")
+}
+
 // Capabilities returns the declared backend.CredentialCapabilities for the production
 // Kubernetes credential backend (ADR-009, C-03).
-// SupportsMemorySnapshotWithEnv is unconditionally false.
+// SupportsMemorySnapshotWithEnv is unconditionally false and expose: env is never
+// supported (ADR-016.1: production always snapshots).
 func Capabilities() backend.CredentialCapabilities {
 	return backend.CredentialCapabilities{
 		SupportedExposeModes: []intent.CredentialExposeMode{
 			intent.CredentialExposeMediated,
 			intent.CredentialExposeGateway,
-			intent.CredentialExposeEnv,
 		},
 		SupportedInjectionLocations:   []string{"header"},
 		SupportedProviders:            []string{"default", "env", "vault", "aws", "gcp", "1password"},
@@ -109,11 +127,10 @@ func Capabilities() backend.CredentialCapabilities {
 }
 
 // knownSnapshotFidelities lists the Agent Substrate v1.0.1 SnapshotFidelity enum values
-// accepted by New(). "" is accepted and treated as the Substrate default (memory + golden).
+// accepted by New(). SNAPSHOT_FIDELITY_NONE is excluded (ADR-016.1). "" is accepted and treated as the Substrate default (memory + golden).
 var knownSnapshotFidelities = map[string]bool{
 	"":                          true,
 	SnapshotFidelityUnspecified: true,
-	SnapshotFidelityNone:        true,
 	SnapshotFidelityVolumes:     true,
 	SnapshotFidelityRootFS:      true,
 	SnapshotFidelityMemory:      true,

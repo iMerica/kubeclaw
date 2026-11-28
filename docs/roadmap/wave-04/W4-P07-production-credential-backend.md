@@ -2,7 +2,7 @@
 id: "W4-P07"
 wave: 4
 title: "Production credential backend"
-status: "complete"
+status: "review"
 priority: "critical"
 dependencies:
   - "W4-P02"
@@ -230,3 +230,131 @@ Carried to W4-P10 (non-blocking):
 - Atespace hash suffix is 40 bits (`shortHash` `sum[:5]`); consider 64+ bits.
 - Placeholder values rotate once because of the `\x00` key separator.
 - Live namespace-policy reload convergence and the 10s `atenet-egress` cache TTL.
+
+## Revision 5 (W4-P10 prerequisite)
+
+Reopened by owner follow-up. Status set to `review`. Design and tests are shared with W4-P06 Revision 5.
+
+| # | Carry-item | Fix | Test |
+|---|------------|-----|------|
+| 1 | Single writer for the per-workload `EgressPolicy` | New `Config.EgressContributions *network.ContributionRegistry`. When set, `BindCredentials` publishes the credential-owned `CredentialURI` values (`contribution.go` `buildContribution`) after RBAC and the namespace-policy grant, and never calls `Client.Get/Upsert/DeleteEgressPolicy`; a publish failure (e.g. stale generation) runs the existing `restoreAll` rollback. `UnbindCredentials` withdraws the contribution. `New` fails closed without a registry unless the test-only `UnsafeDirectEgressPolicyWrites` is set. | `TestSingleWriter_CredentialNeverWritesEgressPolicy`, `TestSingleWriter_NewRequiresRegistry`, `TestSingleWriter_OutOfOrder`, `TestSingleWriter_ContributionCannotWidenOrDrop`, `TestSingleWriter_ConcurrentReconcile` |
+| 2 | Typed-nil `Client` | `New` rejects a typed-nil `Client` (`ErrBackendUnavailable`). | `TestSingleWriter_NewRequiresRegistry` |
+| 3 | Credential URIs in namespace `default` | Network compiler rejects mediated credentials in an empty/`default` workload namespace; registry `Publish` rejects any `default`-namespace URI. | `TestRev5_DefaultNamespaceCredentialURIRejected`, `TestSingleWriter_ContributionCannotWidenOrDrop/default_namespace_URI_rejected_at_publish` |
+
+Not addressed here (still carried): 40-bit atespace hash suffix, placeholder rotation from the `\x00` separator, live namespace-policy reload convergence and the 10s `atenet-egress` cache TTL, and `atenet-egress` label selection (W4-P08).
+
+### Verification (Revision 5)
+
+- `go build`, `go vet`, `go test -race -count=1 ./internal/backend/kubernetes/credential/...`: PASS
+
+## Revision 6 (W4-P10 prerequisite)
+
+Reopened by owner follow-up. Status: `review`. The design is shared with W4-P06 Revision 6.
+
+| # | Finding | Fix | Test |
+|---|---------|-----|------|
+| NB | Unbind must revoke from the live EgressPolicy | `UnbindCredentials` calls `EgressContributions.WithdrawAndRevoke` and blocks until the network backend (`RevokeCredentials`) has removed every credential-bearing rule, or deleted the policy. A revocation failure, or no registered network backend, fails the unbind (with `Force`, the remaining cleanup still runs and the error is returned). | `TestRev6_UnbindRevokesLiveEgressPolicy`, `TestRev6_UnbindFailsClosedWithoutRevocation` (no network backend; put+delete fail; put fails then delete) |
+| NB | `UnsafeDirectEgressPolicyWrites` with live clients | `New` rejects the flag unless `Client` is the in-memory `FakeClient` (a marker method that test wrappers embedding it inherit), and whenever `EgressContributions` is also set. | `TestRev6_UnsafeDirectWritesRejectedWithLiveClient` |
+| NB | URI namespace pinned to workload namespace | Enforced by the network merge (W4-P06 Revision 6). | network `TestRev6_MergePinsURINamespace` |
+
+### Verification (Revision 6)
+
+- `go build`, `go vet`, `go test -race -count=1 ./internal/backend/kubernetes/credential/...`: PASS (with the network tree and `./internal/conformance/...`)
+
+Still carried: 40-bit atespace hash suffix, placeholder rotation, namespace-policy reload convergence, the 10s `atenet-egress` TTL (this also delays revocation), and `atenet-egress` label selection (W4-P08).
+
+## Revision 7 (W4-P10 prerequisite)
+
+Status: `review`. Credential-side effects of the W4-P06 Revision 7 fixes (code changes are in `internal/backend/kubernetes/network/`):
+
+- Unbind revocation (`WithdrawAndRevoke`) now fails closed on an unreadable live policy: `RevokeCredentials` deletes it (deny all) and errors only if the delete fails (`TestRev7_2_RevokeDeletesOnReadError`).
+- A `ContributionRegistry` accepts one revoker, so a stale network backend cannot rewrite credential rules after unbind (`TestRev7_3_SetRevokerOnce`).
+- Credential effects hidden in unknown proto fields at any depth (CredentialHeader, HttpRuleEffects, and the rest) are rejected on every decoded response (`TestRev7_1_UnknownFieldsRejectedAtAnyDepth`).
+
+### Verification (Revision 7)
+
+- `go build`, `go vet`, `go test -race -count=1 ./internal/backend/kubernetes/credential/...`: PASS (with the network tree, `./internal/conformance/...` and `go build ./...`)
+
+## Orchestrator acceptance, Revisions 5-7 (2026-11-27)
+
+Independent focused re-review of Revision 7: **PASS**. Status set to `complete`. Dependency: `google.golang.org/grpc v1.78.0` added (user-approved); upstream `go.ate.dev/substrate v1.0.1` ateapi/v1 stubs vendored byte-identical under `network/internal/ateapiv1` (requiring the module would bump go 1.26.1 -> 1.27.0 and k8s.io 0.35.3 -> 0.37.0).
+
+Carried to W4-P10:
+- Wire `NewLiveConfig` with the ateapi gRPC client, one shared `ContributionRegistry` for network + credential, `ResolveActor` matching substrate actor naming, and matching atespace naming.
+- Run `PodCNIProbe` live (digest-pinned image with `nc`).
+- Revocation lags up to the 10s `atenet-egress` cache TTL; 5s clock-skew margin assumes NTP.
+- A transient read error during unbind deletes the policy (deny-all, intended).
+- Test-only `FakeEgressPolicyClient.IsPolicyConverged` still skips revision 0.
+- Earlier W4-P07 items: 40-bit atespace hash, placeholder rotation via `\x00` separator, namespace-policy reload convergence.
+
+## Revision 8 (W4-P10 blocker)
+
+Status: `review`. Reopened for W4-P10 blocker B4 and ADR-016.1. Code is in `internal/backend/kubernetes/credential/` only.
+
+### A. Live `credential.Client` (B4)
+
+`live_client.go`: `LiveClient` implements `Client` with client-go (`kubernetes.Interface`). Credential needs no ateapi calls: EgressPolicy stays network-owned.
+
+- Construction (`NewLiveClient`) fails closed on nil or typed-nil clientsets (`ErrBackendUnavailable`) and on an empty, invalid or forbidden tenant namespace allowlist (`default`, `ate-system`, the gateway, controller and `kube-*` namespaces).
+- `VerifySecretKey`: `get` on one Secret, only in `TenantSecretNamespaces` or the gateway namespace. Other namespaces are refused before any API call. Errors carry the Kubernetes reason only; Secret bytes and server messages are never returned or echoed.
+- EgressPolicy methods always return `ErrPolicyViolation` with zero API calls. `New` already refuses `UnsafeDirectEgressPolicyWrites` with any non-fake client, so the single-writer contract (`ContributionRegistry`, `WithdrawAndRevoke`) is unchanged.
+- Namespace policy: strict YAML decode (`KnownFields`), so unknown fields fail closed. Missing ConfigMap is `ErrNotFound`, empty data is default deny. `PutNamespacePolicy` writes only `ate-system/k8s-credential-provider-namespace-policy`, requires the data to equal the rendered document (single key), requires a preceding read and refuses with `ErrConflict` if the live `resourceVersion` changed since that read. Labels and annotations are merged, not replaced.
+- RBAC: exactly one Role and one RoleBinding with the workload's deterministic name, in an allowed tenant namespace, managed label present, rules `get` on named `secrets` only, sole subject the `k8s-credential-provider` ServiceAccount, `roleRef.kind=Role`. Unmanaged same-name objects are never overwritten (`ErrConflict`) or deleted. A moved bundle deletes the stale managed copy in other tenant namespaces. Lookup is `get` by name across the allowlist (no `list`, no cluster scope).
+- Least-privilege RBAC for the controller is documented on `LiveClient` (secrets get in tenant + gateway namespaces; roles/rolebindings get/create/update/delete in tenant namespaces; configmaps get/create/update on the one resourceName in `ate-system`).
+
+### B. ADR-016.1 (matches substrate W4-P02 Revision 2)
+
+- `New` refuses `SNAPSHOT_FIDELITY_NONE` (any case/whitespace) with `ErrCapabilityUnsupported`; it is removed from `knownSnapshotFidelities`. Empty fidelity stays the Substrate default (MEMORY + golden).
+- `expose: env`: no opt-in or strict isolation stays `ErrPolicyViolation`; every other case is now an unconditional `ErrCapabilityUnsupported`, whatever the config. The NONE-based allow path (`isMemoryOrGoldenSnapshotActive`) is deleted.
+- `Capabilities().SupportedExposeModes` is `[mediated, gateway]`.
+- Tests changed: `credential_test.go` steps 4/5 of `TestC03UnsafeEnvMemorySnapshotRejectionAndStatusReporting` (now NONE refused in `New`; env with VOLUMES, golden off, idleSuspend off refused with zero writes and no canary); `TestConformancePortableSuiteWithKubernetesCredential` uses the default config and skips only `StatusRollup` (its `expose: env` subcase), as substrate does; `revision2_test.go` `explicit_none_allows_env` and `none_with_golden_rejected` replaced by `none_rejected_in_New_ADR016_1`; `TestRev2F7.../env_expose_substring_name_rejected` now expects `ErrCapabilityUnsupported`.
+
+### C. Delivery of per-actor auth ID and `OpenClawConfigJSON`
+
+ateapi v1.0.1 cannot carry either. Its volume kinds are `durable_dir` (snapshotted), `external` (CSI, preview-gated), `image` (digest-pinned OCI, read-only) and `system_info` (actor metadata and trust bundles). `EnvVar` is snapshotted with memory (C-03). There is no Secret or ConfigMap volume, so a read-only Secret mount into an Actor is not possible on v1.0.1.
+
+Implemented within ownership: `LiveClient.PutWorkloadDelivery` / `DeleteWorkloadDelivery` write an immutable, labeled per-workload Secret `DeliverySecretName(ref)` in a tenant namespace with exactly two keys (`auth-id`, `openclaw.json`). Only `DeliveryDigest` (sha256) appears in annotations, status or errors. Same digest is a no-op, a new digest is delete + create, unmanaged same-name Secrets are a conflict and are never deleted. The Secret never touches Actor env, rootfs or durable volumes, so it is never in a snapshot.
+
+What substrate / W4-P10 must wire (not done here, outside ownership):
+1. Substrate calls `PutWorkloadDelivery` before `CreateActor` and records the digest in its template revision input; `DeleteWorkloadDelivery` after the Actor is deleted.
+2. Mediated read path into the Actor: the OpenClaw launcher fetches the payload at startup over `atenet-egress` from a KubeClaw-owned in-cluster endpoint that reads the delivery Secret, authenticated by the actor's SPIFFE identity from the `system_info` volume. The payload is held in memory only and re-fetched after every Resume/Restore (it must not be written to rootfs or durable volumes). This needs a network allow rule for that endpoint and a small server; neither exists yet.
+3. Alternative for the non-secret config only: an `image` volume built per config digest. It is read-only but changing it invalidates snapshots and needs a registry write path.
+4. Until 1 and 2 land, F3 (gateway client key delivery) and the auth-ID gap remain open.
+
+### D. Carry-items
+
+- Atespace hash: still 40-bit. Substrate (`substrate/compiler.go shortHash`) and network (`network/compiler.go shortHash`) both use `sum[:5]`, and `ActorDirectory` fails closed on any naming mismatch. Widening only credential would break the composed stack. The change must be made in all three packages in one revision (proposed `sum[:8]`, 16 hex chars, same `joinDNSLabelSuffix`).
+- Placeholder rotation: switching `CanonicalWorkloadKey` to the `\x00` separator changed `PlaceholderForCredential` for existing workloads once. Placeholders are non-secret and re-rendered on every bind, so the impact is one config change (and template revision) per existing workload at upgrade. Not changed: adding a version epoch now would rotate them again for no security gain.
+- Namespace-policy reload convergence: the client writes with optimistic concurrency, but observing that k8s-credential-provider reloaded the ConfigMap needs a provider-side signal (none in v1.0.1). Still carried, together with the 10s `atenet-egress` TTL.
+
+### Findings map
+
+| # | Finding | Fix | Test |
+|---|---------|-----|------|
+| B4 | No live `credential.Client` | `LiveClient` (client-go) | `TestW4P07Rev8_NewLiveClientFailsClosed`, `TestW4P07Rev8_VerifySecretKey` (allowlist, zero calls, forbidden reason without server message), `TestW4P07Rev8_EgressPolicyMethodsRefusedSingleWriter` (also typed-nil and unsafe direct writes in `New`), `TestW4P07Rev8_NamespacePolicyReadWrite` (unknown fields, concurrent change, write without read, wrong target, tampered data), `TestW4P07Rev8_RBACLifecycleAndRefusals` (9 unsafe bundles, unmanaged Role), `TestW4P07Rev8_BackendOverLiveClientSingleWriter`, `TestW4P07Rev8_LiveKindCredentialReadOnly` |
+| ADR-016.1 | NONE fidelity; env allowed with NONE | NONE refused in `New`; env unconditional capability error; caps drop env | `TestC03UnsafeEnvMemorySnapshotRejectionAndStatusReporting`, `TestRev2F1.../none_rejected_in_New_ADR016_1`, `TestW4P07Rev8_ADR016_1CapabilitiesNeverListEnv`, `TestConformancePortableSuiteWithKubernetesCredential` |
+| Substrate gap | Auth ID / config not on ateapi | Delivery Secret + documented mediated path | `TestW4P07Rev8_WorkloadDeliverySecret` |
+
+### Verification (Revision 8)
+
+- `go build ./...`: PASS
+- `go vet ./internal/backend/kubernetes/credential/...`: PASS
+- `go test -race -count=1 ./internal/backend/kubernetes/credential/...`: PASS
+- `go test -count=1 ./internal/conformance/...`: PASS
+- Live, read-only, context `kind-substrate`: `KUBECLAW_LIVE_KIND=1 go test -run TestW4P07Rev8_LiveKindCredentialReadOnly`: PASS (`namespace-policy entries=0`; absent Secret and RBAC read as `ErrNotFound`). No writes.
+
+### Residual risks (Revision 8)
+
+- The live write path (RBAC create/update, ConfigMap update) has only run against the fake clientset.
+- `test/e2e/production` still builds credential with in-memory clients; W4-P10 must construct `NewLiveClient` with the tenant allowlist and grant the documented RBAC. Any composer code passing `SNAPSHOT_FIDELITY_NONE` to credential `New` now fails.
+- Delivery read path (section C) is unimplemented; F3 and auth-ID delivery stay blocked.
+
+## Revision 9 (review fixes)
+
+| # | Finding | Fix | Test |
+|---|---------|-----|------|
+| 1 (blocking) | `PutWorkloadDelivery` adopted a planted Secret that only carried the managed label and digest annotation | On an existing Secret whose annotation matches, `liveDeliveryMatches` now requires `Immutable == true`, type Opaque, exactly the keys `auth-id` and `openclaw.json`, no `stringData`, and `DeliveryDigest(live.Data) == digest` (constant-time). Anything else returns `ErrConflict`. | `TestW4P07Rev9_PutWorkloadDeliveryRejectsPlantedSecret` (reviewer payload, evil data immutable, real data mutable, immutable=false, extra key, missing key, wrong type; genuine Secret stays a no-op) |
+| 6a | Forbidden namespace list missed `kube-*` and substrate worker namespaces | `IsProtectedNamespace` rejects `DefaultForbiddenNamespaces`, every `kube-*` namespace, `kubeclaw-workers` and `kubeclaw-workers-*`. Used by the live client tenant allowlist, workload namespace checks and `validateTenantSecretNamespace` (policy ConfigMap and RBAC). | `TestW4P07Rev9_ProtectedNamespaces` |
+| 6b | `DeleteWorkloadDelivery` skipped ref validation | Calls `validateWorkloadRefParts` before any API call. | `TestW4P07Rev9_DeleteWorkloadDeliveryValidatesRef` |
+
+Verification: `go build`, `go vet`, `go test -race -count=1` on `./internal/backend/kubernetes/credential/...` pass; `go test ./internal/conformance/...` and `go build ./...` pass.
