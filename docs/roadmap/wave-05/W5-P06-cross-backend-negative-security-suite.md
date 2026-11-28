@@ -2,7 +2,7 @@
 id: "W5-P06"
 wave: 5
 title: "Cross-backend negative security suite"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W5-P02"
@@ -149,3 +149,7 @@ Risks:
 - Kubernetes caps for negotiation are the portable baseline (live network caps need cluster probes); backend compile still runs for real.
 
 Follow-ups: W5-P07 (parity gate can consume `security.Cases` and the evidence lines).
+
+## Orchestrator acceptance (2026-11-28)
+
+Review r1 FAIL (2 blocking: live probes misclassified reached targets as blocked), fixed in f094391. Review r2 PASS. Non-blocking notes in W5-backlog.md.

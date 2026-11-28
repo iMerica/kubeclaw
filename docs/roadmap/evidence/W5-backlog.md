@@ -39,3 +39,4 @@
 ## W5-P06 review r1 (2026-11-28, FAIL -> fixed)
 - Blocking (fixed): production HTTP probes counted any non-2xx/3xx as blocked; local curl counted any 403 as blocked. Now blocked only on the backend's own deny (atenet-egress 403 "egress denied"; sbx CONNECT refusal or 403 with sbx deny body) or a fixed set of no-connection error codes.
 - Non-blocking: production positive-control URL must be allowed by the Actor's EgressPolicy (document as required); `Covers` positive control only uses well-formed resources.
+- W5-P06 r2 (PASS) notes: ECONNRESET/ETIMEDOUT as blocked relies on the transparent atenet-egress proxy being in path; local 000/000 also covers a direct TLS handshake failure; fixed /tmp/kc-probe-* names unsafe for parallel probes.
