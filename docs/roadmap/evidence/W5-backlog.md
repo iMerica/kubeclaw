@@ -21,3 +21,9 @@
 - Wire `internal/cli/policy.Sink` to a durable audit sink.
 - Optional full plan capability negotiation in `allow --dry-run` once backend capability declarations are importable without backend deps.
 - Config file discovery (env var or project default) instead of fixed `./openclaw.yaml`.
+
+## W5-P02/P03/P04 review (2026-11-28, PASS)
+- CLI audit sink is in-memory only; policy.change events are not persisted.
+- CLI `commit()` uses os.WriteFile (not atomic); use temp file plus rename.
+- `credential.AuthorizeAudited` emits no event for invalid-target and unknown-binding denials.
+- `Deny` assumes normalized rules are index-aligned with spec rules; breaks silently if normalization reorders or dedupes.

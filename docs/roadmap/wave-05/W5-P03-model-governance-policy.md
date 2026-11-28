@@ -2,7 +2,7 @@
 id: "W5-P03"
 wave: 5
 title: "Model governance policy"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W5-P01"
@@ -109,3 +109,7 @@ Decisions:
 Risks: `AuthorizeAudited` returns an audit error for model names outside the audit `tokenRe` grammar; the verdict is unaffected.
 
 Follow-ups: W5-P06 (negative suite should call `model.Authorize`), W5-P07 (parity), runtime wiring in the model gateway/CLI (not owned here).
+
+## Orchestrator acceptance (2026-11-28)
+
+Independent review PASS, no blocking findings. Non-blocking notes in W5-backlog.md.

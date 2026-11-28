@@ -2,7 +2,7 @@
 id: "W5-P02"
 wave: 5
 title: "Egress policy UX and commands"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W5-P01"
@@ -118,3 +118,7 @@ Unresolved risks:
 - Default file is `./openclaw.yaml`; no discovery.
 
 Follow-ups: W5-P05 backlog (durable audit sink for CLI), W5-P07 (parity gate may reuse `portability`).
+
+## Orchestrator acceptance (2026-11-28)
+
+Independent review PASS, no blocking findings. Non-blocking notes in W5-backlog.md.

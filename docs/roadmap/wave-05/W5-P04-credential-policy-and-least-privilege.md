@@ -2,7 +2,7 @@
 id: "W5-P04"
 wave: 5
 title: "Credential policy and least privilege"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W5-P01"
@@ -111,3 +111,7 @@ Decisions:
 Risks: no runtime caller yet; mediation proxies must call `Authorize` per request to get the guarantee.
 
 Follow-ups: W5-P06, W5-P07, backend mediation wiring.
+
+## Orchestrator acceptance (2026-11-28)
+
+Independent review PASS, no blocking findings. Non-blocking notes in W5-backlog.md.
