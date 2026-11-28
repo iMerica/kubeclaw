@@ -635,3 +635,10 @@ Status: accepted
 Date: 2026-11-27 (user)
 
 Decision: the first milestone ("hello world") is the local backend only. OpenClaw runs in an sbx sandbox, the gateway is healthy with token auth, default deny holds, one allowed model call goes through a mediated credential, and restart and delete work (the W3-P07 smoke gate, ADR-017). All W4 production work pauses until the MVP passes. The production browser (W4-P05) is deferred past the MVP. W4 phases currently in `review` stay in `review`; their work is kept but not reviewed until W4 resumes.
+
+## ADR-019 Production browser out of the W4-P10 gate
+
+Status: accepted
+Date: 2026-11-27 (user)
+
+Decision: W4-P05 (production browser) stays at `review` and is excluded from the W4-P10 smoke gate and from the W4 review pass. ADR-017's smoke list does not include the browser. W4-P10 runs with the browser disabled; COMPATIBILITY.md records the production browser as not yet gated.
