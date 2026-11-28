@@ -270,6 +270,17 @@ type Config struct {
 	// "verified" status would be meaningless in production.
 	UnsafeAllowInMemoryClients bool
 
+	// CredentialContributions is the single-writer hand-off from the credential backend.
+	// The network backend is the only writer of the per-workload EgressPolicy; mediated
+	// credential URIs come exclusively from the contribution published for the same
+	// intent generation (see contribution.go). Required whenever the intent declares
+	// mediated credentials, unless UnsafeAllowInMemoryClients is set (tests only).
+	CredentialContributions *ContributionRegistry
+
+	// UnsafeSkipCredentialContributions lets the network backend emit intent-derived
+	// credential URIs without a contribution. TESTS ONLY.
+	UnsafeSkipCredentialContributions bool
+
 	// UnsafeSkipDNSLookupFamilyProbe disables the mandatory ClusterProbe-based
 	// atenet-egress dns_lookup_family verification. TESTS ONLY: without it,
 	// ApplyPolicy and VerifyEnforcement fail closed when ClusterProbe is nil.

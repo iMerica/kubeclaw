@@ -925,6 +925,20 @@ func buildCredentialEffects(
 		if cred.Expose != intent.CredentialExposeMediated {
 			continue
 		}
+		// The secret namespace is pinned to the workload namespace. An empty workload
+		// namespace canonicalizes to "default", which the credential backend forbids
+		// (C-05: namespace-policy grants are namespace-granular), so reject it here
+		// instead of emitting an ate-secret://.../default/... URI.
+		if strings.TrimSpace(secretNamespace) == "" || strings.EqualFold(strings.TrimSpace(secretNamespace), "default") {
+			return nil, nil, backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentNetworkPolicy,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("mediated credential %q requires a dedicated workload namespace: secret namespace %q is forbidden (C-05; an empty namespace defaults to \"default\")", cred.Name, "default"),
+				"set metadata.namespace to a dedicated tenant namespace (not empty and not 'default')",
+				backend.ErrPolicyViolation,
+			)
+		}
 		if cred.Inject == nil {
 			return nil, nil, backend.NewError(
 				intent.TargetKubernetes,

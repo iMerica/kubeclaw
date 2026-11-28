@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -24,9 +25,59 @@ type Backend struct {
 	now          func() time.Time
 	wait         func(ctx context.Context, d time.Duration) error
 
+	// liveClients is true when any supplied EgressClient/CNIApplier is not an
+	// in-memory test fake. Unsafe* test options are rejected and the credential
+	// merge is never skipped in that case.
+	liveClients bool
+
+	// refLocks serializes ApplyPolicy and RevokeCredentials per workload so a
+	// revocation cannot interleave with a write that merged the old contribution.
+	refLocksMu sync.Mutex
+	refLocks   map[string]*refLock
+
 	mu      sync.RWMutex
 	tracked map[string]trackedPolicyState
 	lastCNI *bootstrap.CNIProbeResult
+}
+
+type refLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (b *Backend) lockRef(key string) func() {
+	b.refLocksMu.Lock()
+	l, ok := b.refLocks[key]
+	if !ok {
+		l = &refLock{}
+		b.refLocks[key] = l
+	}
+	l.refs++
+	b.refLocksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		b.refLocksMu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(b.refLocks, key)
+		}
+		b.refLocksMu.Unlock()
+	}
+}
+
+// inMemoryNetworkClient marks the in-package test fakes. Anything else is live.
+type inMemoryNetworkClient interface{ inMemoryNetworkClient() }
+
+func (*FakeEgressPolicyClient) inMemoryNetworkClient()     {}
+func (*MemoryNetworkPolicyApplier) inMemoryNetworkClient() {}
+
+func isLiveNetworkClient(v any) bool {
+	if v == nil || isNilInterface(v) {
+		return false
+	}
+	_, mem := v.(inMemoryNetworkClient)
+	return !mem
 }
 
 type trackedPolicyState struct {
@@ -90,6 +141,20 @@ func New(cfg Config) (*Backend, error) {
 
 	// Either both clients are live, or (explicit test-only opt-in) both are nil and
 	// become in-memory fakes. A single nil client is never silently replaced.
+	// Typed-nil interface values (e.g. (*ClientSetNetworkPolicyApplier)(nil)) are
+	// rejected outright: they would pass a plain != nil check and panic on use.
+	for name, v := range map[string]any{"EgressClient": norm.EgressClient, "CNIApplier": norm.CNIApplier, "CNIProbe": norm.CNIProbe, "ClusterProbe": norm.ClusterProbe} {
+		if v != nil && isNilInterface(v) {
+			return nil, backend.NewError(
+				intent.TargetKubernetes,
+				backend.ComponentNetworkPolicy,
+				backend.ErrorCodeBackendUnavailable,
+				fmt.Sprintf("network backend %s is a typed nil pointer", name),
+				"pass an initialized client or leave the field unset",
+				backend.ErrBackendUnavailable,
+			)
+		}
+	}
 	bothLive := norm.EgressClient != nil && norm.CNIApplier != nil
 	bothNil := norm.EgressClient == nil && norm.CNIApplier == nil
 	if !bothLive && !(bothNil && norm.UnsafeAllowInMemoryClients) {
@@ -100,6 +165,18 @@ func New(cfg Config) (*Backend, error) {
 			"network backend requires a live EgressClient and CNIApplier (in-memory clients never reach the cluster; refusing to report unverifiable enforcement)",
 			"supply live EgressPolicyClient and NetworkPolicyApplier implementations (set UnsafeAllowInMemoryClients only in tests)",
 			nil,
+		)
+	}
+
+	live := isLiveNetworkClient(norm.EgressClient) || isLiveNetworkClient(norm.CNIApplier)
+	if live && (norm.UnsafeAllowInMemoryClients || norm.UnsafeSkipCredentialContributions || norm.UnsafeSkipDNSLookupFamilyProbe) {
+		return nil, backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodePolicyViolation,
+			"network backend Unsafe* test options are forbidden with live EgressClient/CNIApplier",
+			"remove UnsafeAllowInMemoryClients, UnsafeSkipCredentialContributions and UnsafeSkipDNSLookupFamilyProbe",
+			backend.ErrPolicyViolation,
 		)
 	}
 
@@ -115,14 +192,22 @@ func New(cfg Config) (*Backend, error) {
 		cniApplier = NewMemoryNetworkPolicyApplier()
 	}
 
-	return &Backend{
+	b := &Backend{
 		cfg:          norm,
 		egressClient: egressClient,
 		cniApplier:   cniApplier,
 		now:          nowFn,
 		wait:         waitFn,
+		liveClients:  live,
+		refLocks:     make(map[string]*refLock),
 		tracked:      make(map[string]trackedPolicyState),
-	}, nil
+	}
+	if norm.CredentialContributions != nil {
+		if err := norm.CredentialContributions.SetRevoker(b.RevokeCredentials); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
 }
 
 // ProbeCNIEnforcement executes the live CNI NetworkPolicy negative probe (C-06 / NT-01).
@@ -231,6 +316,13 @@ func (b *Backend) ApplyPolicy(ctx context.Context, desired *intent.OpenClawInten
 		return backend.PolicyStatus{}, err
 	}
 	ref := compiled.Ref
+	unlockRef := b.lockRef(canonicalRefKey(ref))
+	defer unlockRef()
+
+	// 1b. Single-writer merge of the credential backend's contribution (W4-P10).
+	if err := b.mergeContribution(compiled, desired.Generation); err != nil {
+		return backend.PolicyStatus{Ref: ref, ObservedGeneration: desired.Generation, Message: err.Error()}, err
+	}
 
 	// 2. Verify live CNI NetworkPolicy enforcement fail-closed (C-06 / NT-01).
 	if _, err := b.ProbeCNIEnforcement(ctx); err != nil {
@@ -836,4 +928,103 @@ func defaultWait(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+// mergeContribution merges the credential backend's contribution into compiled as
+// the single EgressPolicy writer. Fails closed when the intent declares mediated
+// credentials and no registry is configured (outside the explicit test opt-in).
+func (b *Backend) mergeContribution(compiled *CompiledPolicy, generation int64) error {
+	reg := b.cfg.CredentialContributions
+	if reg == nil {
+		if len(policySlots(compiled.EgressPolicy)) == 0 || (!b.liveClients && (b.cfg.UnsafeAllowInMemoryClients || b.cfg.UnsafeSkipCredentialContributions)) {
+			return nil
+		}
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodeCapabilityUnsupported,
+			"mediated credentials require Config.CredentialContributions (single EgressPolicy writer)",
+			"share one ContributionRegistry between the credential and network backends",
+			nil,
+		)
+	}
+	var cp *CredentialContribution
+	if c, ok := reg.Get(compiled.Ref); ok {
+		cp = &c
+	}
+	return mergeCredentialContribution(compiled, cp, generation)
+}
+
+func isNilInterface(v any) bool {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return rv.IsNil()
+	}
+	return false
+}
+
+// RevokeCredentials removes every credential-bearing rule (any rule with
+// replaceHeaders effects) from the workload's live EgressPolicy. It is the
+// revoker the credential backend's UnbindCredentials blocks on, so an unbind
+// returns success only once the live object no longer references credentials.
+// If the narrowed policy cannot be written, the EgressPolicy is deleted (deny
+// all); if that also fails, the error is returned. Tracked state is dropped so
+// VerifyEnforcement reports not enforced until ApplyPolicy reconciles again.
+// Revocation reaches atenet-egress after its policy cache TTL (10s, C-09).
+func (b *Backend) RevokeCredentials(ctx context.Context, ref backend.WorkloadRef) error {
+	if err := ValidateRefIdentity(ref); err != nil {
+		return err
+	}
+	key := canonicalRefKey(ref)
+	unlock := b.lockRef(key)
+	defer unlock()
+
+	atespace, name := AtespaceNameForRef(ref), EgressPolicyNameForRef(ref)
+	live, err := b.egressClient.GetEgressPolicy(ctx, atespace, name)
+	if errors.Is(err, backend.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		// The live policy cannot be read or modelled (transport failure, policy
+		// violation, unknown fields, unmodelled effects): credential rules may
+		// still be live, so delete the policy (deny all).
+		b.mu.Lock()
+		delete(b.tracked, key)
+		b.mu.Unlock()
+		if delErr := b.egressClient.DeleteEgressPolicy(ctx, atespace, name); delErr != nil {
+			return errors.Join(err, delErr)
+		}
+		return nil
+	}
+	var kept []EgressRule
+	for _, r := range live.Policy.Rules {
+		if ruleCarriesCredential(r) {
+			continue
+		}
+		kept = append(kept, r.Clone())
+	}
+	if len(kept) == len(live.Policy.Rules) {
+		return nil
+	}
+	b.mu.Lock()
+	delete(b.tracked, key)
+	b.mu.Unlock()
+	if len(kept) > 0 {
+		narrowed := live.Clone()
+		narrowed.Policy = EgressPolicy{Rules: kept}
+		narrowed.Digest = ""
+		if _, putErr := b.egressClient.PutEgressPolicy(ctx, narrowed); putErr == nil {
+			return nil
+		} else if delErr := b.egressClient.DeleteEgressPolicy(ctx, atespace, name); delErr != nil {
+			return errors.Join(putErr, delErr)
+		}
+		return nil
+	}
+	return b.egressClient.DeleteEgressPolicy(ctx, atespace, name)
+}
+
+func ruleCarriesCredential(r EgressRule) bool {
+	has := func(e *HTTPRuleEffects) bool { return e != nil && len(e.ReplaceHeaders) > 0 }
+	return (r.HTTP != nil && has(r.HTTP.Effects)) || (r.HTTPS != nil && has(r.HTTPS.Effects))
 }

@@ -219,3 +219,129 @@ Carried to W4-P10 (non-blocking):
 - `atenet-egress` pod label mismatch with `model/constants.go`.
 - Credential URIs default the secret namespace to `default`, which the credential backend forbids; pin in integration.
 - Typed-nil clients pass the "both live" check in `New` (panic on use, not fail-open).
+
+## Revision 5 (W4-P10 prerequisite)
+
+Reopened by owner follow-up. Status set to `review`.
+
+| # | Carry-item | Fix | Test |
+|---|------------|-----|------|
+| 1 | Single writer for the per-workload `EgressPolicy` | New `contribution.go`. The network backend is the only writer. The credential backend publishes a typed `CredentialContribution` into a shared `ContributionRegistry` (`Config.CredentialContributions`). Field ownership: network owns every rule (protocol, host, port, and which header/prefix slots carry a credential); credential owns only each slot's `CredentialURI`. `mergeCredentialContribution` fails closed when the contribution is absent, at a different generation (transient), has an extra slot (would widen egress), misses a slot (would drop a credential), has duplicates, or names a `default`-namespace URI. The registry is generation-monotonic and remembers withdrawals, so out-of-order publishes cannot regress it. Digest is recomputed after merge. Without a registry, mediated credentials fail closed unless the test-only `UnsafeSkipCredentialContributions` (or `UnsafeAllowInMemoryClients`) is set. | `credential/singlewriter_test.go`: `TestSingleWriter_*` (out-of-order, stale generation, withdrawal, widen/drop payloads `evil.example.com`, `api.github.com:8443`, dropped/empty/renamed/duplicate slot, concurrent 20-generation reconcile under `-race`); `TestRev5_MissingRegistryFailsClosed` |
+| 2 | Live `EgressClient`, `CNIApplier`, `ClusterProbe`; real `ClusterCIDRs`/`APIServerCIDRs` | `live.go`: `NewLiveConfig` wires `ClientSetNetworkPolicyApplier`, `bootstrap.KubeClusterProbe` and a new active `PodCNIProbe` (control pod must reach the kubernetes Service, then a pod under a default-deny egress NetworkPolicy must not; inconclusive fails closed; objects cleaned up). `discovery.go`: `DiscoverClusterNetwork` reads `default/kubernetes` Service ClusterIPs + EndpointSlice addresses (API server), node `podCIDRs`, `ServiceCIDR` objects and `kube-system/kubeadm-config`. Fails closed if any category is empty or the kubernetes ClusterIP lies outside every service CIDR. Discovered values are unioned with explicit config. `NewLiveConfig` rejects nil/typed-nil clients, a missing registry and any `Unsafe*` option. `New` rejects typed-nil `EgressClient`, `CNIApplier`, `CNIProbe`, `ClusterProbe`. | `TestRev5_DiscoveryKindLike`, `TestRev5_DiscoveryFailsClosed`, `TestRev5_NewLiveConfig`, `TestRev5_NewRejectsTypedNilClients`, `TestRev5_LiveKindDiscovery` (env-gated) |
+| 3 | Credential URIs defaulting the secret namespace to `default` | `buildCredentialEffects` rejects mediated credentials when the workload namespace is empty or `default` (`ErrPolicyViolation`); URIs are pinned to the workload namespace. | `TestRev5_DefaultNamespaceCredentialURIRejected` |
+| 4 | `atenet-egress` label mismatch | Not changed here; belongs to W4-P08 (another agent). | n/a |
+
+Live kind (`kind-substrate`, read-only) discovery result: APIServerCIDRs `10.96.0.1/32, 172.18.0.2/32`; ClusterCIDRs `10.244.0.0/16, 10.244.0.0/24, 10.96.0.0/16`; all five sources present.
+
+### Commands (Revision 5)
+
+- `go build` / `go vet ./internal/backend/kubernetes/network/... ./internal/backend/kubernetes/credential/...`: PASS
+- `go test -race -count=1` on both trees: PASS
+- `KUBECLAW_LIVE_KIND=1 go test -run LiveKind ./internal/backend/kubernetes/network/`: PASS
+- `gofmt -l`: clean
+
+### Residual risks (Revision 5)
+
+- No live ateapi/v1 `EgressPolicyClient` exists: `EgressPolicy` lives in ate-api-server (gRPC + PostgreSQL), not a Kubernetes object, and `google.golang.org/grpc` plus ateapi stubs are not in `go.mod`. `NewLiveConfig` requires the caller to supply one and fails closed otherwise. Needs a dependency decision (owner).
+- `PodCNIProbe` was not run against kind (it creates pods; this task forbade mutation). Needs a digest-pinned image with `nc` and a probe namespace without pre-existing default-deny.
+- `ContributionRegistry` is in-process; both backends must run in the same controller process.
+- Test-only flags `UnsafeSkipCredentialContributions` (network) and `UnsafeDirectEgressPolicyWrites` (credential) keep legacy tests working; `NewLiveConfig` rejects them.
+
+## Revision 6 (W4-P10 prerequisite)
+
+Reopened by owner follow-up. Status: `review`.
+
+### A. Live ateapi EgressPolicy client
+
+`ateapi_client.go`: `GRPCEgressPolicyClient` implements `EgressPolicyClient` over gRPC (`substrate.ateapi.v1.Control`: `Get/Create/Update/DeleteActorEgressPolicy`, `ListActors`). Upstream models one EgressPolicy named `default` per Actor; resource `version` is the revision and `update_time + 10s` is the convergence deadline. Put is get, then create on NotFound, no-op when rules are equal, else update with `uid`/`version` preconditions. The response must echo the requested rules or the call fails.
+
+- TLS is mandatory: explicit `RootCAs` (the `servicedns.podcert.ate.dev/identity` ClusterTrustBundle), `ServerName` (`api.ate-system.svc`), TLS 1.2+. There is no plaintext, system-roots or `InsecureSkipVerify` path.
+- Auth matches the server's `authentication.yaml` (`jwtProviders`, issuer `kubernetes`, audience `api.ate-system.svc`). The client sends a per-RPC bearer ServiceAccount token, and that token requires transport security. An empty or malformed token is never sent.
+- Fail closed. Missing config returns `ErrBackendUnavailable` from the constructor. Every gRPC error maps by code only: NotFound becomes `ErrNotFound`; InvalidArgument becomes `ErrPolicyViolation`; Aborted, AlreadyExists and FailedPrecondition become `ErrConflict`; Unauthenticated, PermissionDenied and Unimplemented become `ErrBackendUnavailable`; anything else becomes `ErrTransient`. Server status messages and the token are never placed in errors.
+- Reads reject anything KubeClaw does not model: all-ports, actor-JWT header effects, rules with zero or several protocols, unknown rule fields, foreign atespace, a name other than `default`, version 0 and pending delete.
+- `ResolveActor` (required) maps `(atespace, EgressPolicyNameForRef)` to the Actor name. W4-P10 wires it to the substrate backend's actor naming.
+- `NewLiveConfig` now passes `Base.ClusterCIDRs` as explicit discovery input.
+
+Dependency rule (AGENTS.md):
+
+| Item | Answer |
+|------|--------|
+| Capability | Typed gRPC client for the ate-api-server `Control` service. EgressPolicy lives in ate-api-server (gRPC + PostgreSQL), not in the Kubernetes API. |
+| Why not owned | The wire contract is Agent Substrate's public API. Hand-writing protobuf encoding would duplicate it and drift. gRPC is the only transport the server exposes. |
+| Pinned version | Stubs copied verbatim from `go.ate.dev/substrate v1.0.1` `api/ateapi/v1`, which matches the live image `ghcr.io/agent-substrate/substrate/ateapi:v1.0.1@sha256:5d9f6da2...`. SHA-256: `ateapi.pb.go` `3763c179...59dd`, `ateapi_grpc.pb.go` `6ec82ad4...c9545`, `ateapi.proto` `ee882967...3f9e`, `LICENSE` `cfc7749b...d30`. Modules added: `google.golang.org/grpc v1.78.0`, which brings `google.golang.org/protobuf v1.36.10` (was 1.36.8), `google.golang.org/genproto/googleapis/rpc v0.0.0-20251029180050-ab9386a59fda` and `golang.org/x/oauth2` 0.30.0 to 0.32.0. |
+| Why copied, not required | Requiring `go.ate.dev/substrate v1.0.1` raises the repo `go` directive to 1.27.0. Through MVS it also moves `k8s.io/*` from 0.35.3 to 0.37.0 and `golang.org/x/net` from 0.47 to 0.60. That is too much churn for one client package. grpc v1.78.0 is the newest release that does not bump `x/net`/`x/sys`. |
+| Maintenance + license review | Apache-2.0 for both substrate and grpc-go, compatible with this repo; the LICENSE is kept next to the stubs. To refresh: copy the three files from the module at the cluster's image tag, record the new digests, then re-run `TestRev6_Ateapi*` and the live test. |
+| Adapter boundary | The stubs live in `network/internal/ateapiv1`, so only `internal/backend/kubernetes/network` can import them. Everything above that uses the existing `EgressPolicyClient` interface and the KubeClaw `EgressPolicy` types; no proto type leaks out. |
+| Exit strategy | Remove `ateapi_client.go` and `internal/ateapiv1`, then drop grpc from go.mod. Callers depend only on `EgressPolicyClient`, which has an in-memory fake. Once the repo is on Go 1.27 and k8s 0.37, switch to requiring the upstream module. |
+
+### B. Reviewer findings on Revision 5
+
+| # | Finding | Fix | Test |
+|---|---------|-----|------|
+| 1 (blocking) | `discovery.go` accepts partial data | New `DiscoverClusterNetworkWithOptions` (`ExplicitClusterCIDRs`). It uses every `spec.ClusterIPs` and every Service and EndpointSlice port (new `APIServerPorts`), and paginates node, EndpointSlice and ServiceCIDR lists. Each IP family present in the ClusterIPs needs at least one pod CIDR and one service CIDR of that family. Discovery fails if any node lacks podCIDRs and no explicit ClusterCIDRs are set. Every node podCIDR must sit inside an authoritative supernet (kubeadm `podSubnet` or explicit), and a missing supernet fails closed. A Forbidden or NotFound from ServiceCIDRs or kubeadm-config is named in the error, and kept as the cause, whenever that source was needed. | `TestRev6_1_DiscoveryRejectsPartialData` (reviewer payload plus one subtest per rule), `TestRev6_1_DiscoveryForbiddenSourcesNotSilent`, `TestRev6_1_DiscoveryPaginatesNodes` |
+| 2 (blocking) | `PodCNIProbe` verdicts | The image must match `<repo>@sha256:<64 hex>`. `classifyProbePod`: only reason `Completed` with exit 0 counts as reached, and only reason `Error` with exit 1 counts as blocked. Every other outcome is inconclusive and returns an error (OOMKilled, exit 127/2/143, eviction, image pull failure, missing status). Pods use `imagePullPolicy: IfNotPresent` with 100m CPU, 32Mi memory and 16Mi ephemeral-storage as both requests and limits. Cleanup errors other than NotFound are returned and clear `ActiveProbeExecuted`. | `TestRev6_2_ProbeImageMustBeDigestPinned`, `TestRev6_2_ClassifyProbePod`, `TestRev6_2_ProbeVerdicts` |
+| NB | Merge pins URI namespace | `mergeCredentialContribution` rejects a `default` workload namespace (EqualFold) and any contributed URI whose namespace differs from the workload namespace. `validateContributedHeader` rejects `default` with EqualFold. | `TestRev6_MergePinsURINamespace` (`tenant-b`, `kube-system`, upper-case ref ns, `DEFAULT` at publish) |
+| NB | Publish generation bounds | `Publish` rejects `Generation <= 0`. Generations are only compared, never incremented, so `MaxInt64` is accepted and terminal. | `TestRev6_PublishGenerationBounds` |
+| NB | Unbind revokes the live EgressPolicy | New `Backend.RevokeCredentials`, registered by `network.New` through `ContributionRegistry.SetRevoker`. It takes the same per-ref lock as `ApplyPolicy`, removes every rule that carries `replaceHeaders`, and falls back to deleting the policy (deny all) when the narrowed write fails. If both writes fail it returns the error. It also drops tracked state, so `VerifyEnforcement` stops reporting enforced. Credential `UnbindCredentials` blocks on `WithdrawAndRevoke` and fails closed when no network backend is registered. | credential `TestRev6_UnbindRevokesLiveEgressPolicy`, `TestRev6_UnbindFailsClosedWithoutRevocation` |
+| NB | Unsafe options with live clients | Any non-fake `EgressClient`/`CNIApplier` marks the backend live. `New` then rejects `UnsafeAllowInMemoryClients`, `UnsafeSkipCredentialContributions` and `UnsafeSkipDNSLookupFamilyProbe`, and `mergeContribution` never skips. `TestClientSetNetworkPolicyApplier_CRUD` now uses a real registry. | `TestRev6_UnsafeOptionsRejectedWithLiveClients` |
+
+ateapi client tests (bufconn with real TLS and bearer auth): `TestRev6_AteapiClientRoundTrip`, `...ListPaginates`, `...ConstructionFailsClosed`, `...TransportAndAuthFailClosed` (untrusted CA, server-name mismatch, wrong/empty token, token-source error, resolver error; no write happens and no token appears in errors), `...UnmodelledReadsFailClosed`, `...ErrorsOmitServerMessages`, `...RejectsInvalidPolicyBeforeRPC`.
+
+### Commands (Revision 6)
+
+- `go build`, `go vet` on `./internal/backend/kubernetes/network/... ./internal/backend/kubernetes/credential/...`: PASS
+- `go test -race -count=1` on both trees: PASS
+- `go test ./internal/conformance/...`: PASS
+- `go build ./...`: PASS; `go mod verify`: all modules verified; `go mod tidy` changed only go.sum
+- Live, read-only (`kind-substrate`, port-forward `deploy/ate-api-server 18443:443`, `servicedns` trust bundle, `ate-client` token with audience `api.ate-system.svc`): `KUBECLAW_LIVE_KIND=1 ... go test -run 'TestRev6_LiveKindAteapiReadOnly|TestRev5_LiveKindDiscovery'`: PASS. TLS and auth succeeded, with 0 atespaces and 0 EgressPolicies. A bogus token gets `Unauthenticated`, which maps to `ErrBackendUnavailable`. Discovery found `APIServerPorts [443 6443]` with all five sources. No objects were created or modified; the TokenRequest was the only write.
+
+### Residual risks (Revision 6)
+
+- Revocation reaches `atenet-egress` only after its 10s policy cache TTL.
+- `ResolveActor` must match the substrate backend's actor naming (`substrate/compiler.go` `actorNameForRef`), and the network and substrate atespace naming must agree. Both are W4-P10 wiring.
+- `ContributionRegistry` and the revoker are in-process; a single revoker per registry (last `network.New` wins).
+- `PodCNIProbe` has still not run against kind, because it creates pods. It needs a digest-pinned image with `nc` (busybox `nc -z` exits 1 on connect failure).
+- `UpdateActorEgressPolicy` relies on server-side `uid`/`version` preconditions. A concurrent writer outside KubeClaw surfaces as `ErrConflict`.
+
+## Revision 7 (W4-P10 prerequisite)
+
+Reviewer REVISE on Revision 6. Status: `review`.
+
+| # | Finding | Fix | Test |
+|---|---------|-----|------|
+| 1 (blocking) | Unknown fields checked only on `EgressRule` | `rejectUnknownFields` walks every set field with protoreflect (messages, lists, maps) and rejects any non-empty `GetUnknown()` at any depth. It runs in `fromProto` (every Get, Create, Update, Put no-op read, List read) and on each `ListActorsResponse`. A stored policy with hidden fields is no longer treated as equal, so Put rewrites it. Delete responses are not decoded. | `TestRev7_1_UnknownFieldsRejectedAtAnyDepth` (EgressPolicy, ResourceMetadata, EgressRule, HttpsRule, HttpRule, TlsPassthroughRule, HttpRuleEffects, CredentialHeader, Ports, UpdateTime, ListActorsResponse Actor, hidden credential effect is not a no-op put) |
+| 2 | `RevokeCredentials` returns on a read error | Any non-NotFound read error (violation, unknown fields, unmodelled effects, transient, unavailable) drops tracked state and deletes the policy (deny all). If the delete fails, both errors are returned. | `TestRev7_2_RevokeDeletesOnReadError` |
+| 3 | `SetRevoker` last-wins | `SetRevoker` returns an error; a registry accepts one revoker. `New` fails when the registry already has one. | `TestRev7_3_SetRevokerOnce` |
+| 4 | Convergence skew; revision 0 skipped | `IsPolicyConverged` (gRPC) rejects `revision <= 0` with `ErrPolicyViolation` and requires `now >= update_time + TTL + AteapiClockSkewMargin` (5s). | `TestRev7_4_ConvergenceRevisionAndSkew`, `TestRev6_AteapiClientRoundTrip` (margin step) |
+| 5 | TlsPassthrough ports on write | `ValidateEgressPolicy` already required ports; `egressPolicyToProto` now also rejects nil or empty `tlsPassthrough.ports`. | `TestRev7_5_TLSPassthroughPortsRequired` |
+| 6 | go.mod block | grpc and protobuf moved to the direct require block; `go mod tidy` clean. | `go mod verify` |
+| Note | nc exit 1 ambiguity | `ProbeDefaultDenyEgress` requires the `default/kubernetes` ClusterIP to parse as an IP literal, so nc does no DNS and exit 1 cannot mean a resolver failure. The control pod already runs the same command against the same literal and must reach it. | `TestRev7_ProbeTargetMustBeIPLiteral` |
+
+### Commands (Revision 7)
+
+- `go build`, `go vet` on `./internal/backend/kubernetes/network/... ./internal/backend/kubernetes/credential/...`: PASS
+- `go test -race -count=1` on both trees: PASS
+- `go test ./internal/conformance/...`: PASS
+- `go build ./...`: PASS; `go mod tidy`, `go mod verify`: all modules verified
+
+### Residual risks (Revision 7)
+
+- The 5s skew margin assumes NTP-synced nodes; larger skew still under-reports the wait.
+- Revocation still reaches `atenet-egress` only after its 10s cache TTL.
+- The fake `FakeEgressPolicyClient.IsPolicyConverged` keeps the old `revision > 0` behavior (in-memory, test-only clock).
+
+## Orchestrator acceptance, Revisions 5-7 (2026-11-27)
+
+Independent focused re-review of Revision 7: **PASS**. Status set to `complete`. Dependency: `google.golang.org/grpc v1.78.0` added (user-approved); upstream `go.ate.dev/substrate v1.0.1` ateapi/v1 stubs vendored byte-identical under `network/internal/ateapiv1` (requiring the module would bump go 1.26.1 -> 1.27.0 and k8s.io 0.35.3 -> 0.37.0).
+
+Carried to W4-P10:
+- Wire `NewLiveConfig` with the ateapi gRPC client, one shared `ContributionRegistry` for network + credential, `ResolveActor` matching substrate actor naming, and matching atespace naming.
+- Run `PodCNIProbe` live (digest-pinned image with `nc`).
+- Revocation lags up to the 10s `atenet-egress` cache TTL; 5s clock-skew margin assumes NTP.
+- A transient read error during unbind deletes the policy (deny-all, intended).
+- Test-only `FakeEgressPolicyClient.IsPolicyConverged` still skips revision 0.
+- Earlier W4-P07 items: 40-bit atespace hash, placeholder rotation via `\x00` separator, namespace-policy reload convergence.
+
+## Note (2026-11-27, W4-P02 Revision 2)
+
+The vendored ateapi v1.0.1 stubs moved byte-identical from `network/internal/ateapiv1` to `internal/backend/kubernetes/internal/ateapiv1` so the substrate backend's live `SubstrateClient` can share them. The generated files and `LICENSE` keep the Revision 6 digests. Network changed import paths only, and its tests pass under `-race`.

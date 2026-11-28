@@ -610,6 +610,8 @@ func TestRev2_F6_LabelLengthAndCanonicalNames(t *testing.T) {
 	ctx := context.Background()
 	noNS := baseK8sIntent()
 	noNS.Namespace = ""
+	// Mediated credentials are rejected for the "default" namespace (W4-P10 rev); exercise naming only.
+	noNS.Credentials = nil
 	if _, err := bk.ApplyPolicy(ctx, noNS, backend.ApplyOptions{}); err != nil {
 		t.Fatalf("ApplyPolicy (empty namespace): %v", err)
 	}

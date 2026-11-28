@@ -182,12 +182,13 @@ func newTestBackend(t *testing.T, clk *fakeClock, mutateCfg func(*Config)) (*Bac
 	})
 	cniApplier := NewMemoryNetworkPolicyApplier()
 	cfg := Config{
-		EgressClient: egressClient,
-		CNIApplier:   cniApplier,
-		CNIProbe:     verifiedCNIProbe(),
-		ClusterProbe: verifiedClusterProbe(),
-		Now:          clk.Now,
-		Wait:         clk.Wait,
+		EgressClient:                      egressClient,
+		UnsafeSkipCredentialContributions: true,
+		CNIApplier:                        cniApplier,
+		CNIProbe:                          verifiedCNIProbe(),
+		ClusterProbe:                      verifiedClusterProbe(),
+		Now:                               clk.Now,
+		Wait:                              clk.Wait,
 	}
 	if mutateCfg != nil {
 		mutateCfg(&cfg)
@@ -1300,19 +1301,25 @@ func TestClientSetNetworkPolicyApplier_CRUD(t *testing.T) {
 		t.Fatalf("NewClientSetNetworkPolicyApplier: %v", err)
 	}
 	clk := newFakeClock(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC), true)
+	reg := NewContributionRegistry()
 	b, _, _ := newTestBackend(t, clk, func(c *Config) {
 		c.CNIApplier = applier
+		// A live applier forbids Unsafe* options (Revision 6); use a real registry.
+		c.UnsafeSkipCredentialContributions = false
+		c.CredentialContributions = reg
 	})
 
 	ctx := context.Background()
 	desired := baseK8sIntent()
 	ref := backend.WorkloadRefFromIntent(desired)
+	publishCompiledSlots(t, reg, b, desired, desired.Generation)
 
 	if _, err := b.ApplyPolicy(ctx, desired, backend.ApplyOptions{}); err != nil {
 		t.Fatalf("ApplyPolicy via ClientSetNetworkPolicyApplier failed: %v", err)
 	}
 	// Idempotent update path (Update with ResourceVersion).
 	desired.Generation = 4
+	publishCompiledSlots(t, reg, b, desired, 4)
 	if _, err := b.ApplyPolicy(ctx, desired, backend.ApplyOptions{}); err != nil {
 		t.Fatalf("second ApplyPolicy (update) via ClientSetNetworkPolicyApplier failed: %v", err)
 	}
@@ -1366,4 +1373,19 @@ func TestConformance_RunPortableSuite_NetworkPolicy(t *testing.T) {
 		Backend: adapter,
 		Target:  intent.TargetKubernetes,
 	})
+}
+
+// publishCompiledSlots publishes the network-derived credential slots (with their
+// compiled URIs) as the credential backend would, at generation gen.
+func publishCompiledSlots(t *testing.T, reg *ContributionRegistry, b *Backend, desired *intent.OpenClawIntent, gen int64) {
+	t.Helper()
+	d := *desired
+	d.Generation = gen
+	compiled, err := CompileEgressPolicy(&d, b.cfg, backend.ApplyOptions{})
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if err := reg.Publish(CredentialContribution{Ref: compiled.Ref, Generation: gen, Headers: policySlots(compiled.EgressPolicy)}); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
 }
