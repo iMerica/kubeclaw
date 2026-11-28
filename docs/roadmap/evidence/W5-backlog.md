@@ -14,3 +14,10 @@
 - Consider rejecting mediated credential hosts that cover a gateway-mediated model provider upstream (credential path as C-02 side door).
 - `model.Authorize` could take per-provider model allowlists if the API ever gains them.
 - Deduplicate `policy.GatewayMediated`/`ActiveUpstreams` with `model.NormalizedModel` helpers once internal/intent carries the normalized model.
+
+## W5-P02 implementation
+
+- Comment-preserving write-back for `allow`/`deny` (yaml.Node edit instead of `configfile.Encode`).
+- Wire `internal/cli/policy.Sink` to a durable audit sink.
+- Optional full plan capability negotiation in `allow --dry-run` once backend capability declarations are importable without backend deps.
+- Config file discovery (env var or project default) instead of fixed `./openclaw.yaml`.

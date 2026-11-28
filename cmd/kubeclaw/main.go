@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -44,6 +45,7 @@ func init() {
 	rootCmd.AddCommand(logsCmd)
 	rootCmd.AddCommand(shellCmd)
 	rootCmd.AddCommand(skillstackCmd)
+	rootCmd.AddCommand(allowCmd, denyCmd, policyCmd)
 
 	// Register colon-syntax aliases as top-level commands
 	rootCmd.AddCommand(&cobra.Command{
@@ -70,6 +72,10 @@ func init() {
 
 func main() {
 	if err := rootCmd.Execute(); err != nil {
+		var ec interface{ ExitCode() int }
+		if errors.As(err, &ec) {
+			os.Exit(ec.ExitCode())
+		}
 		os.Exit(1)
 	}
 }

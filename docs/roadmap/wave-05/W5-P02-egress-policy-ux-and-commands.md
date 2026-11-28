@@ -2,7 +2,7 @@
 id: "W5-P02"
 wave: 5
 title: "Egress policy UX and commands"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W5-P01"
@@ -93,3 +93,28 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+## Handoff (2026-11-28)
+
+Changed files:
+- new: `internal/cli/policy/copy.go` (all user-facing copy), `internal/cli/policy/policy.go` (Allow, Deny, List, Check, ExitError, audit Sink), `internal/cli/policy/policy_test.go`.
+- new: `cmd/kubeclaw/allow.go`, `deny.go`, `policy.go` (`policy list`, `policy check`), `policy_test.go` (help and copy backend-neutrality scan).
+- `cmd/kubeclaw/main.go`: registration line plus exit-code passthrough (`ExitCode()` errors exit with their code, so capability failures exit 2).
+
+Upstream versions: none changed.
+
+Commands: `go build ./...`, `go vet ./...`, `make test-cli`, `go test ./internal/cli/policy/...`: all pass. Manual: `kubeclaw allow example.com -f examples/openclaw.local.yaml --dry-run` and `kubeclaw policy check api.github.com -f examples/openclaw.production.yaml` (read only, files unchanged).
+
+Decisions:
+- Pipeline: `configfile.LoadFile` -> mutate spec -> `configfile.Validate` + `intent.Normalize` for the file's target. Capability errors (intent, schema or v1alpha1) exit 2 with field + remediation; other failures exit 1. Nothing is written unless validation passes.
+- Portability: `schema.ValidateAndNormalize(TargetPortable)` plus `intent.Normalize` on copies retargeted to local and kubernetes. Reported, not gating (a local-only file may still be edited).
+- Capability negotiation against backend capability sets (`capability.ValidatePlanCapabilities`) is not run: it needs a compiled plan and backend capability declarations, which would pull backend packages into the CLI. Network capability gating is fully covered by normalization today.
+- `deny` removes matching allow rules (host exact, `--port`/`--protocol` narrow); never writes `extensions.deny` (ADR-021.2). Removing a host still referenced by credentials fails validation and is not written.
+- `check` uses `policy.Decide` on the normalized intent; an explicit-deny verdict prints a portability note.
+- Audit: `policy.change` with operation add/remove, host and sha256 before/after digests of the encoded file, to a package `Sink` (Memory).
+
+Unresolved risks:
+- Write-back uses `configfile.Encode`: YAML comments and key order are not preserved.
+- Default file is `./openclaw.yaml`; no discovery.
+
+Follow-ups: W5-P05 backlog (durable audit sink for CLI), W5-P07 (parity gate may reuse `portability`).
