@@ -138,6 +138,16 @@ func validateWorkloadIntent(desired *intent.OpenClawIntent) (validatedPlan, erro
 			)
 		}
 		seenNames[cred.Name] = struct{}{}
+		if isReservedEnvName(cred.Name) || isReservedEnvName(cred.Env) {
+			return validatedPlan{}, backend.NewError(
+				intent.TargetLocal,
+				backend.ComponentCredentials,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("credential %q uses the reserved name %s", cred.Name, ReservedBrokerTokenEnv),
+				"choose a different credential name and env; this name is owned by the browser tools manager",
+				intent.ErrValidation,
+			)
+		}
 
 		if err := validateSecretIdentifier(baseField+".secretName", cred.SecretName); err != nil {
 			return validatedPlan{}, err
@@ -626,4 +636,14 @@ func validatePlaceholder(ph string) error {
 		)
 	}
 	return nil
+}
+
+// ReservedBrokerTokenEnv is the sandbox-scoped custom secret env owned by the browser tools
+// manager (tools.BrokerTokenEnv). Credential intents may never claim it, and BindCredentials
+// never prunes a listed secret bound to exactly this env.
+const ReservedBrokerTokenEnv = "KUBECLAW_BROWSER_BROKER_TOKEN"
+
+// isReservedEnvName matches the reserved name in any case so intents cannot shadow it.
+func isReservedEnvName(v string) bool {
+	return v != "" && strings.EqualFold(strings.TrimSpace(v), ReservedBrokerTokenEnv)
 }

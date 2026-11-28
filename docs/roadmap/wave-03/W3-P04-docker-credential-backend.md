@@ -108,3 +108,40 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
   - `sbx secret set-custom` is marked Experimental in `sbx v0.54.0`; JSON field names from `sbx secret ls --json` across future `sbx` releases should be monitored (current parser supports JSON arrays, wrapped objects, NDJSON, and table fallback).
 - **Follow-up phase IDs**:
   - `W3-P05`, `W3-P06`, `W3-P07`
+
+## Revision 2 (W3-P07 prerequisite)
+
+Reopened for the W3-P05 acceptance carry-item: `BindCredentials` pruned the tools-owned broker token.
+
+| Item | Fix | Test |
+|---|---|---|
+| Reserved name | `ReservedBrokerTokenEnv = "KUBECLAW_BROWSER_BROKER_TOKEN"`. Validation rejects any credential whose `name` or `env` equals it in any case (no `set-custom` runs). | `TestW3P07ReservedBrokerTokenEnvRejected` (exact, lower, mixed, one-letter case variant; reserved name) |
+| Prune keeps only the broker token | JSON/NDJSON listing skips entries whose env is exactly the reserved name; table fallback skips lines carrying it as an exact token. Lowercase, suffixed, space-padded and env-less entries are still pruned. `UnbindCredentials` also leaves it (the tools manager removes its own on disable/Delete). | `TestW3P07PruneKeepsOnlyExactReservedBrokerToken` |
+| Doctor credential probe (W3-P06 carry-item) | `(*Backend).CredentialStatus(ctx, ref)` returns the last successful non-dry-run bind (copy, no commands, no secrets); `ErrNotFound` before bind, after dry-run only, and after unbind. Satisfies `doctor/docker.CredentialProbe`. | `TestW3P07CredentialStatusAccessor` |
+
+Verification: `go build`, `go vet`, `go test -race -count=1 ./internal/backend/docker/credential/...` PASS; `go test ./internal/conformance/...` PASS.
+
+Residual: preservation trusts the env field reported by `sbx secret ls`; an in-sandbox agent cannot create sandbox-scoped secrets, so this is not agent-controlled.
+
+## Orchestrator acceptance, W3-P07 prerequisite (2026-11-27)
+
+Independent review of the W3-P07 prerequisite revision(s): **PASS** (after orchestrator-applied W3-P03 Revisions 2-3). Status set to `complete`.
+
+Carried to W3-P07 (live): verify the sbx v0.54 proxy refuses destinations resolving to loopback or the host gateway (DNS rebinding); verify OpenClaw honours `browser.brokerAuth`; verify a network-only broker rule lets the WebSocket upgrade through the sbx proxy; composer sets network `BrowserBrokerEndpointFunc` and applies policy after tools reconcile. Non-blocking: `EnableCIDRs` allows host-gateway/RFC 1918; credential table-text prune fallback skips a whole line that mentions the reserved env.
+
+## Revision 3 (W3-P07 blocker)
+
+Reopened for W3-P07 blocker B6 (docs/roadmap/evidence/W3-P07-local-e2e.md).
+
+| Finding | Fix | Test |
+|---------|-----|------|
+| B6a `custom_secrets` key ignored | Wrapped listing accepts `custom_secrets` (sbx v0.54) and `customSecrets` (older). Fail closed: a JSON object with no known key, a known key with the wrong type, a malformed array/NDJSON, or an invalid placeholder returns an error instead of an empty list. JSON input never falls through to the table parser. Live fixture copied to `internal/backend/docker/credential/testdata/secret_ls_v054.json`. | `TestB6aParsesLiveCustomSecretsFixture`, `TestB6aUnknownShapesFailClosed` (8 subtests) |
+| B6b re-bind fails "env already exists" | Bind lists scoped entries (env, placeholder, targets). An existing env with the same host set is updated in place with `--placeholder <existing>`. If the hosts differ, the old placeholder is removed first so no stale target survives. An in-place update that reports a different placeholder fails closed (PolicyViolation). The reserved broker token entry is filtered out of the listing, so it is never reused, overwritten or pruned; reserved-name rejection is unchanged. | `TestB6bRebindReusesPlaceholderAndKeepsBrokerToken`, `TestB6bHostChangeRemovesStaleTargets`, `TestB6bInPlaceUpdateMustNotSwapPlaceholder`, `TestB6bReservedBrokerEntryNeverReused`; existing `TestW3P07*` reserved-token tests pass |
+
+Verification: `go build`, `go vet`, `go test -race -count=1` on `./internal/backend/docker/credential/...` and `./internal/conformance/...`: ok.
+
+## Orchestrator acceptance, W3-P07 blocker + ADR-015 revisions (2026-11-27)
+
+Combined independent W3 review: **PASS** (after orchestrator-applied W3-P03 Revision 6 NAT64 blocks). Orchestrator also made the W3-P01 post-start and post-409 re-inspect fail closed (`runtime/backend.go`; tests pass). Status set to `complete`.
+
+Carried to W3-P07 rerun (non-blocking): browser-sandbox inspect decode should require `secrets`/`host_mounts` keys present; preflight wildcard check misses `0.0.0.0/0` and `::/0`; `forbiddenBrowserAllow` misses bracketed IPv4-mapped and numeric loopback forms; `ValidateCDPURL` should require the `/s/kc-ph-<64hex>/` path when the browser is enabled; capability at rest in openclaw.json; Docker Hub pull window; Chromium trust of the sbx proxy CA for HTTPS.

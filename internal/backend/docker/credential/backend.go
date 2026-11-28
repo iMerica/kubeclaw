@@ -77,8 +77,9 @@ type Backend struct {
 	runner   SecretRunner
 	resolver SecretResolver
 
-	mu    sync.RWMutex
-	bound map[string]map[string]boundCredentialRecord // ref.Key() -> credName -> record
+	mu       sync.RWMutex
+	bound    map[string]map[string]boundCredentialRecord // ref.Key() -> credName -> record
+	lastBind map[string]backend.CredentialStatus         // ref.Key() -> last successful non-dry-run bind
 }
 
 var _ backend.CredentialBackend = (*Backend)(nil)
@@ -99,6 +100,7 @@ func New(cfg Config) *Backend {
 		runner:   cfg.Runner,
 		resolver: cfg.Resolver,
 		bound:    make(map[string]map[string]boundCredentialRecord),
+		lastBind: make(map[string]backend.CredentialStatus),
 	}
 }
 
@@ -140,13 +142,21 @@ func (b *Backend) BindCredentials(ctx context.Context, desired *intent.OpenClawI
 
 	// Inspect currently bound sandbox-scoped custom secrets so stale ones are pruned deterministically.
 	// BindCredentials can run before Runtime.Ensure creates the sandbox, so ErrNotFound means none exist yet.
-	existingPlaceholders, err := b.listSandboxPlaceholders(ctx, plan.sandboxName, resolvedSecrets)
+	existingEntries, err := b.listSandboxSecrets(ctx, plan.sandboxName, resolvedSecrets)
 	if err != nil {
 		if !errors.Is(err, backend.ErrNotFound) {
 			return backend.CredentialStatus{}, err
 		}
-		existingPlaceholders = nil
+		existingEntries = nil
 	}
+	existingPlaceholders := placeholdersOf(existingEntries)
+	existingByEnv := make(map[string]secretListEntry, len(existingEntries))
+	for _, e := range existingEntries {
+		if env := firstNonEmpty(e.Env, e.EnvName, e.EnvSnake); env != "" {
+			existingByEnv[env] = e
+		}
+	}
+	removed := make(map[string]struct{})
 
 	activePlaceholders := make(map[string]struct{})
 	newRecords := make(map[string]boundCredentialRecord)
@@ -156,7 +166,20 @@ func (b *Backend) BindCredentials(ctx context.Context, desired *intent.OpenClawI
 			continue
 		}
 		secretVal := resolvedSecrets[cred.Name]
-		ph, bindErr := b.setCustomSecret(ctx, plan.sandboxName, cred, secretVal, resolvedSecrets)
+		// B6b: an env already bound in this sandbox scope is updated in place by reusing its
+		// placeholder. If its host targets differ, remove it first so no stale target survives.
+		reuse := ""
+		if prev, ok := existingByEnv[cred.Env]; ok {
+			if sameHostSet(prev.Targets, cred.Hosts) {
+				reuse = prev.Placeholder
+			} else {
+				if rmErr := b.removeCustomSecret(ctx, plan.sandboxName, prev.Placeholder, resolvedSecrets); rmErr != nil && !errors.Is(rmErr, backend.ErrNotFound) {
+					return backend.CredentialStatus{}, rmErr
+				}
+				removed[prev.Placeholder] = struct{}{}
+			}
+		}
+		ph, bindErr := b.setCustomSecret(ctx, plan.sandboxName, cred, secretVal, reuse, resolvedSecrets)
 		if bindErr != nil {
 			return backend.CredentialStatus{}, bindErr
 		}
@@ -188,6 +211,9 @@ func (b *Backend) BindCredentials(ctx context.Context, desired *intent.OpenClawI
 		if _, keep := activePlaceholders[oldPh]; keep {
 			continue
 		}
+		if _, done := removed[oldPh]; done {
+			continue
+		}
 		if rmErr := b.removeCustomSecret(ctx, plan.sandboxName, oldPh, resolvedSecrets); rmErr != nil {
 			if errors.Is(rmErr, backend.ErrNotFound) {
 				continue
@@ -196,20 +222,23 @@ func (b *Backend) BindCredentials(ctx context.Context, desired *intent.OpenClawI
 		}
 	}
 
+	msg := fmt.Sprintf("bound %d mediated and %d gateway credentials for sandbox %q",
+		len(newRecords), plan.gatewayCnt, plan.sandboxName)
+	if plan.unsafeEnv {
+		msg = fmt.Sprintf("bound credentials for sandbox %q with unsafe expose=env active", plan.sandboxName)
+	}
+	st := buildCredentialStatus(plan, desired.Generation, msg)
+
 	b.mu.Lock()
 	if len(newRecords) == 0 {
 		delete(b.bound, plan.ref.Key())
 	} else {
 		b.bound[plan.ref.Key()] = newRecords
 	}
+	b.lastBind[plan.ref.Key()] = cloneCredentialStatus(st)
 	b.mu.Unlock()
 
-	msg := fmt.Sprintf("bound %d mediated and %d gateway credentials for sandbox %q",
-		len(newRecords), plan.gatewayCnt, plan.sandboxName)
-	if plan.unsafeEnv {
-		msg = fmt.Sprintf("bound credentials for sandbox %q with unsafe expose=env active", plan.sandboxName)
-	}
-	return buildCredentialStatus(plan, desired.Generation, msg), nil
+	return st, nil
 }
 
 // UnbindCredentials deterministically removes all sandbox-scoped custom secrets for ref.
@@ -258,8 +287,35 @@ func (b *Backend) UnbindCredentials(ctx context.Context, ref backend.WorkloadRef
 
 	b.mu.Lock()
 	delete(b.bound, ref.Key())
+	delete(b.lastBind, ref.Key())
 	b.mu.Unlock()
 	return nil
+}
+
+// CredentialStatus is a cheap read-only accessor returning the last successful non-dry-run
+// BindCredentials result for ref. It runs no commands and holds no secret values. It returns
+// backend.ErrNotFound when nothing is bound (never bound, or unbound since). It satisfies the
+// W3-P06 doctor CredentialProbe.
+func (b *Backend) CredentialStatus(_ context.Context, ref backend.WorkloadRef) (backend.CredentialStatus, error) {
+	b.mu.RLock()
+	st, ok := b.lastBind[ref.Key()]
+	b.mu.RUnlock()
+	if !ok {
+		return backend.CredentialStatus{}, backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentCredentials,
+			backend.ErrorCodeNotFound,
+			"no credential bind recorded for workload",
+			"run BindCredentials first",
+			backend.ErrNotFound,
+		)
+	}
+	return cloneCredentialStatus(st), nil
+}
+
+func cloneCredentialStatus(st backend.CredentialStatus) backend.CredentialStatus {
+	st.Warnings = slices.Clone(st.Warnings)
+	return st
 }
 
 // Placeholders returns a defensive copy of env-var -> placeholder bindings recorded for ref.
@@ -316,8 +372,16 @@ func (b *Backend) setCustomSecret(
 	sandboxName string,
 	cred intent.CredentialIntent,
 	secretVal []byte,
+	reusePlaceholder string,
 	allSecrets map[string][]byte,
 ) (string, error) {
+	placeholderArg := DefaultPlaceholderTemplate
+	if reusePlaceholder != "" {
+		if err := validatePlaceholder(reusePlaceholder); err != nil {
+			return "", err
+		}
+		placeholderArg = reusePlaceholder
+	}
 	args := []string{
 		"secret",
 		"set-custom",
@@ -329,7 +393,7 @@ func (b *Backend) setCustomSecret(
 	}
 	args = append(args,
 		"--env", cred.Env,
-		"--placeholder", DefaultPlaceholderTemplate,
+		"--placeholder", placeholderArg,
 		"--value-stdin",
 	)
 
@@ -343,6 +407,20 @@ func (b *Backend) setCustomSecret(
 	}
 
 	ph := parsePlaceholderFromOutput(res.Stdout)
+	if reusePlaceholder != "" {
+		// In-place update may print nothing; it must never swap to a different placeholder.
+		if ph != "" && ph != reusePlaceholder {
+			return "", backend.NewError(
+				intent.TargetLocal,
+				backend.ComponentCredentials,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("sbx secret set-custom changed placeholder for credential %q during in-place update", cred.Name),
+				"verify sbx CLI version compatibility (>= v0.54.0)",
+				backend.ErrPolicyViolation,
+			)
+		}
+		ph = reusePlaceholder
+	}
 	if ph == "" {
 		return "", backend.NewError(
 			intent.TargetLocal,
@@ -364,6 +442,44 @@ func (b *Backend) listSandboxPlaceholders(
 	sandboxName string,
 	allSecrets map[string][]byte,
 ) ([]string, error) {
+	entries, err := b.listSandboxSecrets(ctx, sandboxName, allSecrets)
+	if err != nil {
+		return nil, err
+	}
+	return placeholdersOf(entries), nil
+}
+
+// sameHostSet compares sbx targets to desired hosts as case-insensitive sets.
+func sameHostSet(a, b []string) bool {
+	norm := func(in []string) []string {
+		out := make([]string, 0, len(in))
+		for _, h := range in {
+			out = append(out, strings.ToLower(strings.TrimSpace(h)))
+		}
+		sort.Strings(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(norm(a), norm(b))
+}
+
+func placeholdersOf(entries []secretListEntry) []string {
+	seen := make(map[string]struct{}, len(entries))
+	var out []string
+	for _, e := range entries {
+		if _, ok := seen[e.Placeholder]; !ok {
+			seen[e.Placeholder] = struct{}{}
+			out = append(out, e.Placeholder)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (b *Backend) listSandboxSecrets(
+	ctx context.Context,
+	sandboxName string,
+	allSecrets map[string][]byte,
+) ([]secretListEntry, error) {
 	res, err := b.runSBX(ctx, CommandSpec{
 		Bin:  b.cfg.SBXBinary,
 		Args: []string{"secret", "ls", "--no-input", "--sandbox", sandboxName, "--json"},
@@ -372,7 +488,7 @@ func (b *Backend) listSandboxPlaceholders(
 		return nil, classifySBXSecretError("list sandbox secrets", res, err, allSecrets)
 	}
 
-	return parseSandboxPlaceholders(res.Stdout, sandboxName)
+	return parseSandboxSecretEntries(res.Stdout, sandboxName)
 }
 
 func (b *Backend) removeCustomSecret(
@@ -452,64 +568,100 @@ func parsePlaceholderFromOutput(stdout []byte) string {
 }
 
 type secretListEntry struct {
-	Sandbox     string `json:"sandbox"`
-	SandboxName string `json:"sandboxName"`
-	Scope       string `json:"scope"`
-	Placeholder string `json:"placeholder"`
-	Env         string `json:"env"`
-	EnvName     string `json:"envName"`
-	EnvSnake    string `json:"env_name"`
+	Sandbox     string   `json:"sandbox"`
+	SandboxName string   `json:"sandboxName"`
+	Scope       string   `json:"scope"`
+	Placeholder string   `json:"placeholder"`
+	Env         string   `json:"env"`
+	EnvName     string   `json:"envName"`
+	EnvSnake    string   `json:"env_name"`
+	Targets     []string `json:"targets"`
 }
 
+// secretListKeys are the top-level array keys accepted in a wrapped `sbx secret ls --json`
+// object. sbx v0.54 emits "custom_secrets" (B6a); "customSecrets" is kept for older builds.
+var secretListKeys = []string{"secrets", "items", "custom", "customSecrets", "custom_secrets"}
+
 func parseSandboxPlaceholders(stdout []byte, sandboxName string) ([]string, error) {
+	entries, err := parseSandboxSecretEntries(stdout, sandboxName)
+	if err != nil {
+		return nil, err
+	}
+	return placeholdersOf(entries), nil
+}
+
+// parseSandboxSecretEntries returns validated custom-secret entries scoped to sandboxName,
+// excluding the reserved broker token. JSON that does not match a known shape fails closed.
+func parseSandboxSecretEntries(stdout []byte, sandboxName string) ([]secretListEntry, error) {
 	trimmed := strings.TrimSpace(string(stdout))
 	if trimmed == "" || strings.Contains(strings.ToLower(trimmed), "no secrets found") {
 		return nil, nil
 	}
 
-	var entries []secretListEntry
-	if json.Unmarshal([]byte(trimmed), &entries) == nil {
-		return filterAndValidatePlaceholders(entries, sandboxName)
+	if strings.HasPrefix(trimmed, "[") {
+		var entries []secretListEntry
+		if err := json.Unmarshal([]byte(trimmed), &entries); err != nil {
+			return nil, unknownSecretListShape(err)
+		}
+		return filterSecretEntries(entries, sandboxName)
 	}
 
-	var wrapped struct {
-		Secrets       []secretListEntry `json:"secrets"`
-		Items         []secretListEntry `json:"items"`
-		Custom        []secretListEntry `json:"custom"`
-		CustomSecrets []secretListEntry `json:"customSecrets"`
-	}
-	if json.Unmarshal([]byte(trimmed), &wrapped) == nil {
-		combined := slices.Concat(wrapped.Secrets, wrapped.Items, wrapped.Custom, wrapped.CustomSecrets)
-		if len(combined) > 0 || strings.HasPrefix(trimmed, "{") {
-			return filterAndValidatePlaceholders(combined, sandboxName)
+	if strings.HasPrefix(trimmed, "{") {
+		var raw map[string]json.RawMessage
+		if json.Unmarshal([]byte(trimmed), &raw) == nil {
+			var combined []secretListEntry
+			known := false
+			for _, k := range secretListKeys {
+				v, ok := raw[k]
+				if !ok {
+					continue
+				}
+				known = true
+				var part []secretListEntry
+				if err := json.Unmarshal(v, &part); err != nil {
+					return nil, unknownSecretListShape(fmt.Errorf("key %q: %w", k, err))
+				}
+				combined = append(combined, part...)
+			}
+			if !known {
+				// A single NDJSON object is a bare entry; anything else is unknown.
+				if _, hasPh := raw["placeholder"]; !hasPh {
+					return nil, unknownSecretListShape(errors.New("no known secret list key"))
+				}
+				var e secretListEntry
+				if err := json.Unmarshal([]byte(trimmed), &e); err != nil {
+					return nil, unknownSecretListShape(err)
+				}
+				combined = []secretListEntry{e}
+			}
+			return filterSecretEntries(combined, sandboxName)
 		}
-	}
 
-	// NDJSON fallback (one JSON object per line).
-	var ndEntries []secretListEntry
-	allLinesJSON := true
-	for _, line := range strings.Split(trimmed, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+		// NDJSON (one JSON object per line).
+		var ndEntries []secretListEntry
+		for _, line := range strings.Split(trimmed, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var e secretListEntry
+			if err := json.Unmarshal([]byte(line), &e); err != nil {
+				return nil, unknownSecretListShape(err)
+			}
+			ndEntries = append(ndEntries, e)
 		}
-		var e secretListEntry
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			allLinesJSON = false
-			break
-		}
-		ndEntries = append(ndEntries, e)
-	}
-	if allLinesJSON && len(ndEntries) > 0 {
-		return filterAndValidatePlaceholders(ndEntries, sandboxName)
+		return filterSecretEntries(ndEntries, sandboxName)
 	}
 
 	// Table text fallback: only accept lines where sandboxName matches an exact token.
 	seen := make(map[string]struct{})
-	var out []string
+	var out []secretListEntry
 	for _, line := range strings.Split(trimmed, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 || !slices.Contains(fields, sandboxName) {
+			continue
+		}
+		if slices.Contains(fields, ReservedBrokerTokenEnv) {
 			continue
 		}
 		for _, match := range kubeclawPlaceholderRegex.FindAllString(line, -1) {
@@ -518,17 +670,26 @@ func parseSandboxPlaceholders(stdout []byte, sandboxName string) ([]string, erro
 			}
 			if _, ok := seen[match]; !ok {
 				seen[match] = struct{}{}
-				out = append(out, match)
+				out = append(out, secretListEntry{Scope: sandboxName, Placeholder: match})
 			}
 		}
 	}
-	sort.Strings(out)
 	return out, nil
 }
 
-func filterAndValidatePlaceholders(entries []secretListEntry, sandboxName string) ([]string, error) {
-	seen := make(map[string]struct{})
-	var out []string
+func unknownSecretListShape(cause error) error {
+	return backend.NewError(
+		intent.TargetLocal,
+		backend.ComponentCredentials,
+		backend.ErrorCodeTransient,
+		fmt.Sprintf("unrecognized sbx secret ls --json shape: %v", cause),
+		"verify sbx CLI version compatibility (>= v0.54.0)",
+		cause,
+	)
+}
+
+func filterSecretEntries(entries []secretListEntry, sandboxName string) ([]secretListEntry, error) {
+	var out []secretListEntry
 	for _, e := range entries {
 		sb := firstNonEmpty(e.Sandbox, e.SandboxName, e.Scope)
 		if sb != "" && sb != sandboxName {
@@ -538,15 +699,16 @@ func filterAndValidatePlaceholders(entries []secretListEntry, sandboxName string
 		if ph == "" {
 			continue
 		}
+		// Preserve only the exact reserved broker token env (owned by tools.Manager).
+		if firstNonEmpty(e.Env, e.EnvName, e.EnvSnake) == ReservedBrokerTokenEnv {
+			continue
+		}
 		if err := validatePlaceholder(ph); err != nil {
 			return nil, err
 		}
-		if _, ok := seen[ph]; !ok {
-			seen[ph] = struct{}{}
-			out = append(out, ph)
-		}
+		e.Placeholder = ph
+		out = append(out, e)
 	}
-	sort.Strings(out)
 	return out, nil
 }
 
