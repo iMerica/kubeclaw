@@ -27,3 +27,11 @@
 - CLI `commit()` uses os.WriteFile (not atomic); use temp file plus rename.
 - `credential.AuthorizeAudited` emits no event for invalid-target and unknown-binding denials.
 - `Deny` assumes normalized rules are index-aligned with spec rules; breaks silently if normalization reorders or dedupes.
+
+## W5-P06 implementation
+
+- Add a keep switch (`KUBECLAW_E2E_KEEP=1`) to `TestLiveKindProductionGate` that prints atespace/actor, so `TestLiveSecuritySuite` (production) can attach without manual provisioning.
+- Add a UDP and an SNI/Host-split primitive to the production probe server (`probeJS`) to un-skip NT03-udp-53 and NT05 in production.
+- Add an echo-upstream credential probe to the shared table (placeholder-only on non-matching allowed host, NT-08) once both fixtures share an echo host.
+- Negotiate kubernetes cases against live probed NetworkCapabilities instead of the portable baseline.
+- Local NT-05: run the live SNI spoof under `HTTPSInspectionL7MITM` once that mode is live-proven.
