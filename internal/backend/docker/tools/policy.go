@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -207,8 +208,20 @@ type BrokerPolicy struct {
 	// SessionID identifies the owning OpenClaw session.
 	SessionID string
 
-	// BearerToken is the required per-session bearer credential (never empty).
+	// BearerToken is a per-session bearer credential checked against the Authorization header.
+	// Exactly one of BearerToken or Capability must be set.
 	BearerToken string
+
+	// Capability is the per-workload capability carried in the URL path (ADR-015): every
+	// request must start with /s/<Capability>/. The broker compares it in constant time and
+	// strips it before evaluating the rest of the path. OpenClaw cannot send headers, and the
+	// sbx proxy substitutes placeholders only in headers (verified live), so the capability is
+	// the broker-side value itself. It must match CapabilityPattern.
+	Capability string
+
+	// PublicHostPort is the host:port the sandbox uses to reach the broker; /json/version
+	// advertises its webSocketDebuggerUrl on it (the sbx proxy rewrites Host to localhost).
+	PublicHostPort string
 
 	// AllowedHosts lists exact permitted HTTP Host header values (e.g., "127.0.0.1:9443").
 	// If empty, defaults to loopback port 9443 ("127.0.0.1:9443", "localhost:9443").
@@ -253,13 +266,16 @@ type BrokerPolicy struct {
 
 // HTTPRequestInfo describes an incoming HTTP or WebSocket upgrade request to the CDP Broker.
 type HTTPRequestInfo struct {
-	Method         string
-	Path           string
-	RawPath        string
-	RawQuery       string
-	Host           string
-	Origin         string
-	Authorization  string
+	Method        string
+	Path          string
+	RawPath       string
+	RawQuery      string
+	Host          string
+	Origin        string
+	Authorization string
+	// Capability is the value the client presented in the /s/<capability>/ path prefix
+	// (already stripped from Path and RawPath). Empty when absent.
+	Capability     string
 	Upgrade        string
 	UpgradeHeaders []string
 	Connection     string
@@ -353,13 +369,25 @@ func (e *BrokerEvaluator) requireSessionContext() (string, error) {
 
 // NewBrokerEvaluator validates policy fail-closed and constructs a BrokerEvaluator.
 func NewBrokerEvaluator(policy BrokerPolicy) (*BrokerEvaluator, error) {
-	if strings.TrimSpace(policy.BearerToken) == "" {
+	hasBearer := strings.TrimSpace(policy.BearerToken) != ""
+	hasCap := policy.Capability != ""
+	if hasBearer == hasCap {
 		return nil, backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodePolicyViolation,
-			"cdp broker bearer token must not be empty (fail-closed auth)",
-			"issue a per-session bearer token for the CDP broker",
+			"cdp broker requires exactly one of a bearer token or a URL capability (fail-closed auth)",
+			"issue a per-workload capability (or bearer token) for the CDP broker",
+			backend.ErrPolicyViolation,
+		)
+	}
+	if hasCap && !capabilityRegex.MatchString(policy.Capability) {
+		return nil, backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentRuntime,
+			backend.ErrorCodePolicyViolation,
+			"cdp broker capability is malformed (fail-closed auth)",
+			"mint the capability with NewBrokerCapability",
 			backend.ErrPolicyViolation,
 		)
 	}
@@ -480,7 +508,7 @@ func (e *BrokerEvaluator) EvaluateHTTPRequest(ctx context.Context, req HTTPReque
 // EvaluateAndNormalizeHTTPRequest validates a plain HTTP CDP request and returns
 // canonical path and query strings safe to forward upstream.
 func (e *BrokerEvaluator) EvaluateAndNormalizeHTTPRequest(ctx context.Context, req HTTPRequestInfo) (NormalizedHTTPRequest, error) {
-	if err := e.ValidateAuthHeader(req.Authorization); err != nil {
+	if err := e.authenticate(req); err != nil {
 		return NormalizedHTTPRequest{}, err
 	}
 	if err := e.ValidateHostHeader(req.Host); err != nil {
@@ -576,7 +604,7 @@ func (e *BrokerEvaluator) EvaluateWebSocketUpgrade(ctx context.Context, req HTTP
 // EvaluateAndNormalizeWebSocketUpgrade validates a WebSocket upgrade request and returns
 // the canonical safe `/devtools/{browser|page}/<id>` path (never containing CRLF, query, or traversal).
 func (e *BrokerEvaluator) EvaluateAndNormalizeWebSocketUpgrade(_ context.Context, req HTTPRequestInfo) (string, error) {
-	if err := e.ValidateAuthHeader(req.Authorization); err != nil {
+	if err := e.authenticate(req); err != nil {
 		return "", err
 	}
 	if err := e.ValidateHostHeader(req.Host); err != nil {
@@ -623,6 +651,32 @@ func (e *BrokerEvaluator) EvaluateAndNormalizeWebSocketUpgrade(_ context.Context
 		return "", fmt.Errorf("%w: invalid devtools target id %q", ErrBrokerPolicyDenied, idPart)
 	}
 	return prefix + idPart, nil
+}
+
+// authenticate applies the configured auth mode: URL capability when Capability is set,
+// otherwise the bearer header.
+func (e *BrokerEvaluator) authenticate(req HTTPRequestInfo) error {
+	if e.policy.Capability != "" {
+		return e.ValidateCapability(req.Capability)
+	}
+	return e.ValidateAuthHeader(req.Authorization)
+}
+
+// ValidateCapability compares the presented path capability with the configured one in
+// constant time. The presented value is never echoed.
+func (e *BrokerEvaluator) ValidateCapability(presented string) error {
+	if e.policy.Capability == "" {
+		return fmt.Errorf("%w: broker capability not configured", ErrBrokerAuth)
+	}
+	if presented == "" {
+		return fmt.Errorf("%w: missing capability", ErrBrokerAuth)
+	}
+	want := sha256.Sum256([]byte(e.policy.Capability))
+	got := sha256.Sum256([]byte(presented))
+	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+		return fmt.Errorf("%w: invalid capability", ErrBrokerAuth)
+	}
+	return nil
 }
 
 // ValidateAuthHeader enforces constant-time bearer token authentication.

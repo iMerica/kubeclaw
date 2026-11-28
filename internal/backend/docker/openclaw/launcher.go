@@ -2,6 +2,7 @@ package openclaw
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,14 +60,26 @@ type Config struct {
 	// ModelGatewayEndpoint configures the local Model Gateway URL passed to openclaw.json.
 	ModelGatewayEndpoint string
 
-	// BrowserBrokerEndpointFunc returns the per-workload CDP Broker URL as seen from inside the
-	// sandbox (tools.ToolsStatus.BrowserBrokerSandboxEndpoint from the tools Reconcile result, or
-	// (*tools.Manager).BrowserBrokerSandboxEndpoint). Tools MUST reconcile before the launcher so
-	// the URL carries the port the broker actually bound. There is no static default: when
-	// tools.browser=true and this is nil, errors, or returns anything other than
-	// http://host.docker.internal:<port>, rendering fails closed, so openclaw.json never names a
-	// port the broker does not own (the sbx proxy substitutes the token per host, not per port).
+	// BrowserCDPURLFunc returns the per-workload brokered CDP URL rendered as browser.cdpUrl
+	// (ADR-015): exactly http://host.docker.internal:<port>/s/<capability>/, where <capability>
+	// is a kc-ph-* sbx placeholder the broker validates in constant time. Wire it to
+	// (*tools.Manager).BrowserCDPURL after tools Reconcile so the port is the one the broker
+	// bound. When tools.browser=true and this is nil, errors, or returns anything else, rendering
+	// fails closed. The capability is a secret: it is never logged, never put in argv or errors,
+	// and DoctorSecrets exposes it for redaction.
+	BrowserCDPURLFunc func(ref backend.WorkloadRef) (string, error)
+
+	// BrowserBrokerEndpointFunc is deprecated and ignored: a bare broker endpoint carries no
+	// capability and OpenClaw 2026.6.10 cannot send broker auth headers (W3-P07 B3). Setting it
+	// without BrowserCDPURLFunc still fails closed when tools.browser=true.
 	BrowserBrokerEndpointFunc func(ref backend.WorkloadRef) (string, error)
+
+	// GatewayPlaceholderEnvFunc returns env name -> kc-ph-* placeholder for every credential
+	// bound for the workload plus the browser broker token placeholder (W3-P07 B5). sbx v0.54
+	// does not export custom-secret placeholder env into `sbx exec`, so the launcher passes these
+	// as `-e NAME=<placeholder>` on the gateway exec. Any non-placeholder value or reserved name
+	// fails closed. The gateway is restarted when the set changes. Nil means no placeholder env.
+	GatewayPlaceholderEnvFunc func(ref backend.WorkloadRef) (map[string]string, error)
 
 	// SupervisingKit enables generating/validating a Schema v3 supervising kit (ADR-005).
 	SupervisingKit bool
@@ -131,6 +144,7 @@ type trackedGateway struct {
 	configSHA256 string
 	hostPort     int
 	generation   int64
+	envSHA       string
 	handle       ProcessHandle
 }
 
@@ -214,11 +228,11 @@ func (l *Launcher) RenderConfig(desired *intent.OpenClawIntent) (*coreopenclaw.R
 		GatewayPort:          DefaultGatewayPort,
 	}
 	if desired.Tools.Browser {
-		ep, err := l.resolveBrowserBrokerEndpoint(backend.WorkloadRefFromIntent(desired))
+		cdpURL, _, err := l.resolveBrowserCDPURL(backend.WorkloadRefFromIntent(desired))
 		if err != nil {
 			return nil, err
 		}
-		opts.BrowserBrokerEndpoint = ep
+		opts.BrowserCDPURL = cdpURL
 	}
 
 	rendered, err := coreopenclaw.Render(desired, opts)
@@ -238,36 +252,86 @@ func (l *Launcher) RenderConfig(desired *intent.OpenClawIntent) (*coreopenclaw.R
 	return rendered, nil
 }
 
-// resolveBrowserBrokerEndpoint fetches the per-workload broker URL and fails closed unless it is
-// exactly http://host.docker.internal:<port> for a valid non-raw-CDP port.
-func (l *Launcher) resolveBrowserBrokerEndpoint(ref backend.WorkloadRef) (string, error) {
+// resolveBrowserCDPURL fetches the per-workload brokered CDP URL and returns it with its
+// capability. It fails closed unless the URL is exactly the canonical ADR-015 form. Errors never
+// contain the URL or the capability.
+func (l *Launcher) resolveBrowserCDPURL(ref backend.WorkloadRef) (string, string, error) {
 	fail := func(msg string) error {
 		return backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
 			backend.ErrorCodePolicyViolation,
-			"browser broker endpoint unavailable: "+msg,
-			"reconcile tools (browser ready) before launching OpenClaw and wire BrowserBrokerEndpointFunc",
+			"browser CDP URL unavailable: "+msg,
+			"reconcile tools (browser ready) before launching OpenClaw and wire BrowserCDPURLFunc",
 			backend.ErrPolicyViolation,
 		)
 	}
-	if l.cfg.BrowserBrokerEndpointFunc == nil {
-		return "", fail("no per-workload broker endpoint source configured")
+	if l.cfg.BrowserCDPURLFunc == nil {
+		return "", "", fail("no per-workload BrowserCDPURLFunc configured")
 	}
-	raw, err := l.cfg.BrowserBrokerEndpointFunc(ref)
+	raw, err := l.cfg.BrowserCDPURLFunc(ref)
 	if err != nil {
-		return "", fail(RedactSecrets(err.Error()))
+		// The source error may embed the URL; never propagate its text.
+		return "", "", fail("CDP URL source returned an error")
 	}
+	capability, err := ParseBrowserCDPURL(raw)
+	if err != nil {
+		return "", "", fail(err.Error())
+	}
+	return raw, capability, nil
+}
+
+// ParseBrowserCDPURL validates the ADR-015 local CDP URL contract and returns the capability.
+// Accepted form, byte for byte: http://host.docker.internal:<port>/s/<capability>/ with <port> a
+// canonical decimal in 1..65535 other than raw CDP 9222 and <capability> matching
+// PlaceholderValuePattern. Errors never echo the input.
+func ParseBrowserCDPURL(raw string) (string, error) {
+	const prefix = "http://" + BrowserBrokerSandboxHost + ":"
+	bad := errors.New("CDP URL must be exactly http://" + BrowserBrokerSandboxHost + ":<port>/s/<kc-ph capability>/")
+	rest, ok := strings.CutPrefix(raw, prefix)
+	if !ok {
+		return "", bad
+	}
+	portStr, rest, ok := strings.Cut(rest, "/")
+	if !ok {
+		return "", bad
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portStr {
+		return "", bad
+	}
+	if port == RawCDPPort {
+		return "", errors.New("CDP URL must never name raw CDP port 9222")
+	}
+	capPart, ok := strings.CutPrefix(rest, "s/")
+	if !ok {
+		return "", bad
+	}
+	capability, ok := strings.CutSuffix(capPart, "/")
+	if !ok || !PlaceholderValuePattern.MatchString(capability) {
+		return "", bad
+	}
+	// Defense in depth: the canonical form must round-trip through net/url unchanged.
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || u.Hostname() != BrowserBrokerSandboxHost || u.User != nil ||
-		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return "", fail(fmt.Sprintf("endpoint must be http://%s:<port>", BrowserBrokerSandboxHost))
+	if err != nil || u.Scheme != "http" || u.Host != BrowserBrokerSandboxHost+":"+portStr || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || u.Path != "/s/"+capability+"/" {
+		return "", bad
 	}
-	port, err := strconv.Atoi(u.Port())
-	if err != nil || port < 1 || port > 65535 || port == RawCDPPort || strconv.Itoa(port) != u.Port() {
-		return "", fail("endpoint port must be a valid broker port (never raw CDP 9222)")
+	return capability, nil
+}
+
+// DoctorSecrets returns exact secret values doctor must scrub for ref (the browser CDP
+// capability). It returns nil when no BrowserCDPURLFunc is configured; it never returns an
+// unvalidated value.
+func (l *Launcher) DoctorSecrets(ref backend.WorkloadRef) ([]string, error) {
+	if l.cfg.BrowserCDPURLFunc == nil {
+		return nil, nil
 	}
-	return fmt.Sprintf("http://%s:%d", BrowserBrokerSandboxHost, port), nil
+	_, capability, err := l.resolveBrowserCDPURL(ref)
+	if err != nil {
+		return nil, err
+	}
+	return []string{capability}, nil
 }
 
 // Launch renders hardened openclaw.json, atomically persists it into the sandbox state mount,
@@ -292,6 +356,11 @@ func (l *Launcher) Launch(ctx context.Context, desired *intent.OpenClawIntent, o
 	configPath := filepath.Join(stateDir, DefaultConfigFileName)
 	endpoint := fmt.Sprintf("http://%s:%d", DefaultHostBindIP, l.cfg.HostPort)
 
+	envArgs, envSHA, err := l.resolvePlaceholderEnv(ref)
+	if err != nil {
+		return GatewayStatus{}, err
+	}
+
 	var kitManifest dockerruntime.KitManifest
 	if l.cfg.SupervisingKit {
 		kitManifest, err = BuildSupervisingKitManifest(KitOptions{
@@ -313,7 +382,7 @@ func (l *Launcher) Launch(ctx context.Context, desired *intent.OpenClawIntent, o
 			BindIP:             DefaultHostBindIP,
 			Port:               l.cfg.HostPort,
 			Protocol:           coreopenclaw.RequiredGatewayProtocol,
-			AuthMode:           coreopenclaw.RequiredDeviceAuthMode,
+			AuthMode:           coreopenclaw.RequiredGatewayAuthMode,
 			ConfigPath:         configPath,
 			ConfigSHA256:       rendered.SHA256,
 			KitSupervised:      l.cfg.SupervisingKit,
@@ -354,7 +423,62 @@ func (l *Launcher) Launch(ctx context.Context, desired *intent.OpenClawIntent, o
 		}
 	}
 
-	return l.reconcileGatewayProcess(ctx, ref, sandboxName, stateDir, configPath, rendered.SHA256, desired.Generation)
+	envFile, err := l.ensureGatewayEnvFile(sandboxName)
+	if err != nil {
+		return GatewayStatus{}, err
+	}
+	return l.reconcileGatewayProcess(ctx, ref, sandboxName, stateDir, configPath, rendered.SHA256, desired.Generation, gatewayEnv{
+		file: envFile, args: envArgs, sha: envSHA,
+	})
+}
+
+// gatewayEnv carries the validated exec env: a host-only --env-file for the gateway token and
+// placeholder-only -e args.
+type gatewayEnv struct {
+	file string
+	args []string
+	sha  string
+}
+
+func (e gatewayEnv) execPrefix(sandboxName string) []string {
+	out := []string{"exec", "--no-input"}
+	if e.file != "" {
+		out = append(out, "--env-file", e.file)
+	}
+	out = append(out, e.args...)
+	return append(out, sandboxName)
+}
+
+func (l *Launcher) resolvePlaceholderEnv(ref backend.WorkloadRef) ([]string, string, error) {
+	if l.cfg.GatewayPlaceholderEnvFunc == nil {
+		return nil, "", nil
+	}
+	env, err := l.cfg.GatewayPlaceholderEnvFunc(ref)
+	if err != nil {
+		return nil, "", envPolicyErr("gateway placeholder env unavailable: " + RedactSecrets(err.Error()))
+	}
+	// The CDP capability lives only in openclaw.json; it must never reach host-visible argv.
+	if l.cfg.BrowserCDPURLFunc != nil && len(env) > 0 {
+		if raw, cerr := l.cfg.BrowserCDPURLFunc(ref); cerr == nil {
+			if capability, perr := ParseBrowserCDPURL(raw); perr == nil {
+				for _, v := range env {
+					if subtle.ConstantTimeCompare([]byte(v), []byte(capability)) == 1 {
+						return nil, "", envPolicyErr("gateway placeholder env carries the browser CDP capability; it must not be passed in argv")
+					}
+				}
+			}
+		}
+	}
+	return placeholderEnvArgs(env)
+}
+
+// DeleteGatewaySecrets removes the host-only gateway token env file for ref (call on workload delete).
+func (l *Launcher) DeleteGatewaySecrets(ref backend.WorkloadRef) error {
+	sandboxName, err := dockerruntime.SandboxNameForRef(ref)
+	if err != nil {
+		return err
+	}
+	return l.removeGatewaySecretsDir(sandboxName)
 }
 
 // EnsureRunning supervises the OpenClaw Gateway across `sbx stop`/`start` transitions:
@@ -406,7 +530,7 @@ func (l *Launcher) Stop(ctx context.Context, ref backend.WorkloadRef) (GatewaySt
 		BindIP:             DefaultHostBindIP,
 		Port:               port,
 		Protocol:           coreopenclaw.RequiredGatewayProtocol,
-		AuthMode:           coreopenclaw.RequiredDeviceAuthMode,
+		AuthMode:           coreopenclaw.RequiredGatewayAuthMode,
 		ConfigPath:         cfgPath,
 		ConfigSHA256:       cfgSHA,
 		KitSupervised:      l.cfg.SupervisingKit,
@@ -435,7 +559,7 @@ func (l *Launcher) Status(ctx context.Context, ref backend.WorkloadRef) (Gateway
 				BindIP:    DefaultHostBindIP,
 				Port:      l.cfg.HostPort,
 				Protocol:  coreopenclaw.RequiredGatewayProtocol,
-				AuthMode:  coreopenclaw.RequiredDeviceAuthMode,
+				AuthMode:  coreopenclaw.RequiredGatewayAuthMode,
 				CheckedAt: l.cfg.Now().UTC(),
 				Message:   fmt.Sprintf("sandbox %q not found", sandboxName),
 			}, err
@@ -473,7 +597,7 @@ func (l *Launcher) Status(ctx context.Context, ref backend.WorkloadRef) (Gateway
 		BindIP:             DefaultHostBindIP,
 		Port:               port,
 		Protocol:           coreopenclaw.RequiredGatewayProtocol,
-		AuthMode:           coreopenclaw.RequiredDeviceAuthMode,
+		AuthMode:           coreopenclaw.RequiredGatewayAuthMode,
 		ConfigPath:         cfgPath,
 		ConfigSHA256:       cfgSHA,
 		KitSupervised:      l.cfg.SupervisingKit,
@@ -543,6 +667,7 @@ func (l *Launcher) reconcileGatewayProcess(
 	configPath string,
 	configSHA string,
 	generation int64,
+	env gatewayEnv,
 ) (GatewayStatus, error) {
 	info, err := l.inspectSandbox(ctx, sandboxName)
 	if err != nil {
@@ -579,10 +704,24 @@ func (l *Launcher) reconcileGatewayProcess(
 		HostIP:      DefaultHostBindIP,
 		HostPort:    l.cfg.HostPort,
 		ConfigSHA:   configSHA,
+		EnvFile:     env.file,
 	}
 
+	// Restart a gateway this launcher started when its placeholder env changed (B5), since a
+	// running process never sees updated placeholders.
+	l.mu.Lock()
+	tr := l.workloads[ref.Key()]
+	envChanged := tr != nil && tr.handle != nil && tr.envSHA != env.sha
+	l.mu.Unlock()
+
 	// Check if already running (e.g. supervised by v3 kit entrypoint across sbx start).
-	probeRes, probeErr := l.prober.Probe(ctx, probeReq)
+	var probeRes HealthProbeResult
+	var probeErr error
+	if envChanged {
+		probeErr = errors.New("gateway placeholder env changed; restarting")
+	} else {
+		probeRes, probeErr = l.prober.Probe(ctx, probeReq)
+	}
 	if probeErr != nil || !probeRes.Healthy {
 		// Launch `node /app/dist/index.js gateway` strictly via argv-only command (zero sh -c).
 		l.stopTrackedHandle(ref.Key())
@@ -590,7 +729,7 @@ func (l *Launcher) reconcileGatewayProcess(
 		if binErr != nil {
 			return GatewayStatus{}, binErr
 		}
-		args := append([]string{"exec", "--no-input", sandboxName}, GatewayArgv()...)
+		args := append(env.execPrefix(sandboxName), GatewayArgv()...)
 		handle, startErr := l.starter.Start(ctx, dockerruntime.CommandSpec{
 			Bin:  bin,
 			Args: args,
@@ -615,6 +754,7 @@ func (l *Launcher) reconcileGatewayProcess(
 			configSHA256: configSHA,
 			hostPort:     l.cfg.HostPort,
 			generation:   generation,
+			envSHA:       env.sha,
 			handle:       handle,
 		}
 		l.mu.Unlock()
@@ -639,6 +779,7 @@ func (l *Launcher) reconcileGatewayProcess(
 			configSHA256: configSHA,
 			hostPort:     l.cfg.HostPort,
 			generation:   generation,
+			envSHA:       env.sha,
 			handle:       existingHandle,
 		}
 		l.mu.Unlock()
@@ -655,7 +796,7 @@ func (l *Launcher) reconcileGatewayProcess(
 		BindIP:             DefaultHostBindIP,
 		Port:               l.cfg.HostPort,
 		Protocol:           coreopenclaw.RequiredGatewayProtocol,
-		AuthMode:           coreopenclaw.RequiredDeviceAuthMode,
+		AuthMode:           coreopenclaw.RequiredGatewayAuthMode,
 		ConfigPath:         configPath,
 		ConfigSHA256:       configSHA,
 		KitSupervised:      l.cfg.SupervisingKit,

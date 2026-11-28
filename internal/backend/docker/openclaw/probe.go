@@ -20,6 +20,8 @@ type HealthProbeRequest struct {
 	HostIP      string
 	HostPort    int
 	ConfigSHA   string
+	// EnvFile is the host-only gateway env file (OPENCLAW_GATEWAY_TOKEN) passed via --env-file.
+	EnvFile string
 }
 
 // HealthProbeResult reports structured, secret-free OpenClaw Gateway health state.
@@ -101,7 +103,11 @@ func (p *ExecHealthProber) Probe(ctx context.Context, req HealthProbeRequest) (H
 		return HealthProbeResult{}, err
 	}
 
-	args := append([]string{"exec", "--no-input", req.SandboxName}, HealthArgv()...)
+	args := []string{"exec", "--no-input"}
+	if req.EnvFile != "" {
+		args = append(args, "--env-file", req.EnvFile)
+	}
+	args = append(append(args, req.SandboxName), HealthArgv()...)
 	cmdRes, cmdErr := runner.Run(ctx, dockerruntime.CommandSpec{
 		Bin:  bin,
 		Args: args,
@@ -110,7 +116,7 @@ func (p *ExecHealthProber) Probe(ctx context.Context, req HealthProbeRequest) (H
 	combined := RedactSecrets(strings.TrimSpace(joinOutput(cmdRes.Stdout, cmdRes.Stderr)))
 	outRes := HealthProbeResult{
 		Protocol:    coreopenclaw.RequiredGatewayProtocol,
-		AuthMode:    coreopenclaw.RequiredDeviceAuthMode,
+		AuthMode:    coreopenclaw.RequiredGatewayAuthMode,
 		BindAddress: hostIP,
 		Port:        port,
 		Latency:     nowFn().Sub(start),

@@ -83,10 +83,14 @@ func (c streamConn) SetWriteDeadline(time.Time) error { return nil }
 
 // tunnelDialer returns a broker dial function bound to one browser container ID. Every dial
 // re-audits the exact argv before starting the process.
-func tunnelDialer(starter StreamStarter, spec dockerruntime.CommandSpec, sbxBin, dockerBin, containerID, nonce string) func(ctx context.Context) (net.Conn, error) {
+func tunnelDialer(starter StreamStarter, spec dockerruntime.CommandSpec, sbxBin, dockerBin, containerID, nonce, browserSandbox string) func(ctx context.Context) (net.Conn, error) {
 	return func(ctx context.Context) (net.Conn, error) {
 		if err := AuditBrowserTunnelSpec(spec, sbxBin, dockerBin, containerID, nonce); err != nil {
 			return nil, err
+		}
+		// ADR-015: in sbx mode the tunnel must enter the dedicated browser sandbox, nothing else.
+		if spec.Bin == sbxBin && (browserSandbox == "" || len(spec.Args) < 4 || spec.Args[3] != browserSandbox) {
+			return nil, policyViolation("browser tunnel must target the dedicated browser sandbox (ADR-015)")
 		}
 		rwc, err := starter.StartStream(ctx, spec)
 		if err != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 
@@ -34,11 +35,20 @@ func embeddedSeccompSHA() string {
 type fakeBrowserStreams struct {
 	runner         *fakeToolsRunner
 	foreignProduct string
+	failKeepalive  bool
 	mu             sync.Mutex
 	specs          []dockerruntime.CommandSpec
 }
 
 func (f *fakeBrowserStreams) StartStream(_ context.Context, spec dockerruntime.CommandSpec) (io.ReadWriteCloser, error) {
+	if slices.Contains(spec.Args, "wait") {
+		// keepalive session: blocks until closed.
+		if f.failKeepalive {
+			return nil, io.ErrClosedPipe
+		}
+		r, w := io.Pipe()
+		return keepaliveStream{r: r, w: w}, nil
+	}
 	f.mu.Lock()
 	f.specs = append(f.specs, spec)
 	f.mu.Unlock()
@@ -117,3 +127,12 @@ func browserArgsWithChromium(subst map[string]string) []string {
 	args[len(args)-1] = "EXEC:" + ChromiumBinary + " " + strings.Join(flags, " ") + ",fdin=3,fdout=4"
 	return args
 }
+
+type keepaliveStream struct {
+	r *io.PipeReader
+	w *io.PipeWriter
+}
+
+func (k keepaliveStream) Read(b []byte) (int, error)  { return k.r.Read(b) }
+func (k keepaliveStream) Write(b []byte) (int, error) { return len(b), nil }
+func (k keepaliveStream) Close() error                { return k.w.Close() }

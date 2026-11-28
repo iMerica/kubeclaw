@@ -37,8 +37,8 @@ const (
 	OpenClawNodeBinary = "node"
 
 	// BrowserBrokerSandboxHost is the host alias OpenClaw inside the sbx microVM uses to reach the
-	// host CDP broker (via the sbx proxy, W0-P03 §5). The port is per workload and always comes
-	// from the tools Reconcile result; the bearer token is never written to openclaw.json.
+	// host CDP broker (via the sbx proxy, W0-P03 §5). The port and capability are per workload
+	// and always come from BrowserCDPURLFunc (ADR-015).
 	BrowserBrokerSandboxHost = "host.docker.internal"
 
 	// RawCDPPort is Chromium's raw CDP port; the broker endpoint must never name it.
@@ -75,13 +75,18 @@ var secretRedactPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(OPENCLAW_GATEWAY_TOKEN|KUBECLAW_MODEL_GATEWAY_TOKEN|api_?key|secret_?key|access_?token|auth_?token|gateway_?token|password)\s*[:=]\s*("[^"]+"|'[^']+'|[^\s,;]+)`),
 }
 
+// cdpCapabilityPathPattern matches the capability segment of a brokered CDP URL (/s/<cap>).
+var cdpCapabilityPathPattern = regexp.MustCompile(`/s/[A-Za-z0-9_%.-]+`)
+
 // RedactSecrets replaces any recognized credential or token literals in raw text
 // while preserving non-secret kc-ph-* placeholders.
 func RedactSecrets(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	out := raw
+	// ADR-015: a CDP capability URL path segment is a bearer secret even though it has the
+	// kc-ph-* shape, so it is redacted before the placeholder-preserving patterns run.
+	out := cdpCapabilityPathPattern.ReplaceAllString(raw, "/s/[REDACTED]")
 	for _, pat := range secretRedactPatterns {
 		out = pat.ReplaceAllStringFunc(out, func(match string) string {
 			if strings.Contains(match, "kc-ph-") {

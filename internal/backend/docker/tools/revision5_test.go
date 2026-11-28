@@ -48,7 +48,7 @@ func TestRev5B1RenderedPortEqualsStatusPort(t *testing.T) {
 	squatPort := squat.Addr().(*net.TCPAddr).Port
 
 	m, _ := newRev5Manager(t, Config{BrokerPort: squatPort})
-	l := dockeropenclaw.New(dockeropenclaw.Config{BaseDir: t.TempDir(), BrowserBrokerEndpointFunc: m.BrowserBrokerSandboxEndpoint})
+	l := dockeropenclaw.New(dockeropenclaw.Config{BaseDir: t.TempDir(), BrowserCDPURLFunc: m.BrowserCDPURL})
 
 	in1 := testToolsIntent("rp1", false, false, true)
 	// Launcher before tools reconcile: fail closed, nothing rendered.
@@ -73,7 +73,7 @@ func TestRev5B1RenderedPortEqualsStatusPort(t *testing.T) {
 		if err != nil {
 			t.Fatalf("render %s: %v", in.Name, err)
 		}
-		got := endpointPort(t, rendered.Config.Browser.BrokerEndpoint)
+		got := endpointPort(t, rendered.Config.Browser.CDPURL)
 		if got != statusPort {
 			t.Fatalf("%s: openclaw.json broker port %d != status port %d", in.Name, got, statusPort)
 		}
@@ -189,8 +189,8 @@ func TestRev5ConcurrentReconcileSameKey(t *testing.T) {
 		}
 	}
 	runner.mu.Unlock()
-	if binds != 1 {
-		t.Fatalf("token bound %d times under concurrency, want 1", binds)
+	if binds != 0 {
+		t.Fatalf("secret bound %d times, want 0 (ADR-015 capability auth)", binds)
 	}
 }
 

@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +24,8 @@ import (
 )
 
 var placeholderRegex = regexp.MustCompile(`kc-ph-[A-Za-z0-9_-]{4,64}`)
+
+var capabilityRedactRegex = regexp.MustCompile(`kc-ph-[0-9a-fA-F]{64}`)
 
 var toolSecretRedactPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bsk-ant-[a-z0-9_-]{8,}`),
@@ -43,7 +47,8 @@ func RedactToolSecrets(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	out := raw
+	// Broker capabilities (kc-ph-<64 hex>) are secrets, unlike sbx kc-ph-* placeholders.
+	out := capabilityRedactRegex.ReplaceAllString(raw, "[REDACTED]")
 	for _, pat := range toolSecretRedactPatterns {
 		out = pat.ReplaceAllStringFunc(out, func(match string) string {
 			if strings.Contains(match, "kc-ph-") {
@@ -134,6 +139,15 @@ type Config struct {
 
 	// EnsureDir creates host directories before writing seccomp-chromium.json.
 	EnsureDir func(path string) error
+
+	// BrowserSandboxKit is the digest-pinned kit for the dedicated browser sandbox (ADR-015).
+	BrowserSandboxKit string
+
+	// BrowserSandboxMemory sizes the browser sandbox (defaults to DefaultBrowserSandboxMemory).
+	BrowserSandboxMemory string
+
+	// BrowserImagePullHosts are opened sandbox-scoped only while the pinned image is pulled.
+	BrowserImagePullHosts []string
 }
 
 // ToolsStatus reports backend-neutral tool enablement and browser isolation status.
@@ -169,6 +183,11 @@ type trackedTools struct {
 	containerID      string
 	nonce            string
 	tokenPlaceholder string
+	// capability is the per-broker URL capability (ADR-015); rotated with every new broker.
+	capability string
+	// browserSandbox names the dedicated browser sandbox (sbx mode only).
+	browserSandbox string
+	keepalive      io.Closer
 	// policyFP fingerprints every input initBroker reads; a broker is reused only when it,
 	// containerID and nonce are all unchanged.
 	policyFP string
@@ -234,6 +253,15 @@ func NewManager(cfg Config) *Manager {
 	if strings.TrimSpace(cfg.BrowserProxyServer) == "" {
 		cfg.BrowserProxyServer = DefaultBrowserProxyServer
 	}
+	if strings.TrimSpace(cfg.BrowserSandboxKit) == "" {
+		cfg.BrowserSandboxKit = dockerruntime.DefaultSBXShellKit
+	}
+	if strings.TrimSpace(cfg.BrowserSandboxMemory) == "" {
+		cfg.BrowserSandboxMemory = DefaultBrowserSandboxMemory
+	}
+	if len(cfg.BrowserImagePullHosts) == 0 {
+		cfg.BrowserImagePullHosts = slices.Clone(DefaultBrowserImagePullHosts)
+	}
 	if cfg.EnsureDir == nil {
 		cfg.EnsureDir = func(p string) error {
 			return os.MkdirAll(p, 0o700)
@@ -275,7 +303,7 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 	// Tools disabled in intent => launch NOTHING.
 	if !desired.Tools.Shell && !desired.Tools.Git && !desired.Tools.Browser {
 		if !opts.DryRun && m.hasTrackedBrowser(ref.Key()) {
-			if err := m.cleanupBrowser(ctx, ref.Key(), sandboxName, browserName, true); err != nil {
+			if err := m.cleanupBrowser(ctx, ref.Key(), sandboxName, browserName, cleanupSandbox); err != nil {
 				return ToolsStatus{}, err
 			}
 		}
@@ -325,7 +353,7 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 
 	if !desired.Tools.Browser {
 		if !opts.DryRun && m.hasTrackedBrowser(ref.Key()) {
-			if err := m.cleanupBrowser(ctx, ref.Key(), sandboxName, browserName, true); err != nil {
+			if err := m.cleanupBrowser(ctx, ref.Key(), sandboxName, browserName, cleanupSandbox); err != nil {
 				return ToolsStatus{}, err
 			}
 		}
@@ -346,6 +374,9 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 	if err != nil {
 		return ToolsStatus{}, err
 	}
+	// dsb is where the browser's docker commands run: the dedicated browser sandbox (ADR-015),
+	// never the OpenClaw sandbox. DirectDocker (test-only) ignores it.
+	dsb := m.dockerSandbox(sandboxName, browserName)
 	netName, err := browserNetworkName(sandboxName)
 	if err != nil {
 		return ToolsStatus{}, err
@@ -361,7 +392,7 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		}
 	}
 
-	launchSpec, err := m.buildBrowserCommandSpec(sandboxName, browserName, seccompContainerPath, netName, nonce)
+	launchSpec, err := m.buildBrowserCommandSpec(dsb, browserName, seccompContainerPath, netName, nonce)
 	if err != nil {
 		return ToolsStatus{}, err
 	}
@@ -372,7 +403,6 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 
 	status.BrowserBrokerEndpoint = fmt.Sprintf("http://%s:%d", DefaultHostBindIP, m.cfg.BrokerPort)
 	status.BrowserBrokerSandboxEndpoint = fmt.Sprintf("http://%s:%d", BrokerHostAlias, m.cfg.BrokerPort)
-	status.BrowserBrokerTokenEnv = BrokerTokenEnv
 
 	if opts.DryRun {
 		// Nothing launched, nothing verified.
@@ -380,16 +410,40 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		return status, nil
 	}
 
-	if err := m.stageSeccompProfile(ctx, sandboxName, seccompHostPath, seccompContainerPath); err != nil {
+	key := ref.Key()
+	if !m.cfg.DirectDocker {
+		m.mu.Lock()
+		if tr := m.tracked[key]; tr != nil {
+			tr.browserSandbox = dsb
+		} else {
+			m.tracked[key] = &trackedTools{sandboxName: sandboxName, browserContainer: browserName, browserSandbox: dsb}
+		}
+		m.mu.Unlock()
+		if err := m.ensureBrowserSandbox(ctx, dsb); err != nil {
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
+		}
+		if err := m.verifyBrowserSandboxPolicy(ctx, dsb, nil); err != nil {
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
+		}
+		ids, err := m.ensureBrowserImage(ctx, dsb, browserName)
+		if err != nil {
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
+		}
+		if err := m.verifyBrowserSandboxPolicy(ctx, dsb, ids); err != nil {
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
+		}
+	}
+
+	if err := m.stageSeccompProfile(ctx, dsb, seccompHostPath, seccompContainerPath); err != nil {
 		return ToolsStatus{}, err
 	}
-	if err := m.ensureBrowserNetwork(ctx, sandboxName, netName); err != nil {
+	if err := m.ensureBrowserNetwork(ctx, dsb, netName); err != nil {
 		return ToolsStatus{}, err
 	}
 
 	containerID := ""
 	if prevID != "" {
-		if info, ierr := m.inspectBrowser(ctx, sandboxName, prevID); ierr == nil && info.running && info.id == prevID && info.image == m.cfg.BrowserImage {
+		if info, ierr := m.inspectBrowser(ctx, dsb, prevID); ierr == nil && info.running && info.id == prevID && info.image == m.cfg.BrowserImage {
 			containerID = prevID
 		}
 	}
@@ -399,62 +453,64 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 			if nonce, err = newIdentityNonce(); err != nil {
 				return ToolsStatus{}, err
 			}
-			if launchSpec, err = m.buildBrowserCommandSpec(sandboxName, browserName, seccompContainerPath, netName, nonce); err != nil {
+			if launchSpec, err = m.buildBrowserCommandSpec(dsb, browserName, seccompContainerPath, netName, nonce); err != nil {
 				return ToolsStatus{}, err
 			}
 			if err := AuditBrowserCommandSpec(launchSpec); err != nil {
 				return ToolsStatus{}, err
 			}
 		}
-		_ = m.removeBrowserContainer(ctx, sandboxName, browserName)
+		_ = m.removeBrowserContainer(ctx, dsb, browserName)
 		res, runErr := m.runner.Run(ctx, launchSpec)
 		if runErr != nil {
-			m.removeBrowserNetwork(ctx, sandboxName)
-			m.markBrowserNotReady(ref.Key(), &status, "browser launch failed")
+			m.removeBrowserNetwork(ctx, dsb, sandboxName)
+			m.markBrowserNotReady(key, &status, "browser launch failed")
 			return ToolsStatus{}, backend.NewError(
 				intent.TargetLocal,
 				backend.ComponentRuntime,
 				backend.ErrorCodeTransient,
 				fmt.Sprintf("failed to launch separate browser container %q: %s", browserName, combineResult(res, runErr)),
-				"verify microVM docker daemon and chromedp/headless-shell digest availability",
+				"verify the browser sandbox docker daemon and chromedp/headless-shell digest availability",
 				sanitizeToolError(runErr),
 			)
 		}
 		containerID = strings.TrimSpace(string(res.Stdout))
 		if !containerIDRegex.MatchString(containerID) {
-			return m.failBrowser(ctx, ref.Key(), sandboxName, browserName, status,
+			return m.failBrowser(ctx, key, sandboxName, browserName, status,
 				policyViolation("docker run did not return a full 64-hex browser container id; refusing to bind the broker"))
 		}
-		info, ierr := m.inspectBrowser(ctx, sandboxName, containerID)
+		info, ierr := m.inspectBrowser(ctx, dsb, containerID)
 		if ierr != nil {
-			return m.failBrowser(ctx, ref.Key(), sandboxName, browserName, status, ierr)
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, ierr)
 		}
 		if !info.running || info.id != containerID || info.image != m.cfg.BrowserImage {
-			return m.failBrowser(ctx, ref.Key(), sandboxName, browserName, status,
+			return m.failBrowser(ctx, key, sandboxName, browserName, status,
 				policyViolation(fmt.Sprintf("browser container identity mismatch after launch (running=%v image=%q)", info.running, info.image)))
 		}
 	}
 
 	// Broker lifetime is owned by the Manager per workload: one loopback listener (brokerHost)
-	// that survives re-reconciles, one bearer token per workload, and a CDPBroker that is only
-	// replaced (atomically, force-closing live sessions) when the browser container changes.
-	key := ref.Key()
+	// that survives re-reconciles and a CDPBroker that is only replaced (atomically,
+	// force-closing live sessions) when the browser container or policy changes. Every new
+	// CDPBroker gets a fresh URL capability (rotation on broker restart, ADR-015).
 	m.mu.Lock()
 	prev := m.tracked[key]
 	var (
-		host        *brokerHost
-		token       string
-		placeholder string
-		reuse       *CDPBroker
+		host       *brokerHost
+		capability string
+		reuse      *CDPBroker
+		keepalive  io.Closer
 	)
 	if prev != nil {
 		if prev.host.alive() {
 			host = prev.host
 		}
-		token, placeholder = prev.token, prev.tokenPlaceholder
 		if host != nil && prev.broker != nil && prev.containerID == containerID && prev.nonce == nonce &&
-			prev.policyFP == m.brokerPolicyFingerprint(desired, ref, host.port) {
-			reuse = prev.broker
+			prev.policyFP == m.brokerPolicyFingerprint(desired, ref, host.port) && prev.capability != "" {
+			reuse, capability = prev.broker, prev.capability
+		}
+		if prev.keepalive != nil && prev.containerID == containerID {
+			keepalive = prev.keepalive
 		}
 	}
 	m.mu.Unlock()
@@ -478,18 +534,15 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		}
 		host = h
 	}
-	if token == "" {
-		if token, err = NewBrokerToken(); err != nil {
-			host.close()
-			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
-		}
-		placeholder = ""
-	}
 
 	broker := reuse
 	if broker == nil {
-		if broker, err = m.initBroker(desired, ref, sandboxName, containerID, nonce, token, host.port); err != nil {
-			m.trackHost(key, host, token, placeholder)
+		if capability, err = NewBrokerCapability(); err != nil {
+			m.trackHost(key, host)
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
+		}
+		if broker, err = m.initBroker(desired, ref, dsb, containerID, nonce, capability, host.port); err != nil {
+			m.trackHost(key, host)
 			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
 		}
 	}
@@ -498,7 +551,7 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		if broker != reuse {
 			_ = broker.Close()
 		}
-		m.trackHost(key, host, token, placeholder)
+		m.trackHost(key, host)
 		return m.failBrowser(ctx, key, sandboxName, browserName, status, backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentRuntime,
@@ -508,22 +561,26 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 			backend.ErrPolicyViolation,
 		))
 	}
-	// Bind the token once per workload; the placeholder stays stable across re-reconciles so the
-	// sandbox env never goes stale.
-	if placeholder == "" {
-		if placeholder, err = m.bindBrokerToken(ctx, key, sandboxName, token); err != nil {
+	if !m.cfg.DirectDocker && keepalive == nil {
+		if prev != nil && prev.keepalive != nil {
+			_ = prev.keepalive.Close()
+		}
+		holder := &keepaliveHolder{}
+		ka, kerr := m.startKeepalive(ctx, dsb, containerID, func() { m.keepaliveStopped(key, holder) })
+		if kerr != nil {
 			if broker != reuse {
 				_ = broker.Close()
 			}
-			m.trackHost(key, host, token, "")
-			return m.failBrowser(ctx, key, sandboxName, browserName, status, err)
+			m.trackHost(key, host)
+			return m.failBrowser(ctx, key, sandboxName, browserName, status, kerr)
 		}
+		holder.c = ka
+		keepalive = holder
 	}
 	host.swap(broker)
 
 	status.BrowserBrokerEndpoint = host.endpoint(DefaultHostBindIP)
 	status.BrowserBrokerSandboxEndpoint = host.endpoint(BrokerHostAlias)
-	status.BrowserBrokerTokenPlaceholder = placeholder
 	status.BrowserReady = true
 	status.BrowserSandboxVerified = true
 	status.Message = buildToolsMessage(status)
@@ -535,15 +592,55 @@ func (m *Manager) Reconcile(ctx context.Context, desired *intent.OpenClawIntent,
 		browserContainer: browserName,
 		broker:           broker,
 		host:             host,
-		token:            token,
 		containerID:      containerID,
 		nonce:            nonce,
-		tokenPlaceholder: placeholder,
+		capability:       capability,
+		browserSandbox:   m.trackedSandboxName(dsb),
+		keepalive:        keepalive,
 		policyFP:         m.brokerPolicyFingerprint(desired, ref, host.port),
 	}
 	m.mu.Unlock()
 
 	return status, nil
+}
+
+// keepaliveHolder gives each keepalive session a unique identity for keepaliveStopped.
+type keepaliveHolder struct{ c io.Closer }
+
+func (k *keepaliveHolder) Close() error {
+	if k == nil || k.c == nil {
+		return nil
+	}
+	return k.c.Close()
+}
+
+// keepaliveStopped marks the workload not-ready if the ended session is still its current one.
+func (m *Manager) keepaliveStopped(key string, h *keepaliveHolder) {
+	if h == nil {
+		return
+	}
+	m.mu.Lock()
+	tr := m.tracked[key]
+	current := tr != nil && tr.keepalive == io.Closer(h)
+	m.mu.Unlock()
+	if current {
+		m.markBrowserNotReady(key, nil, "browser sandbox session ended")
+	}
+}
+
+func (m *Manager) trackedSandboxName(dsb string) string {
+	if m.cfg.DirectDocker {
+		return ""
+	}
+	return dsb
+}
+
+// dockerSandbox returns the sandbox the browser's docker commands run in.
+func (m *Manager) dockerSandbox(openclawSandbox, browserName string) string {
+	if m.cfg.DirectDocker {
+		return openclawSandbox
+	}
+	return browserName
 }
 
 // BrowserBrokerSandboxEndpoint returns the per-workload broker URL as seen from inside the
@@ -566,8 +663,8 @@ func (m *Manager) BrowserBrokerSandboxEndpoint(ref backend.WorkloadRef) (string,
 	return tr.status.BrowserBrokerSandboxEndpoint, nil
 }
 
-// trackHost records the listener and token so failBrowser's cleanup closes and unbinds them.
-func (m *Manager) trackHost(key string, host *brokerHost, token, placeholder string) {
+// trackHost records the listener so failBrowser's cleanup closes and unbinds them.
+func (m *Manager) trackHost(key string, host *brokerHost) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tr := m.tracked[key]
@@ -575,13 +672,13 @@ func (m *Manager) trackHost(key string, host *brokerHost, token, placeholder str
 		tr = &trackedTools{}
 		m.tracked[key] = tr
 	}
-	tr.host, tr.token, tr.tokenPlaceholder = host, token, placeholder
+	tr.host = host
 }
 
 // failBrowser tears the browser down (container, network, broker, listener, token binding) and
 // records a not-ready status so Status never reports a browser that is not there.
 func (m *Manager) failBrowser(ctx context.Context, key, sandboxName, browserName string, status ToolsStatus, cause error) (ToolsStatus, error) {
-	_ = m.cleanupBrowser(ctx, key, sandboxName, browserName, true)
+	_ = m.cleanupBrowser(ctx, key, sandboxName, browserName, cleanupContainer)
 	m.markBrowserNotReady(key, &status, "browser not ready: "+RedactToolSecrets(cause.Error()))
 	return ToolsStatus{}, cause
 }
@@ -615,9 +712,9 @@ func (m *Manager) hostStopped(key string, h *brokerHost) {
 	}
 }
 
-func (m *Manager) removeBrowserNetwork(ctx context.Context, sandboxName string) {
+func (m *Manager) removeBrowserNetwork(ctx context.Context, dsb, sandboxName string) {
 	if netName, err := browserNetworkName(sandboxName); err == nil {
-		_, _ = m.runner.Run(ctx, m.dockerCommandSpec(sandboxName, "network", "rm", netName))
+		_, _ = m.runner.Run(ctx, m.dockerCommandSpec(dsb, "network", "rm", netName))
 	}
 }
 
@@ -635,10 +732,15 @@ func (m *Manager) Delete(ctx context.Context, ref backend.WorkloadRef, opts back
 		return err
 	}
 	defer m.lockKey(ref.Key())()
-	err = m.cleanupBrowser(ctx, ref.Key(), sandboxName, browserName, true)
+	err = m.cleanupBrowser(ctx, ref.Key(), sandboxName, browserName, cleanupSandbox)
 	m.mu.Lock()
 	delete(m.tracked, ref.Key())
 	m.mu.Unlock()
+	if err == nil || opts.Force {
+		if rmErr := m.removeManagedToolsDir(sandboxName); rmErr != nil && err == nil {
+			err = rmErr
+		}
+	}
 	if err != nil && opts.Force && !errors.Is(err, backend.ErrBackendUnavailable) {
 		return nil
 	}
@@ -884,73 +986,22 @@ func (m *Manager) stageSeccompProfile(ctx context.Context, sandboxName, hostPath
 		// The Docker CLI runs on the host and reads hostPath directly.
 		return nil
 	}
-	// In sbx mode the Docker CLI runs inside the microVM and reads cliPath there. It must be the
-	// read-only mount of the host tools dir (runtime phase) and match byte-for-byte.
+	// In sbx mode the Docker CLI runs inside the browser sandbox and reads cliPath there. It is
+	// staged there as root, 0444, and must match byte-for-byte.
+	if err := m.stageSeccompInBrowserSandbox(ctx, sandboxName, cliPath, seccompBytes); err != nil {
+		return err
+	}
 	res, err := m.runner.Run(ctx, m.sandboxExecSpec(sandboxName, "sha256sum", cliPath))
 	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(res.Stdout)), want+" ") {
-		return policyViolation(fmt.Sprintf("seccomp profile %q inside the sandbox is missing or does not match the embedded W0-P08 profile; mount %s read-only at %s", cliPath, seccompDir, SeccompVMDir))
+		return policyViolation(fmt.Sprintf("seccomp profile %q inside the browser sandbox is missing or does not match the embedded W0-P08 profile", cliPath))
 	}
 	for _, p := range []string{cliPath, filepath.Dir(cliPath)} {
 		// `test -w` exits 0 when the agent uid could modify it: that must fail.
 		if _, werr := m.runner.Run(ctx, m.sandboxExecSpec(sandboxName, "test", "-w", p)); werr == nil {
-			return policyViolation(fmt.Sprintf("seccomp path %q is writable by the sandbox user; it must be a read-only mount (NT-10)", p))
+			return policyViolation(fmt.Sprintf("seccomp path %q is writable by the sandbox user; it must be root-owned read-only (NT-10)", p))
 		}
 	}
 	return nil
-}
-
-// bindBrokerToken hands the bearer token to the sbx credential proxy through stdin only. The
-// sandbox sees a kc-ph-* placeholder in BrokerTokenEnv; the proxy substitutes the real token in
-// request headers sent to BrokerHostAlias and nowhere else (W0-P03 §5.1, C-04).
-func (m *Manager) bindBrokerToken(ctx context.Context, key, sandboxName, token string) (string, error) {
-	spec := dockerruntime.CommandSpec{
-		Bin: m.cfg.SBXBinary,
-		Args: []string{
-			"secret", "set-custom", "--no-input",
-			"--sandbox", sandboxName,
-			"--host", BrokerHostAlias,
-			"--env", BrokerTokenEnv,
-			"--placeholder", "kc-ph-{rand}",
-			"--value-stdin",
-		},
-		Stdin: []byte(token),
-	}
-	res, err := m.runner.Run(ctx, spec)
-	if err != nil {
-		return "", backend.NewError(
-			intent.TargetLocal,
-			backend.ComponentCredentials,
-			backend.ErrorCodeTransient,
-			fmt.Sprintf("failed to bind CDP broker token: %s", combineResult(res, err)),
-			"verify sbx secret set-custom support (sbx >= v0.54.0)",
-			sanitizeToolError(err),
-		)
-	}
-	ph := placeholderRegex.FindString(string(res.Stdout))
-	if ph == "" {
-		return "", policyViolation("sbx secret set-custom did not return a kc-ph-* placeholder for the broker token")
-	}
-	m.mu.Lock()
-	prev := ""
-	if tr := m.tracked[key]; tr != nil {
-		prev = tr.tokenPlaceholder
-	}
-	m.mu.Unlock()
-	if prev != "" && prev != ph {
-		_ = m.unbindBrokerToken(ctx, sandboxName, prev)
-	}
-	return ph, nil
-}
-
-func (m *Manager) unbindBrokerToken(ctx context.Context, sandboxName, placeholder string) error {
-	if !placeholderRegex.MatchString(placeholder) {
-		return nil
-	}
-	_, err := m.runner.Run(ctx, dockerruntime.CommandSpec{
-		Bin:  m.cfg.SBXBinary,
-		Args: []string{"secret", "rm", "-f", "--no-input", "--sandbox", sandboxName, "--placeholder", placeholder},
-	})
-	return sanitizeToolError(err)
 }
 
 func (m *Manager) removeBrowserContainer(ctx context.Context, sandboxName, browserName string) error {
@@ -977,12 +1028,22 @@ func (m *Manager) hasTrackedBrowser(key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tr, ok := m.tracked[key]
-	return ok && (tr.status.BrowserEnabled || tr.broker != nil || tr.host != nil || tr.containerID != "" || tr.tokenPlaceholder != "")
+	return ok && (tr.status.BrowserEnabled || tr.broker != nil || tr.host != nil || tr.containerID != "" || tr.browserSandbox != "" || tr.keepalive != nil)
 }
 
-func (m *Manager) cleanupBrowser(ctx context.Context, key, sandboxName, browserName string, removeContainer bool) error {
-	placeholder := ""
-	var host *brokerHost
+type cleanupLevel int
+
+const (
+	cleanupContainer cleanupLevel = iota // broker, listener, keepalive, container and network
+	cleanupSandbox                       // also the dedicated browser sandbox (disable, Delete)
+)
+
+func (m *Manager) cleanupBrowser(ctx context.Context, key, sandboxName, browserName string, level cleanupLevel) error {
+	var (
+		host      *brokerHost
+		keepalive io.Closer
+		bsb       string
+	)
 	m.mu.Lock()
 	if tr := m.tracked[key]; tr != nil {
 		if tr.broker != nil {
@@ -990,21 +1051,38 @@ func (m *Manager) cleanupBrowser(ctx context.Context, key, sandboxName, browserN
 			tr.broker = nil
 		}
 		host, tr.host = tr.host, nil
-		placeholder = tr.tokenPlaceholder
-		tr.tokenPlaceholder, tr.token, tr.containerID, tr.nonce = "", "", "", ""
+		keepalive, tr.keepalive = tr.keepalive, nil
+		bsb = tr.browserSandbox
+		tr.capability, tr.containerID, tr.nonce = "", "", ""
+		if level == cleanupSandbox {
+			tr.browserSandbox = ""
+		}
 	}
 	m.mu.Unlock()
 	host.close()
-	if placeholder != "" {
-		_ = m.unbindBrokerToken(ctx, sandboxName, placeholder)
+	if keepalive != nil {
+		_ = keepalive.Close()
 	}
-	if !removeContainer {
+	if m.cfg.DirectDocker {
+		if err := m.removeBrowserContainer(ctx, sandboxName, browserName); err != nil {
+			return err
+		}
+		m.removeBrowserNetwork(ctx, sandboxName, sandboxName)
 		return nil
 	}
-	if err := m.removeBrowserContainer(ctx, sandboxName, browserName); err != nil {
+	dsb := m.dockerSandbox(sandboxName, browserName)
+	if bsb != "" && bsb != dsb {
+		return policyViolation("tracked browser sandbox name does not match the derived name")
+	}
+	if level == cleanupSandbox {
+		// Removing the sandbox removes the container, network, staged files, its policy and
+		// secrets with it.
+		return m.removeBrowserSandbox(ctx, dsb)
+	}
+	if err := m.removeBrowserContainer(ctx, dsb, browserName); err != nil {
 		return err
 	}
-	m.removeBrowserNetwork(ctx, sandboxName)
+	m.removeBrowserNetwork(ctx, dsb, sandboxName)
 	return nil
 }
 
@@ -1052,12 +1130,13 @@ func (m *Manager) brokerPolicyFingerprint(desired *intent.OpenClawIntent, ref ba
 	return hex.EncodeToString(sum[:])
 }
 
-func (m *Manager) initBroker(desired *intent.OpenClawIntent, ref backend.WorkloadRef, sandboxName, containerID, nonce, token string, port int) (*CDPBroker, error) {
+func (m *Manager) initBroker(desired *intent.OpenClawIntent, ref backend.WorkloadRef, dsb, containerID, nonce, capability string, port int) (*CDPBroker, error) {
 	allowedTargetHosts, hosts := m.brokerPolicyInputs(desired, port)
 
 	policy := BrokerPolicy{
 		SessionID:      ref.Key(),
-		BearerToken:    token,
+		Capability:     capability,
+		PublicHostPort: fmt.Sprintf("%s:%d", BrokerHostAlias, port),
 		AllowedHosts:   hosts,
 		AllowedOrigins: m.cfg.AllowedBrokerOrigins,
 		// The real BrowserContext id is minted by Chromium on first browser connection;
@@ -1078,7 +1157,7 @@ func (m *Manager) initBroker(desired *intent.OpenClawIntent, ref backend.Workloa
 		// -i keeps stdin open through sbx (v0.54 --no-input only suppresses prompts).
 		tunnelSpec = dockerruntime.CommandSpec{
 			Bin:  m.cfg.SBXBinary,
-			Args: append([]string{"exec", "-i", "--no-input", sandboxName, m.cfg.DockerBinary}, tunnelArgs...),
+			Args: append([]string{"exec", "-i", "--no-input", dsb, m.cfg.DockerBinary}, tunnelArgs...),
 		}
 	}
 	if err := AuditBrowserTunnelSpec(tunnelSpec, m.cfg.SBXBinary, m.cfg.DockerBinary, containerID, nonce); err != nil {
@@ -1086,7 +1165,7 @@ func (m *Manager) initBroker(desired *intent.OpenClawIntent, ref backend.Workloa
 	}
 
 	return NewCDPBroker(BrokerUpstream{
-		Dial:           tunnelDialer(m.cfg.StreamStarter, tunnelSpec, m.cfg.SBXBinary, m.cfg.DockerBinary, containerID, nonce),
+		Dial:           tunnelDialer(m.cfg.StreamStarter, tunnelSpec, m.cfg.SBXBinary, m.cfg.DockerBinary, containerID, nonce, m.trackedSandboxName(dsb)),
 		VerifyIdentity: ExpectBrowserIdentity(),
 	}, policy)
 }
@@ -1232,6 +1311,41 @@ func (m *Manager) resolveSeccompPaths(sandboxName string) (hostPath, containerPa
 		return "", "", err
 	}
 	return hostPath, containerPath, nil
+}
+
+// removeManagedToolsDir removes the KubeClaw-managed <BaseDir>/<sandbox>/tools staging
+// directory (W3-P07 B8). It never follows symlinks: the sandbox dir and the tools dir must be
+// real directories (Lstat), and os.RemoveAll unlinks nested symlinks without traversing them.
+// A caller-supplied SeccompHostPath is not managed and is left alone.
+func (m *Manager) removeManagedToolsDir(sandboxName string) error {
+	if strings.TrimSpace(m.cfg.SeccompHostPath) != "" {
+		return nil
+	}
+	if err := dockerruntime.ValidateSandboxName(sandboxName); err != nil {
+		return err
+	}
+	base := filepath.Clean(m.resolveBaseDir())
+	if !filepath.IsAbs(base) || base == string(filepath.Separator) {
+		return policyViolation(fmt.Sprintf("tools base dir %q must be an absolute non-root path", base))
+	}
+	sbDir := filepath.Join(base, sandboxName)
+	dir := filepath.Join(sbDir, "tools")
+	if filepath.Dir(dir) != sbDir || filepath.Dir(sbDir) != base {
+		return policyViolation("tools dir escapes the base dir")
+	}
+	for _, p := range []string{sbDir, dir} {
+		fi, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return sanitizeToolError(err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return policyViolation(fmt.Sprintf("refusing to remove tools dir: %q is not a real directory", p))
+		}
+	}
+	return sanitizeToolError(os.RemoveAll(dir))
 }
 
 func (m *Manager) resolveBaseDir() string {

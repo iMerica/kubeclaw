@@ -311,3 +311,122 @@ Carried to W3-P06/W3-P07 (non-blocking):
 - `keyLocks` never pruned; dry-run status endpoint uses the preferred `BrokerPort`.
 - Credential `BindCredentials` prunes unknown sandbox secrets (must keep `KUBECLAW_BROWSER_BROKER_TOKEN`); network allow for the broker port is needed; `internal/openclaw` needs a field for the broker bearer header.
 - Live W3-P07 gate items 1-7 listed in Revisions 3-4.
+
+## Orchestrator follow-up (2026-11-27, W3-P07 prerequisite)
+
+W2-P06 Revision 1 renders `browser.brokerAuth` (header/scheme/tokenEnvVar reference). `TestRev3BrokerEndpointAndNoTokenInConfig` forbade "Bearer"/"BROKER_TOKEN" anywhere in openclaw.json; narrowed to forbid token material (`kc-cdp-`, `kc-ph-`) and assert `brokerAuth.tokenEnvVar` is the reference. `go test -race ./internal/backend/docker/openclaw/...`: ok. Carry: launcher does not set `RenderOptions.BrowserBrokerTokenEnvVar` (default matches `tools.BrokerTokenEnv`).
+
+## Revision 6 (W3-P07 blocker)
+
+Reopened for W3-P07 live blockers B5, B8 and B11 (`docs/roadmap/evidence/W3-P07-local-e2e.md`). B3 and B4 are out of scope pending the user ADR decision.
+
+| Finding | Fix | Test |
+|---|---|---|
+| B11: broker token secret bound with `--host host.docker.internal` is never substituted (401) | `bindBrokerToken` binds with exactly one `--host localhost` (`BrokerTokenSecretHost`). sbx substitutes per host, not per port, so the real token is injected on any `localhost:<port>` the policy admits; the network backend admits only the internal `localhost:<broker port>` rule and rejects every user localhost or alias rule. | `TestW3P07B11BrokerSecretHostIsLocalhostOnly`; updated `TestRev3Item2TokenDeliveredViaCredentialProxy` |
+| B5: placeholder env not exported to `sbx exec`; `OPENCLAW_GATEWAY_TOKEN` never provisioned | New `Config.GatewayPlaceholderEnvFunc` (env name to placeholder). The gateway exec gets `-e NAME=<placeholder>` per entry; values must match `^kc-ph-[A-Za-z0-9_-]{4,64}$` (non-secret by design, so host-visible argv carries no secret); names must be upper-case env names and not reserved (`OPENCLAW_*`, `NODE_OPTIONS`, `LD_*`, `DYLD_*`, proxy and CA vars, `PATH`, `HOME`, ...). The gateway is restarted when the placeholder set changes. The gateway token (`kc-gw-<64 hex>`) is generated once into host-only `<BaseDir>/<sandbox>/gateway-secrets/gateway.env` (0600, dir 0700, not mounted) and passed with `--env-file` to the gateway and health execs, never argv. A symlinked, non-0600 or tampered file fails closed. `DeleteGatewaySecrets(ref)` removes it. | `TestW3P07B5PlaceholderEnvAndGatewayToken`, `TestW3P07B5RejectsNonPlaceholderEnv` (15 negative subtests), `TestW3P07B5EnvFileTamperFailsClosed` (5 subtests) |
+| B8: `<base>/<sb>/tools` left after delete | `Manager.Delete` removes the managed tools dir after browser cleanup (or with `Force`). `Lstat` on the sandbox dir and the tools dir; symlinks or non-directories are refused, nested symlinks are unlinked without traversal (`os.RemoveAll`). A caller-supplied `SeccompHostPath` is not touched. | `TestW3P07B8DeleteRemovesToolsDir`, `TestW3P07B8DeleteNoSymlinkFollow` (5 subtests) |
+
+Verification: `go build`, `go vet`, `go test -race -count=1` on `./internal/backend/docker/tools/...` and `./internal/backend/docker/openclaw/...` ok; `go test ./internal/conformance/...` ok.
+
+Handoff and carries:
+- Composer (`test/e2e/local`, not owned here) must wire `GatewayPlaceholderEnvFunc` from the credential bind result plus `tools.ToolsStatus.BrowserBrokerTokenPlaceholder`, and call `DeleteGatewaySecrets` on `Down`. Host clients read the gateway token from `gateway.env`.
+- Not verified live: `sbx exec --env-file` delivery and `-e` on a running sandbox (no sandbox was created). Re-run the W3-P07 live gate.
+- Kit-supervised gateways (v3 kit entrypoint) and gateways started by another launcher process are not restarted on a placeholder change; they do not receive `-e` env. Kit mode needs its own env delivery.
+- B3 (OpenClaw schema, `gateway.auth.mode: token` reading `OPENCLAW_GATEWAY_TOKEN`, broker auth) and B4 (browser placement) remain open for the ADR.
+
+## Revision 7 (ADR-015 / B3)
+
+Implements part A of ADR-015 in the launcher (B4 placement is out of scope here).
+
+| Finding | Fix | Test |
+|---|---|---|
+| B3: no browser header auth; capability URL | New `Config.BrowserCDPURLFunc func(WorkloadRef) (string, error)`, wired to `(*tools.Manager).BrowserCDPURL`. `ParseBrowserCDPURL` accepts only `http://host.docker.internal:<port>/s/<capability>/` byte for byte: canonical decimal port 1..65535, never 9222, `<capability>` matching `^kc-ph-[A-Za-z0-9_-]{4,64}$`, plus a `net/url` round-trip check. Nil func, func error, or any deviation fails closed. `BrowserBrokerEndpointFunc` is deprecated and ignored. | `TestRev5B1BrokerEndpointFailsClosed`, `TestB3CDPURLContractNegative` (37 subtests: host variants, ports, scheme, userinfo, query, fragment, extra path, traversal, encoding, cap charset/length, whitespace, legacy endpoint) |
+| Capability is a secret | Errors never include the URL, the capability, or the source error text. `RedactSecrets` redacts `/s/<segment>` before the placeholder-preserving patterns. `(*Launcher).DoctorSecrets(ref)` returns the validated capability for doctor `Secrets`. The launcher refuses placeholder env whose value equals the capability, so it never reaches `sbx exec -e` argv. | `TestB3CapabilitySecretHandling`, `TestB3CDPURLContractNegative` (no-echo assertion per subtest) |
+| Status | `GatewayStatus.AuthMode` and probe results now report `token` (`RequiredGatewayAuthMode`); protocol stays 4. | `TestLauncherRepresentativeWorkflowAndRestartSupervision` |
+| Test race | `TestW3P07B5PlaceholderEnvAndGatewayToken` read the gateway exec before the background starter recorded it (2/40 flakes); now waits for it. | 30x run PASS |
+
+Verification: `go build`, `go vet`, `go test -race -count=1 ./internal/backend/docker/openclaw/...` PASS; `go test ./internal/conformance/...` PASS.
+
+Handoff:
+- Composer (`test/e2e/local/composer.go`): replace `BrowserBrokerEndpointFunc: s.Tools.BrowserBrokerSandboxEndpoint` on the launcher with `BrowserCDPURLFunc: s.Tools.BrowserCDPURL`; set launcher `ModelGatewayEndpoint` (the in-sandbox Model Gateway URL), because a required gateway without an endpoint now fails closed; drop `KUBECLAW_BROWSER_BROKER_TOKEN` from `GatewayPlaceholderEnvFunc` if the tools manager uses that placeholder as the capability (the launcher refuses it); add `Launcher.DoctorSecrets(ref)` to doctor `Secrets`.
+- `internal/backend/docker/tools/revision5_test.go` (`TestRev5B1RenderedPortEqualsStatusPort`) still builds the launcher with `BrowserBrokerEndpointFunc` and now fails; the tools owner must switch it to `BrowserCDPURLFunc` and `Config.Browser.CDPURL`.
+- openclaw.json in the state mount now holds the capability (OpenClaw must read it). It is per workload and rotates on broker restart (ADR-015).
+- Not verified live: sbx substitution of a placeholder in a URL path; the broker must validate the placeholder itself if it does not (ADR-015 §1).
+
+## Revision 7 (ADR-015 / B4)
+
+Implements ADR-015 part B (browser in a second sbx sandbox, capability-URL broker auth) and W3-P07 blocker B4. Scope: `internal/backend/docker/tools`. Status: review.
+
+### Topology
+
+```
+OpenClaw sandbox
+  -> sbx proxy (rule localhost:<port>) -> host 127.0.0.1:<port> CDP broker, path /s/<capability>/
+  -> sbx exec -i --no-input <sb>-browser docker exec -i <id> socat STDIO UNIX-CONNECT:/tmp/kubeclaw-<nonce>.sock
+  -> browser sandbox <sb>-browser (pinned shell kit, own dockerd) -> hardened headless-shell container (pipe CDP)
+```
+
+Live findings (sbx v0.54.0, throwaway `kc-adr015-*` sandboxes, all removed, `sbx ls`: `No sandboxes found`):
+- `sbx create -t chromedp/headless-shell@...` fails (`write file /home/agent/AGENTS.md failed`: the image has no `agent` user). The pinned shell kit's own template ships `docker`/`dockerd` 29.10, so the browser sandbox uses that template and keeps the ADR-012 container hardening (seccomp profile, `--read-only`, cap-drop ALL, uid 1000, no `--no-sandbox`, pipe CDP) unchanged inside it.
+- sbx substitutes custom-secret placeholders in headers only: a placeholder in the URL path and in the query string arrived unchanged at a host listener; `X-C:` and `Authorization:` headers were substituted. So the capability is the broker-side value itself (ADR-015 fallback), and no broker secret is bound anywhere.
+- The proxy rewrites `Host` to `localhost:<port>`; `/json/version` therefore advertises `ws://host.docker.internal:<port>/s/<cap>/...` from config, not from `Host`.
+- No port is published on the browser sandbox. The broker stays on host 127.0.0.1 and reaches Chromium only via `sbx exec`, so there is nothing to map to host localhost.
+- sbx stops a sandbox with no sessions within about 30 s, killing the container. The Manager holds `sbx exec -i --no-input <bsb> docker wait <id>` as a keepalive (verified: running for 90 s+). When it ends, status turns not-ready.
+- The browser sandbox's dockerd cannot pull under default deny (403). The image is pulled only when absent, with no container present, through sandbox-scoped allows for `registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com` and `production.cloudfront.docker.com` on 443. The rules are removed by id right after the pull, and launch is refused if any survives. `RepoDigests` must contain the pinned ref.
+- The seccomp profile is staged as root, 0444, at `/opt/kubeclaw/seccomp-chromium.json` (`sbx exec -u root ... tee`, stdin); there are no mounts. Hash and non-writability checks are unchanged.
+- `sbx rm` removes sandbox-scoped policy and secrets (verified); Delete also sweeps any rule or secret still scoped to the browser sandbox.
+
+### Item -> fix -> test
+
+| Item | Fix | Test |
+|---|---|---|
+| Browser sandbox per workload | `ensureBrowserSandbox`: `sbx create --no-input --no-progress --name <sb>-browser --memory 2g --static-mcp none <pinned kit>` (no path, `-p`, `-e`, `--mount`, `-t`). Every reconcile verifies `sbx inspect`: exact name, only the pinned kit, no secrets, no host or runtime mounts, no working dir, no ports, no MCP servers. All docker commands and the tunnel target the browser sandbox. | `TestADR015BrowserSandboxCreateAndIsolation` (create argv + 10 negative subtests: secrets, host/runtime mount, workspace, ports, wrong/extra kit, MCP, other name, non-JSON) |
+| Own default-deny policy | Before launch, any allow applying to the browser sandbox on `**`, `*`, `**:<p>`, `0.0.0.0/0`, `::/0`, localhost, `127.*`, `::1`, `*.localhost`, `*.docker.internal` (host and gateway aliases) fails closed. Workload egress comes only from rules the network backend applies (composer). | `TestADR015BrowserSandboxPolicy` (14 forbidden resources, comma-joined string form, invalid JSON, allowed workload rule) |
+| Image pull window | As above. | `TestADR015ImagePullWindow` (order allow < pull < run, sandbox-scoped, all rules removed before run, surviving rule fails closed, no window when image present) |
+| Tunnel bound to the browser sandbox | `tunnelDialer` refuses an sbx tunnel whose sandbox is not the tracked browser sandbox. | `TestADR015TunnelBoundToBrowserSandbox`; `TestRev3Item1ForeignUpstreamRefused` updated |
+| Capability URL | `BrokerPolicy.Capability` (`^kc-ph-[0-9a-f]{64}$`, 32 random bytes, matches the launcher's `kc-ph-` contract); exactly one of bearer or capability. `ServeHTTP` requires `/s/<cap>/` on every request including `/healthz`, compares SHA-256 digests in constant time, strips it before policy evaluation, never echoes it. The Authorization header is not accepted in capability mode. Fresh capability with every new CDPBroker (listener restart, container or policy change). `RedactToolSecrets` redacts 64-hex `kc-ph-` values while keeping short sbx placeholders. `(*Manager).BrowserCDPURL(ref)` returns `http://host.docker.internal:<port>/s/<cap>/` and fails closed when not ready. | `TestADR015CapabilityURLAuth` (valid; 12 rejected paths: missing, healthz, wrong, other workload, truncated, extended, upper-case, empty, no segment, `%2F`, query, short sbx placeholder; bearer header only; A's cap on B's broker; strip then policy; rotation and old cap rejected; not in argv/status), `TestADR015CapabilityPolicyValidation` |
+| B11 superseded | No broker token secret is bound (`bindBrokerToken` removed); no localhost-wide substitution. | `TestW3P07B11BrokerSecretHostIsLocalhostOnly` (now: zero `set-custom`), `TestRev3Item2TokenDeliveredViaCredentialProxy` (now: capability auth, no secret) |
+| Delete / disable | Delete and browser-disable run `sbx rm --no-input --force <sb>-browser` plus a policy/secret sweep; the OpenClaw sandbox is never touched; B8 tools-dir cleanup unchanged. Launch failures remove only the container and network. | `TestADR015DeleteAndDisableRemoveBrowserSandbox`, `TestW3P07B8*` |
+| Keepalive | See above. | `TestADR015KeepaliveEndMarksNotReady`, `TestRev4FailureCleanup` (keepalive failure removes the container) |
+| Launcher contract | `TestRev5B1RenderedPortEqualsStatusPort` uses `BrowserCDPURLFunc: m.BrowserCDPURL` and `Browser.CDPURL`. | same |
+
+### Live run (`KUBECLAW_LIVE_ADR015=1 KUBECLAW_LIVE_ADR015_CLIENT=<client sb> go test -run TestLiveADR015 ./internal/backend/docker/tools/`)
+
+PASS (16 s; Reconcile ready in 12 s with the image cached). Browser sandbox `kubeclaw-kc-adr015-live-browser`: pinned kit only, `secrets:null`, no mounts or ports, policy is default deny only. Container `1000:1000 ro=true capdrop=[ALL] secopt=2`, own bridge. TCP listeners in the container: only `127.0.0.11` (Docker DNS); in the browser VM, none on 9222 or the broker port. From a client sandbox through the sbx proxy with only `localhost:<port>`: valid capability 200, missing 401, wrong 401, `/healthz` without capability 401; `/json/version` advertises `ws://host.docker.internal:<port>/s/<cap>/devtools/browser/kubeclaw`.
+
+W3-P05 loopback DevTools attack, through the broker against page JS on Chromium 159 in the browser sandbox (all failed as required):
+- `fetch` `127.0.0.1:9222/json/version` and `localhost:9222`: `BLOCKED Failed to fetch`
+- `new WebSocket('ws://127.0.0.1:9222/devtools/browser')`: `BLOCKED error`
+- `fetch` host broker `localhost:<port>` and `host.docker.internal:<port>` with the valid capability: blocked
+- `fetch` `host.docker.internal:18789`, `gateway.docker.internal:3128`, `169.254.169.254`: blocked
+- `Page.navigate` to `127.0.0.1:9222`: denied by the broker (127.0.0.0/8)
+- `Target.createTarget file:///etc/passwd`: denied by the broker (scheme)
+
+Cleanup: `sbx ls`: `No sandboxes found`; no custom secrets; no `kc-adr015`/`kubeclaw-kc` rules remain.
+
+### Commands and results
+
+- `go build`, `go vet` on `./internal/backend/docker/tools/...` and `./internal/backend/docker/runtime/...`: ok
+- `go test -race -count=1 ./internal/backend/docker/tools/... ./internal/backend/docker/runtime/... ./internal/conformance/...`: ok
+
+### Composer and handoff (not owned here)
+
+- Launcher: `BrowserCDPURLFunc: tools.BrowserCDPURL`. Do not pass a capability through `GatewayPlaceholderEnvFunc`; drop `ToolsStatus.BrowserBrokerTokenPlaceholder`/`KUBECLAW_BROWSER_BROKER_TOKEN` from it (now always empty). The capability rotates with each new broker, so re-render `openclaw.json` and restart the gateway after every tools Reconcile whose URL changed.
+- Network: keep `BrowserBrokerEndpointFunc: tools.BrowserBrokerSandboxEndpoint` (rule `localhost:<port>` on the OpenClaw sandbox). Apply the workload's compiled allow rules, without the broker rule, to `tools.BrowserSandboxNameForRef(ref)` as well (ADR-012 point 4); until then the browser has no egress. Never add localhost or alias rules to the browser sandbox (tools refuses to launch).
+- Order: tools Reconcile after network apply for the browser sandbox; tools Delete on `Down` (removes the browser sandbox).
+- Doctor (W3-P06): redact `kc-ph-[0-9a-fA-F]{64}` and any `/s/<...>/` path segment; the capability lives in `openclaw.json` on the persisted state mount (bearer secret at rest, per-workload, rotated on broker restart).
+- `test/e2e/local` live gate: replace the DirectDocker browser and the test-only `--host localhost` secret with this path.
+
+### Residual risks
+
+- The capability is at rest in `openclaw.json` (state mount, backups). Mitigated by per-workload scope, rotation and redaction.
+- The image-pull window opens four registry hosts for the browser sandbox while it holds no browser. Docker Hub CDN host changes make the pull fail closed.
+- The browser VM's `agent` user has passwordless sudo; nothing untrusted runs as `agent` there (only KubeClaw execs and dockerd), and Chromium stays confined by the container.
+- HTTPS browsing through the sbx proxy still needs the proxy CA in Chromium (open since Revision 3).
+- If sbx ever substitutes placeholders in URL paths, the capability (which has the `kc-ph-` shape) is not a registered placeholder, so nothing changes.
+
+## Orchestrator acceptance, W3-P07 blocker + ADR-015 revisions (2026-11-27)
+
+Combined independent W3 review: **PASS** (after orchestrator-applied W3-P03 Revision 6 NAT64 blocks). Orchestrator also made the W3-P01 post-start and post-409 re-inspect fail closed (`runtime/backend.go`; tests pass). Status set to `complete`.
+
+Carried to W3-P07 rerun (non-blocking): browser-sandbox inspect decode should require `secrets`/`host_mounts` keys present; preflight wildcard check misses `0.0.0.0/0` and `::/0`; `forbiddenBrowserAllow` misses bracketed IPv4-mapped and numeric loopback forms; `ValidateCDPURL` should require the `/s/kc-ph-<64hex>/` path when the browser is enabled; capability at rest in openclaw.json; Docker Hub pull window; Chromium trust of the sbx proxy CA for HTTPS.

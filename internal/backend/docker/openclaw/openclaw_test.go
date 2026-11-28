@@ -171,6 +171,10 @@ func extractExecCommand(args []string) []string {
 		if args[i] == "--no-input" {
 			continue
 		}
+		if args[i] == "--env-file" || args[i] == "-e" {
+			i++
+			continue
+		}
 		// args[i] is sandbox name; everything after is the command.
 		if i+1 < len(args) {
 			return args[i+1:]
@@ -214,11 +218,10 @@ func testLocalIntent(name string) *intent.OpenClawIntent {
 
 func TestLauncherRenderConfigHardenedDefaults(t *testing.T) {
 	tmp := t.TempDir()
-	l := New(Config{
-		BrowserBrokerEndpointFunc: testBrokerEndpoint,
-		BaseDir:                   tmp,
-		AllowedOrigins:            []string{"http://127.0.0.1:18789"},
-		ModelGatewayEndpoint:      "http://127.0.0.1:8080",
+	l := New(Config{ModelGatewayEndpoint: testModelGW,
+		BrowserCDPURLFunc: testCDPURLFunc,
+		BaseDir:           tmp,
+		AllowedOrigins:    []string{"http://127.0.0.1:18789"},
 	})
 
 	rendered, err := l.RenderConfig(testLocalIntent("personal"))
@@ -231,7 +234,8 @@ func TestLauncherRenderConfigHardenedDefaults(t *testing.T) {
 	if rendered.Config.Gateway.Protocol != 4 {
 		t.Fatalf("protocol = %d, want 4", rendered.Config.Gateway.Protocol)
 	}
-	if rendered.Config.Gateway.Auth.Mode != "device-ed25519" || !rendered.Config.Gateway.Auth.RequireDeviceIdentity {
+	if rendered.Config.Gateway.Auth.Mode != "token" || rendered.Config.Gateway.Auth.Token == nil ||
+		rendered.Config.Gateway.Auth.Token.ID != "OPENCLAW_GATEWAY_TOKEN" {
 		t.Fatalf("unexpected auth config: %+v", rendered.Config.Gateway.Auth)
 	}
 	if rendered.Config.Gateway.Bind != "lan" || rendered.Config.Gateway.Mode != "local" {
@@ -245,20 +249,20 @@ func TestLauncherRenderConfigHardenedDefaults(t *testing.T) {
 	}
 
 	// Wildcard origin must fail closed.
-	badOrigin := New(Config{
-		BrowserBrokerEndpointFunc: testBrokerEndpoint,
-		BaseDir:                   tmp,
-		AllowedOrigins:            []string{"*"},
+	badOrigin := New(Config{ModelGatewayEndpoint: testModelGW,
+		BrowserCDPURLFunc: testCDPURLFunc,
+		BaseDir:           tmp,
+		AllowedOrigins:    []string{"*"},
 	})
 	if _, err := badOrigin.RenderConfig(testLocalIntent("personal")); err == nil {
 		t.Fatal("expected RenderConfig to reject wildcard origin")
 	}
 
 	// Non-loopback BindIP must fail closed.
-	badBind := New(Config{
-		BrowserBrokerEndpointFunc: testBrokerEndpoint,
-		BaseDir:                   tmp,
-		BindIP:                    "0.0.0.0",
+	badBind := New(Config{ModelGatewayEndpoint: testModelGW,
+		BrowserCDPURLFunc: testCDPURLFunc,
+		BaseDir:           tmp,
+		BindIP:            "0.0.0.0",
 	})
 	if _, err := badBind.RenderConfig(testLocalIntent("personal")); err == nil {
 		t.Fatal("expected RenderConfig to reject non-127.0.0.1 BindIP")
@@ -270,15 +274,15 @@ func TestLauncherRepresentativeWorkflowAndRestartSupervision(t *testing.T) {
 	runner := newHealthyFakeRunner()
 	runner.ports = nil // Force explicit loopback port publish path.
 
-	l := New(Config{
-		BrowserBrokerEndpointFunc: testBrokerEndpoint,
-		BaseDir:                   tmp,
-		AllowedOrigins:            []string{"http://127.0.0.1:18789"},
-		SupervisingKit:            true,
-		PackKitZip:                filepath.Join(tmp, "openclaw-kit.zip"),
-		Runner:                    runner,
-		StartupTimeout:            2 * time.Second,
-		PollInterval:              10 * time.Millisecond,
+	l := New(Config{ModelGatewayEndpoint: testModelGW,
+		BrowserCDPURLFunc: testCDPURLFunc,
+		BaseDir:           tmp,
+		AllowedOrigins:    []string{"http://127.0.0.1:18789"},
+		SupervisingKit:    true,
+		PackKitZip:        filepath.Join(tmp, "openclaw-kit.zip"),
+		Runner:            runner,
+		StartupTimeout:    2 * time.Second,
+		PollInterval:      10 * time.Millisecond,
 	})
 	defer l.Close()
 
@@ -308,7 +312,7 @@ func TestLauncherRepresentativeWorkflowAndRestartSupervision(t *testing.T) {
 	if !st.Ready || !st.Healthy || st.Endpoint != "http://127.0.0.1:18789" {
 		t.Fatalf("unexpected Launch status: %+v", st)
 	}
-	if st.Protocol != 4 || st.AuthMode != "device-ed25519" || !st.KitSupervised {
+	if st.Protocol != 4 || st.AuthMode != "token" || !st.KitSupervised {
 		t.Fatalf("unexpected protocol/auth/kit status: %+v", st)
 	}
 
@@ -395,7 +399,7 @@ func TestLauncherFailClosedChecksAndSecretRedaction(t *testing.T) {
 	tmp := t.TempDir()
 
 	t.Run("rejects kubernetes target", func(t *testing.T) {
-		l := New(Config{BrowserBrokerEndpointFunc: testBrokerEndpoint, BaseDir: tmp, Runner: newHealthyFakeRunner()})
+		l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: tmp, Runner: newHealthyFakeRunner()})
 		in := testLocalIntent("k8s")
 		in.Runtime.Target = intent.TargetKubernetes
 		_, err := l.Launch(context.Background(), in, backend.ApplyOptions{})
@@ -409,7 +413,7 @@ func TestLauncherFailClosedChecksAndSecretRedaction(t *testing.T) {
 		runner.ports = []sandboxPortInfo{
 			{HostIP: "0.0.0.0", HostPort: 18789, ContainerPort: 18789, Protocol: "tcp4"},
 		}
-		l := New(Config{BrowserBrokerEndpointFunc: testBrokerEndpoint, BaseDir: tmp, Runner: runner})
+		l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: tmp, Runner: runner})
 		_, err := l.Launch(context.Background(), testLocalIntent("exposed"), backend.ApplyOptions{})
 		if !errors.Is(err, backend.ErrPolicyViolation) {
 			t.Fatalf("got %v, want ErrPolicyViolation", err)
@@ -420,7 +424,7 @@ func TestLauncherFailClosedChecksAndSecretRedaction(t *testing.T) {
 		runner := newHealthyFakeRunner()
 		runner.gatewayUp = true
 		runner.healthOut = "ok token=sk-ant-api03-supersecretvalue12345 Bearer eyJhbGciOiJIUzI1NiJ9.abcdef.123456"
-		l := New(Config{BrowserBrokerEndpointFunc: testBrokerEndpoint, BaseDir: tmp, Runner: runner})
+		l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: tmp, Runner: runner})
 		defer l.Close()
 
 		st, err := l.Launch(context.Background(), testLocalIntent("redact"), backend.ApplyOptions{})
@@ -439,12 +443,12 @@ func TestLauncherFailClosedChecksAndSecretRedaction(t *testing.T) {
 		runner := newHealthyFakeRunner()
 		runner.healthErr = errors.New("connection refused")
 		runner.healthOut = "gateway unreachable"
-		l := New(Config{
-			BrowserBrokerEndpointFunc: testBrokerEndpoint,
-			BaseDir:                   tmp,
-			Runner:                    runner,
-			StartupTimeout:            40 * time.Millisecond,
-			PollInterval:              10 * time.Millisecond,
+		l := New(Config{ModelGatewayEndpoint: testModelGW,
+			BrowserCDPURLFunc: testCDPURLFunc,
+			BaseDir:           tmp,
+			Runner:            runner,
+			StartupTimeout:    40 * time.Millisecond,
+			PollInterval:      10 * time.Millisecond,
 		})
 		defer l.Close()
 
@@ -491,11 +495,11 @@ func TestLauncherKitSupervisedSkipsRedundantSpawn(t *testing.T) {
 	runner := newHealthyFakeRunner()
 	runner.gatewayUp = true // Already supervised by v3 kit entrypoint on sandbox start.
 
-	l := New(Config{
-		BrowserBrokerEndpointFunc: testBrokerEndpoint,
-		BaseDir:                   tmp,
-		SupervisingKit:            true,
-		Runner:                    runner,
+	l := New(Config{ModelGatewayEndpoint: testModelGW,
+		BrowserCDPURLFunc: testCDPURLFunc,
+		BaseDir:           tmp,
+		SupervisingKit:    true,
+		Runner:            runner,
 	})
 	defer l.Close()
 
@@ -549,7 +553,7 @@ func TestSecurityReviewRegressionsOpenClaw(t *testing.T) {
 	}
 
 	// Finding 10: Non-default HostPort renders container port 18789 inside openclaw.json (matches pubSpec).
-	l := New(Config{BrowserBrokerEndpointFunc: testBrokerEndpoint, BaseDir: t.TempDir(), HostPort: 28789, Runner: newHealthyFakeRunner()})
+	l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: t.TempDir(), HostPort: 28789, Runner: newHealthyFakeRunner()})
 	rendered, err := l.RenderConfig(testLocalIntent("customport"))
 	if err != nil {
 		t.Fatalf("RenderConfig failed: %v", err)

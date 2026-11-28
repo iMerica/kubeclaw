@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -32,6 +33,14 @@ type fakeToolsRunner struct {
 	seccompWritable bool
 	runImage        string // overrides inspected image when set
 	failSecret      bool
+	// ADR-015 browser sandbox fakes.
+	sandboxInspect string   // overrides `sbx inspect --json` output for the browser sandbox
+	sandboxMissing bool     // first inspect reports not found
+	policyRules    string   // overrides `sbx policy ls --json <sb>` rules JSON array
+	imageAbsent    bool     // `docker image inspect` fails until a pull
+	pullDigests    string   // RepoDigests reported after a pull
+	keepRules      bool     // policy rm silently does nothing
+	addedRules     []string // ids handed out by policy allow
 }
 
 func (f *fakeToolsRunner) lastUserAgent() string {
@@ -51,6 +60,11 @@ func (f *fakeToolsRunner) Run(_ context.Context, spec dockerruntime.CommandSpec)
 	}
 	f.mu.Unlock()
 
+	if r, ok := f.browserSandboxFake(spec); ok {
+		return r, nil
+	} else if r.ExitCode != 0 {
+		return r, errors.New("exit status 1")
+	}
 	if base := filepath.Base(spec.Bin); base == "sbx" && len(spec.Args) > 1 && spec.Args[0] == "secret" {
 		if spec.Args[1] == "set-custom" && f.failSecret {
 			return dockerruntime.CommandResult{ExitCode: 1, Stderr: []byte("secret store unavailable")}, errors.New("exit status 1")
@@ -596,4 +610,92 @@ func TestSecurityReviewRegressionsAuditAndManager(t *testing.T) {
 	if strings.Contains(redacted, "0123456789abcdef") || !strings.Contains(redacted, "[REDACTED]") {
 		t.Fatalf("expected kc-cdp-* token to be redacted, got %q", redacted)
 	}
+}
+
+// browserSandboxFake answers the ADR-015 browser sandbox commands. ok=false with ExitCode!=0
+// signals a failing command; ok=false with ExitCode==0 means "not handled".
+func (f *fakeToolsRunner) browserSandboxFake(spec dockerruntime.CommandSpec) (dockerruntime.CommandResult, bool) {
+	if filepath.Base(spec.Bin) != "sbx" || len(spec.Args) == 0 {
+		return dockerruntime.CommandResult{}, false
+	}
+	a := spec.Args
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case a[0] == "inspect" && len(a) == 4:
+		if f.sandboxMissing {
+			f.sandboxMissing = false
+			return dockerruntime.CommandResult{ExitCode: 1, Stderr: []byte("error: sandbox '" + a[3] + "' not found")}, false
+		}
+		if f.sandboxInspect != "" {
+			return dockerruntime.CommandResult{Stdout: []byte(f.sandboxInspect)}, true
+		}
+		return dockerruntime.CommandResult{Stdout: []byte(`{"name":"` + a[3] + `","kits":["` + dockerruntime.DefaultSBXShellKit + `"],"state":"running","secrets":null,"host_mounts":[],"runtime_mounts":[],"working_dir":"","ports":null,"mcp_servers":[]}`)}, true
+	case a[0] == "create":
+		return dockerruntime.CommandResult{Stdout: []byte("Created")}, true
+	case a[0] == "rm":
+		f.browserRunning = false
+		return dockerruntime.CommandResult{Stdout: []byte("Removed")}, true
+	case a[0] == "policy" && len(a) > 1 && a[1] == "ls":
+		rules := f.policyRules
+		if rules == "" {
+			rules = "[]"
+		}
+		var live []string
+		for _, id := range f.addedRules {
+			live = append(live, `{"id":"`+id+`","scope":"sandbox:x","decision":"allow","resource_type":"network","resources":["registry-1.docker.io:443"]}`)
+		}
+		if len(live) > 0 {
+			if rules == "[]" {
+				rules = "[" + strings.Join(live, ",") + "]"
+			} else {
+				rules = strings.TrimSuffix(rules, "]") + "," + strings.Join(live, ",") + "]"
+			}
+		}
+		return dockerruntime.CommandResult{Stdout: []byte(`{"rules":` + rules + `}`)}, true
+	case a[0] == "policy" && len(a) > 1 && a[1] == "allow":
+		var out []string
+		for i := range strings.Split(a[len(a)-1], ",") {
+			id := fmt.Sprintf("00000000-0000-0000-0000-%012d", i)
+			f.addedRules = append(f.addedRules, id)
+			out = append(out, "Added rule "+id+" to policy local")
+		}
+		return dockerruntime.CommandResult{Stdout: []byte(strings.Join(out, "\n"))}, true
+	case a[0] == "policy" && len(a) > 1 && a[1] == "rm":
+		if !f.keepRules {
+			id := a[len(a)-1]
+			f.addedRules = slices.DeleteFunc(f.addedRules, func(s string) bool { return s == id })
+		}
+		return dockerruntime.CommandResult{}, true
+	case a[0] == "exec":
+		// root staging steps and docker image ops inside the browser sandbox
+		inner := a[1:]
+		for len(inner) > 0 && strings.HasPrefix(inner[0], "-") {
+			if inner[0] == "-u" {
+				inner = inner[2:]
+				continue
+			}
+			inner = inner[1:]
+		}
+		if len(inner) < 2 {
+			return dockerruntime.CommandResult{}, false
+		}
+		cmd := inner[1:]
+		switch cmd[0] {
+		case "mkdir", "tee", "chmod":
+			return dockerruntime.CommandResult{}, true
+		case "docker":
+			if len(cmd) > 2 && cmd[1] == "image" && cmd[2] == "inspect" {
+				if f.imageAbsent {
+					return dockerruntime.CommandResult{ExitCode: 1, Stderr: []byte("No such image")}, false
+				}
+				return dockerruntime.CommandResult{Stdout: []byte(`["` + DefaultBrowserImage + `"]`)}, true
+			}
+			if len(cmd) > 1 && cmd[1] == "pull" {
+				f.imageAbsent = false
+				return dockerruntime.CommandResult{}, true
+			}
+		}
+	}
+	return dockerruntime.CommandResult{}, false
 }

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -71,7 +72,7 @@ func TestRev3Item1ForeignUpstreamRefused(t *testing.T) {
 	m.mu.Lock()
 	nonce := m.tracked[backend.WorkloadRefFromIntent(in).Key()].nonce
 	m.mu.Unlock()
-	want := []string{"exec", "-i", "--no-input", "kubeclaw-default-tun", "docker", "exec", "-i", testContainerID, "socat", "STDIO", "UNIX-CONNECT:/tmp/kubeclaw-" + nonce + ".sock"}
+	want := []string{"exec", "-i", "--no-input", "kubeclaw-default-tun-browser", "docker", "exec", "-i", testContainerID, "socat", "STDIO", "UNIX-CONNECT:/tmp/kubeclaw-" + nonce + ".sock"}
 	if len(streams.specs) == 0 || streams.specs[0].Bin != "sbx" || !slices.Equal(streams.specs[0].Args, want) {
 		t.Fatalf("unexpected tunnel spec %+v", streams.specs)
 	}
@@ -112,8 +113,8 @@ func TestRev3Item1ForeignUpstreamRefused(t *testing.T) {
 	}
 }
 
-// Item 2: the token reaches the sandbox only through `sbx secret set-custom --value-stdin`; argv,
-// env and status carry only the placeholder.
+// ADR-015 supersedes item 2: no broker secret is bound anywhere; the broker authenticates a
+// per-workload URL capability that never appears in argv or stdin.
 func TestRev3Item2TokenDeliveredViaCredentialProxy(t *testing.T) {
 	runner := &fakeToolsRunner{}
 	m := NewManager(Config{BaseDir: t.TempDir(), Runner: runner, StreamStarter: &fakeBrowserStreams{runner: runner}})
@@ -124,55 +125,29 @@ func TestRev3Item2TokenDeliveredViaCredentialProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.mu.Lock()
-	token := m.tracked[backend.WorkloadRefFromIntent(in).Key()].broker.evaluator.policy.BearerToken
+	pol := m.tracked[backend.WorkloadRefFromIntent(in).Key()].broker.evaluator.policy
 	m.mu.Unlock()
-	if !strings.HasPrefix(token, "kc-cdp-") {
-		t.Fatalf("unexpected token %q", token)
+	if pol.BearerToken != "" || !capabilityRegex.MatchString(pol.Capability) {
+		t.Fatalf("unexpected broker auth: bearer=%v capOK=%v", pol.BearerToken != "", capabilityRegex.MatchString(pol.Capability))
 	}
-	var bind *toolCall
-	for i, c := range runner.calls {
-		if strings.Contains(strings.Join(c.Args, " "), token) {
-			t.Fatalf("token leaked into argv: %v", c.Args)
+	for _, c := range runner.calls {
+		if strings.Contains(strings.Join(c.Args, " "), pol.Capability) {
+			t.Fatalf("capability leaked into argv: %v", c.Args)
 		}
 		if len(c.Args) > 1 && c.Args[0] == "secret" && c.Args[1] == "set-custom" {
-			bind = &runner.calls[i]
+			t.Fatalf("a secret was bound: %v", c.Args)
 		}
 	}
-	if bind == nil {
-		t.Fatal("broker token was never delivered")
-	}
-	joined := strings.Join(bind.Args, " ")
-	for _, want := range []string{"--sandbox kubeclaw-default-tok", "--host " + BrokerHostAlias, "--env " + BrokerTokenEnv, "--value-stdin"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("set-custom args %q missing %q", joined, want)
+	for _, in := range runner.stdins {
+		if strings.Contains(in, pol.Capability) {
+			t.Fatal("capability passed on stdin")
 		}
 	}
-	if !slices.Contains(runner.stdins, token) {
-		t.Fatal("token was not delivered on stdin")
-	}
-	if st.BrowserBrokerTokenPlaceholder != "kc-ph-BrokerTok3n" || st.BrowserBrokerTokenEnv != BrokerTokenEnv ||
-		st.BrowserBrokerSandboxEndpoint != "http://host.docker.internal:9443" {
-		t.Fatalf("unexpected delivery status %+v", st)
-	}
-	if strings.Contains(strings.ToLower(st.Message+st.BrowserBrokerTokenPlaceholder), "kc-cdp-") {
-		t.Fatalf("status leaked token: %+v", st)
-	}
-	if err := m.Delete(context.Background(), backend.WorkloadRefFromIntent(in), backend.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	last := runner.calls[len(runner.calls)-1]
-	sawRm := false
-	for _, c := range runner.calls {
-		if strings.Join(c.Args, " ") == "secret rm -f --no-input --sandbox kubeclaw-default-tok --placeholder kc-ph-BrokerTok3n" {
-			sawRm = true
-		}
-	}
-	if !sawRm {
-		t.Fatalf("Delete did not unbind the broker token (last call %v)", last.Args)
+	if st.BrowserBrokerTokenPlaceholder != "" || strings.Contains(fmt.Sprintf("%+v", st), pol.Capability) {
+		t.Fatal("status carries broker credential material")
 	}
 }
 
-// Item 3: dry-run and failed launches never report ready or verified.
 func TestRev3Item3StatusHonesty(t *testing.T) {
 	runner := &fakeToolsRunner{}
 	m := NewManager(Config{BaseDir: t.TempDir(), Runner: runner, StreamStarter: &fakeBrowserStreams{runner: runner}})

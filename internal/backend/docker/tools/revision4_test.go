@@ -186,16 +186,11 @@ func TestRev4Item4BrokerLifetime(t *testing.T) {
 	if !runner.browserRunning {
 		t.Fatal("second reconcile removed the running container")
 	}
-	binds := 0
-	for _, c := range runner.calls {
-		if len(c.Args) > 1 && c.Args[0] == "secret" && c.Args[1] == "set-custom" {
-			binds++
-		}
+	cap1 := m.tracked[ref.Key()].capability
+	if cap1 == "" {
+		t.Fatal("no capability")
 	}
-	if binds != 1 {
-		t.Fatalf("token bound %d times, want 1 (no placeholder rotation without a binding change)", binds)
-	}
-	if code, err := httpGet(t, st2.BrowserBrokerEndpoint+"/healthz"); err == nil && code != http.StatusForbidden && code != http.StatusOK {
+	if code, err := httpGet(t, st2.BrowserBrokerEndpoint+"/s/"+cap1+"/healthz"); err == nil && code != http.StatusForbidden && code != http.StatusOK {
 		t.Fatalf("healthz: %d", code)
 	} else if err != nil {
 		t.Fatalf("listener dead after ctx cancel: %v", err)
@@ -257,15 +252,15 @@ func TestRev4BrokerCloseKillsHijackedSessions(t *testing.T) {
 // Non-blocking: token bind failure removes the container and resets status; a failed launch
 // removes the -bnet network.
 func TestRev4FailureCleanup(t *testing.T) {
-	runner := &fakeToolsRunner{failSecret: true}
-	m := NewManager(Config{BaseDir: t.TempDir(), Runner: runner, StreamStarter: &fakeBrowserStreams{runner: runner}})
+	runner := &fakeToolsRunner{}
+	m := NewManager(Config{BaseDir: t.TempDir(), Runner: runner, StreamStarter: &fakeBrowserStreams{runner: runner, failKeepalive: true}})
 	defer m.Close()
 	in := testToolsIntent("bindfail", false, false, true)
 	if _, err := m.Reconcile(context.Background(), in, backend.ApplyOptions{}); err == nil {
-		t.Fatal("expected bind failure")
+		t.Fatal("expected keepalive failure")
 	}
 	if runner.browserRunning {
-		t.Fatal("container left running after token bind failure")
+		t.Fatal("container left running after keepalive failure")
 	}
 	if st, _ := m.Status(context.Background(), backend.WorkloadRefFromIntent(in)); st.BrowserReady || st.BrowserSandboxVerified {
 		t.Fatalf("status ready after bind failure: %+v", st)

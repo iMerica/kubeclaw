@@ -14,6 +14,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +48,39 @@ func NewBrokerToken() (string, error) {
 		return "", fmt.Errorf("generate cdp broker session token: %w", err)
 	}
 	return "kc-cdp-" + hex.EncodeToString(raw[:]), nil
+}
+
+// CapabilityPathPrefix starts every broker URL in capability mode: /s/<capability>/...
+const CapabilityPathPrefix = "/s/"
+
+// capabilityRegex is the only accepted capability shape: 32 random bytes, hex, in the kc-ph-
+// form the launcher accepts in cdpUrl. sbx placeholders are short mixed-case values, so the
+// 64-hex form is distinct and RedactToolSecrets redacts it.
+var capabilityRegex = regexp.MustCompile(`^kc-ph-[0-9a-f]{64}$`)
+
+// NewBrokerCapability mints a per-workload URL capability (ADR-015). It is a bearer secret:
+// never log it; RedactToolSecrets removes it.
+func NewBrokerCapability() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate cdp broker capability: %w", err)
+	}
+	return "kc-ph-" + hex.EncodeToString(raw[:]), nil
+}
+
+// splitCapabilityPath splits an escaped request path of the form /s/<capability>/<rest> into
+// the presented capability and the escaped remainder (always starting with "/"). ok is false
+// when the prefix is absent or malformed.
+func splitCapabilityPath(escaped string) (capability, rest string, ok bool) {
+	if !strings.HasPrefix(escaped, CapabilityPathPrefix) {
+		return "", "", false
+	}
+	tail := escaped[len(CapabilityPathPrefix):]
+	i := strings.IndexByte(tail, '/')
+	if i <= 0 {
+		return "", "", false
+	}
+	return tail[:i], tail[i:], true
 }
 
 // BrowserVersionInfo is the subset of Browser.getVersion used for upstream identity checks.
@@ -199,11 +234,36 @@ func (b *CDPBroker) Close() error {
 // /json/version or a filtered WebSocket over the Chromium pipe. No HTTP request is ever
 // forwarded to Chromium: in pipe mode Chromium has no HTTP endpoint.
 func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path, rawPath := r.URL.Path, r.URL.RawPath
+	presentedCap := ""
+	if b.evaluator.policy.Capability != "" {
+		// Capability mode (ADR-015): every request, /healthz included, must carry
+		// /s/<capability>/. It is checked and stripped here; nothing downstream sees it.
+		c, rest, ok := splitCapabilityPath(r.URL.EscapedPath())
+		if !ok {
+			b.writeError(w, http.StatusUnauthorized, ErrBrokerAuth.Error()+": missing capability")
+			return
+		}
+		if err := b.evaluator.ValidateCapability(c); err != nil {
+			b.writeError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		decoded, err := url.PathUnescape(rest)
+		if err != nil {
+			b.writeError(w, http.StatusBadRequest, "malformed request path")
+			return
+		}
+		presentedCap, path, rawPath = c, decoded, ""
+		if decoded != rest {
+			rawPath = rest
+		}
+	}
 	upgradeValues := r.Header.Values("Upgrade")
 	reqInfo := HTTPRequestInfo{
 		Method:         r.Method,
-		Path:           r.URL.Path,
-		RawPath:        r.URL.RawPath,
+		Path:           path,
+		RawPath:        rawPath,
+		Capability:     presentedCap,
 		RawQuery:       r.URL.RawQuery,
 		Host:           r.Host,
 		Origin:         r.Header.Get("Origin"),
@@ -214,7 +274,7 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		WebSocketKey:   r.Header.Get("Sec-WebSocket-Key"),
 	}
 
-	if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
+	if path == "/healthz" && r.Method == http.MethodGet {
 		if err := b.evaluator.ValidateHostHeader(reqInfo.Host); err != nil {
 			b.writeError(w, http.StatusForbidden, err.Error())
 			return
@@ -249,10 +309,17 @@ func (b *CDPBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.writeError(w, http.StatusForbidden, "only /json/version is served; Chromium has no HTTP DevTools endpoint in pipe mode")
 		return
 	}
+	wsHost, wsPrefix := reqInfo.Host, ""
+	if p := b.evaluator.policy.PublicHostPort; p != "" {
+		wsHost = p
+	}
+	if c := b.evaluator.policy.Capability; c != "" {
+		wsPrefix = CapabilityPathPrefix + c
+	}
 	body, _ := json.Marshal(map[string]string{
 		"Browser":              "HeadlessChrome (KubeClaw CDP broker)",
 		"Protocol-Version":     "1.3",
-		"webSocketDebuggerUrl": "ws://" + reqInfo.Host + brokerBrowserPath,
+		"webSocketDebuggerUrl": "ws://" + wsHost + wsPrefix + brokerBrowserPath,
 	})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -292,6 +359,9 @@ func (b *CDPBroker) isClosed() bool {
 func (b *CDPBroker) redact(msg string) string {
 	if tok := b.evaluator.policy.BearerToken; tok != "" {
 		msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+	}
+	if c := b.evaluator.policy.Capability; c != "" {
+		msg = strings.ReplaceAll(msg, c, "[REDACTED]")
 	}
 	return RedactToolSecrets(msg)
 }

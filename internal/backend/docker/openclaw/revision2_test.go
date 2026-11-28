@@ -62,14 +62,14 @@ func TestRev2Finding9BinaryAllowlistAndRedaction(t *testing.T) {
 			t.Fatalf("expected sbx binary %q to be accepted: %v", bin, err)
 		}
 	}
-	l := New(Config{BrowserBrokerEndpointFunc: testBrokerEndpoint, SBXBinary: "/usr/bin/env", BaseDir: t.TempDir(), Runner: newHealthyFakeRunner()})
+	l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, SBXBinary: "/usr/bin/env", BaseDir: t.TempDir(), Runner: newHealthyFakeRunner()})
 	if _, err := l.Launch(context.Background(), testLocalIntent("badbin"), backend.ApplyOptions{}); !errors.Is(err, backend.ErrPolicyViolation) {
 		t.Fatalf("expected non-sbx binary to fail closed, got %v", err)
 	}
 
 	const leaked = "ghp_abcdefghijklmnopqrstuvwxyz0123"
 	secretErr := errors.New("mkdir failed near " + leaked + " and kc-cdp-0123456789abcdef0123456789abcdef")
-	l = New(Config{BrowserBrokerEndpointFunc: testBrokerEndpoint, BaseDir: t.TempDir(), Runner: newHealthyFakeRunner(), EnsureDir: func(string) error { return secretErr }})
+	l = New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: t.TempDir(), Runner: newHealthyFakeRunner(), EnsureDir: func(string) error { return secretErr }})
 	_, err := l.Launch(context.Background(), testLocalIntent("redact-mkdir"), backend.ApplyOptions{})
 	if err == nil {
 		t.Fatal("expected EnsureDir failure")
@@ -88,7 +88,7 @@ func TestRev2Finding9BinaryAllowlistAndRedaction(t *testing.T) {
 
 	runner := newHealthyFakeRunner()
 	runner.inspectErr = errors.New("inspect leaked " + leaked)
-	l = New(Config{BrowserBrokerEndpointFunc: testBrokerEndpoint, BaseDir: t.TempDir(), Runner: runner})
+	l = New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: t.TempDir(), Runner: runner})
 	_, err = l.Launch(context.Background(), testLocalIntent("redact-inspect"), backend.ApplyOptions{})
 	if err == nil {
 		t.Fatal("expected inspect failure")
@@ -123,13 +123,13 @@ func TestRev2Finding10StartupTimeoutStopsHandle(t *testing.T) {
 	runner := newHealthyFakeRunner()
 	runner.healthErr = errors.New("connection refused")
 	starter := &countingStarter{}
-	l := New(Config{
-		BrowserBrokerEndpointFunc: testBrokerEndpoint,
-		BaseDir:                   t.TempDir(),
-		Runner:                    runner,
-		Starter:                   starter,
-		StartupTimeout:            30 * time.Millisecond,
-		PollInterval:              5 * time.Millisecond,
+	l := New(Config{ModelGatewayEndpoint: testModelGW,
+		BrowserCDPURLFunc: testCDPURLFunc,
+		BaseDir:           t.TempDir(),
+		Runner:            runner,
+		Starter:           starter,
+		StartupTimeout:    30 * time.Millisecond,
+		PollInterval:      5 * time.Millisecond,
 	})
 	defer l.Close()
 	if _, err := l.Launch(context.Background(), testLocalIntent("timeout"), backend.ApplyOptions{}); err == nil {
@@ -139,7 +139,7 @@ func TestRev2Finding10StartupTimeoutStopsHandle(t *testing.T) {
 		t.Fatalf("spawned gateway handle stopped %d times after timeout, want 1", got)
 	}
 
-	l2 := New(Config{BrowserBrokerEndpointFunc: testBrokerEndpoint, BaseDir: t.TempDir(), HostPort: 28789, Runner: newHealthyFakeRunner()})
+	l2 := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: t.TempDir(), HostPort: 28789, Runner: newHealthyFakeRunner()})
 	rendered, err := l2.RenderConfig(testLocalIntent("port"))
 	if err != nil {
 		t.Fatal(err)
@@ -149,21 +149,25 @@ func TestRev2Finding10StartupTimeoutStopsHandle(t *testing.T) {
 	}
 }
 
-// Revision 3 item 2: openclaw.json carries the in-sandbox broker URL and never a token.
+// Revision 3 item 2, amended by ADR-015 / B3: openclaw.json carries the capability CDP URL and
+// no broker bearer token or header-auth block (OpenClaw 2026.6.10 has none).
 func TestRev3BrokerEndpointAndNoTokenInConfig(t *testing.T) {
-	l := New(Config{BrowserBrokerEndpointFunc: testBrokerEndpoint, BaseDir: t.TempDir(), Runner: newHealthyFakeRunner()})
+	l := New(Config{ModelGatewayEndpoint: testModelGW, BrowserCDPURLFunc: testCDPURLFunc, BaseDir: t.TempDir(), Runner: newHealthyFakeRunner()})
 	in := testLocalIntent("brokerurl")
 	in.Tools.Browser = true
 	rendered, err := l.RenderConfig(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rendered.Config.Browser.BrokerEndpoint != testBrokerSandboxEndpoint {
-		t.Fatalf("broker endpoint = %q", rendered.Config.Browser.BrokerEndpoint)
+	if rendered.Config.Browser.CDPURL != testCDPURL {
+		t.Fatal("cdpUrl not rendered from BrowserCDPURLFunc")
 	}
-	for _, bad := range []string{"kc-cdp-", "Bearer", "BROKER_TOKEN"} {
+	for _, bad := range []string{"kc-cdp-", "brokerAuth", "brokerEndpoint", "KUBECLAW_BROWSER_BROKER_TOKEN"} {
 		if strings.Contains(string(rendered.JSON), bad) {
 			t.Fatalf("openclaw.json contains %q", bad)
 		}
+	}
+	if rendered.Config.Browser.BrokerAuth != nil {
+		t.Fatal("broker auth must not be set")
 	}
 }

@@ -90,6 +90,15 @@ const (
 	// through the sbx proxy, which also substitutes the broker token placeholder (W0-P03 §5).
 	BrokerHostAlias = "host.docker.internal"
 
+	// BrokerTokenSecretHost is the only host the broker token secret is bound to. The sbx v0.54
+	// proxy rewrites host.docker.internal to localhost before matching secrets, so a binding for
+	// host.docker.internal is never substituted (W3-P07 B11, live 401); a localhost binding is
+	// (live 101 upgrade). sbx substitutes per host, not per port: the real token is injected on
+	// any localhost:<port> the sandbox's network policy admits. The network backend only ever
+	// admits the single internal localhost:<broker port> rule and rejects every user localhost
+	// or host-alias rule, which keeps substitution confined to the broker.
+	BrokerTokenSecretHost = "localhost"
+
 	// BrokerTokenEnv is the sandbox env var holding the broker token placeholder (never the token).
 	BrokerTokenEnv = "KUBECLAW_BROWSER_BROKER_TOKEN"
 
