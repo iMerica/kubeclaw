@@ -110,6 +110,38 @@ type APIKeyEntry struct {
 	Budgets map[string]any `yaml:"budgets,omitempty"`
 }
 
+// apiKeyEntryWire is the agentgateway v1.7.0 LocalAPIKey shape. The binary
+// rejects a top-level `name` field, so the caller name travels in metadata.
+type apiKeyEntryWire struct {
+	Key      string            `yaml:"key"`
+	Metadata map[string]string `yaml:"metadata,omitempty"`
+	Budgets  map[string]any    `yaml:"budgets,omitempty"`
+	// Name is accepted on read only, for configs rendered before W4-P08 Revision 3.
+	Name string `yaml:"name,omitempty"`
+}
+
+// MarshalYAML emits the agentgateway LocalAPIKey shape ({key, metadata.name}).
+func (e APIKeyEntry) MarshalYAML() (any, error) {
+	w := apiKeyEntryWire{Key: e.Key, Budgets: e.Budgets}
+	if e.Name != "" {
+		w.Metadata = map[string]string{"name": e.Name}
+	}
+	return w, nil
+}
+
+// UnmarshalYAML reads both the metadata.name and the legacy name forms.
+func (e *APIKeyEntry) UnmarshalYAML(n *yaml.Node) error {
+	var w apiKeyEntryWire
+	if err := n.Decode(&w); err != nil {
+		return err
+	}
+	e.Key, e.Budgets, e.Name = w.Key, w.Budgets, w.Metadata["name"]
+	if e.Name == "" {
+		e.Name = w.Name
+	}
+	return nil
+}
+
 // LocalRateLimit enforces DB-free in-memory RPM (`type: requests`) and TPM (`type: tokens`) limits.
 type LocalRateLimit struct {
 	Type          string `yaml:"type"`
@@ -138,7 +170,7 @@ type AIProviderGroup struct {
 type AIProvider struct {
 	Name          string          `yaml:"name"`
 	Model         string          `yaml:"model,omitempty"`
-	AllowedModels []string        `yaml:"allowedModels,omitempty"`
+	AllowedModels []string        `yaml:"-"` // enforced by the route authorization rule
 	Anthropic     *ProviderConfig `yaml:"anthropic,omitempty"`
 	OpenAI        *ProviderConfig `yaml:"openAI,omitempty"`
 	Gemini        *ProviderConfig `yaml:"gemini,omitempty"`
@@ -571,6 +603,18 @@ func validateRoute(route Route, path string, hasDB bool, opts ConfigValidationOp
 			intent.ErrValidation,
 		)
 	}
+	// F9: agentgateway v1.7.0 rejects has() over map index expressions and
+	// crash-loops. Require `in` membership tests instead.
+	if strings.Contains(strings.Join(strings.Fields(ak.Location.Expression), ""), "has(request.headers") {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentModelGateway,
+			backend.ErrorCodePolicyViolation,
+			fmt.Sprintf("%s.policies.apiKey.location.expression uses has() on request.headers, which agentgateway %s rejects", path, AgentgatewayVersion),
+			"use `'header' in request.headers` membership tests (DefaultAPIKeyLocationExpression)",
+			intent.ErrValidation,
+		)
+	}
 	exprLower := strings.ToLower(ak.Location.Expression)
 	if !strings.Contains(exprLower, "x-api-key") || !strings.Contains(exprLower, "authorization") || !strings.Contains(ak.Location.Expression, "Bearer ") {
 		return backend.NewError(
@@ -742,6 +786,18 @@ func validateAIProvider(prov AIProvider, path string, opts ConfigValidationOptio
 			for _, v := range pc.Params {
 				if err := ValidateNoSecretLeaks(v, opts.ExtraSecretCanaries...); err != nil {
 					return err
+				}
+			}
+			if strings.TrimSpace(pc.BaseURL) != "" {
+				if err := ValidateProviderBaseURL(pc.BaseURL); err != nil {
+					return backend.NewError(
+						intent.TargetKubernetes,
+						backend.ComponentModelGateway,
+						backend.ErrorCodePolicyViolation,
+						fmt.Sprintf("%s.baseUrl: %v", path, err),
+						"use an https:// provider baseUrl so backendAuth keys never travel in cleartext",
+						intent.ErrValidation,
+					)
 				}
 			}
 		}

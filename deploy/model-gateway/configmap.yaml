@@ -29,7 +29,7 @@ data:
                   apiKey:
                     mode: strict
                     location:
-                      expression: "has(request.headers['x-api-key']) ? request.headers['x-api-key'] : (has(request.headers['authorization']) && request.headers['authorization'].startsWith('Bearer ') ? request.headers['authorization'].substring(7) : '')"
+                      expression: "'x-api-key' in request.headers ? request.headers['x-api-key'] : ('authorization' in request.headers && request.headers['authorization'].startsWith('Bearer ') ? request.headers['authorization'].substring(7) : '')"
                     keys:
                       - name: kubeclaw-client
                         key: $KUBECLAW_GATEWAY_CLIENT_KEY
@@ -68,7 +68,7 @@ data:
                   apiKey:
                     mode: strict
                     location:
-                      expression: "has(request.headers['x-api-key']) ? request.headers['x-api-key'] : (has(request.headers['authorization']) && request.headers['authorization'].startsWith('Bearer ') ? request.headers['authorization'].substring(7) : '')"
+                      expression: "'x-api-key' in request.headers ? request.headers['x-api-key'] : ('authorization' in request.headers && request.headers['authorization'].startsWith('Bearer ') ? request.headers['authorization'].substring(7) : '')"
                     keys:
                       - name: kubeclaw-client
                         key: $KUBECLAW_GATEWAY_CLIENT_KEY

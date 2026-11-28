@@ -73,6 +73,12 @@ func ResourceName(ref backend.WorkloadRef) string {
 	return combined
 }
 
+// ClientKeySecretNameFor returns the per-workload client key Secret name in the
+// isolated gateway namespace (created and owned by ClientSetApplier, F3).
+func ClientKeySecretNameFor(ref backend.WorkloadRef) string {
+	return ResourceName(ref) + ClientKeySecretSuffix
+}
+
 // BuildManifests renders and validates the full hardened Kubernetes ManifestBundle
 // for desired using Agentgateway v1.7.0 (C-05, C-06, C-07, C-10).
 func BuildManifests(
@@ -137,13 +143,13 @@ func BuildManifests(
 		ObjectMeta: metav1.ObjectMeta{
 			Name: gwNS,
 			Labels: map[string]string{
-				"app.kubernetes.io/managed-by":         ownership.ManagedByValue,
-				"kubeclaw.ai/component":                string(backend.ComponentModelGateway),
-				LabelCredentialProviderAuthorized:      "false",
-				"pod-security.kubernetes.io/enforce":   "restricted",
-				"pod-security.kubernetes.io/audit":     "restricted",
-				"pod-security.kubernetes.io/warn":      "restricted",
-				"kubernetes.io/metadata.name":          gwNS,
+				"app.kubernetes.io/managed-by":       ownership.ManagedByValue,
+				"kubeclaw.ai/component":              string(backend.ComponentModelGateway),
+				LabelCredentialProviderAuthorized:    "false",
+				"pod-security.kubernetes.io/enforce": "restricted",
+				"pod-security.kubernetes.io/audit":   "restricted",
+				"pod-security.kubernetes.io/warn":    "restricted",
+				"kubernetes.io/metadata.name":        gwNS,
 			},
 		},
 	}
@@ -715,10 +721,10 @@ func validateIPBlockNoPrivateOverlap(block *networkingv1.IPBlock, path string) e
 }
 
 // ValidateNetworkPolicy enforces Security Condition C-06 on the model gateway NetworkPolicy:
-// - policyTypes must contain both Ingress and Egress (default-deny).
-// - Ingress must declare explicit ports and non-empty namespaceSelector + podSelector (never {} or ipBlock).
-// - Egress must declare explicit ports and must never overlap IPv4/IPv6 private, link-local/metadata,
-//   CGNAT, or loopback ranges unless excluded in ipBlock.except.
+//   - policyTypes must contain both Ingress and Egress (default-deny).
+//   - Ingress must declare explicit ports and non-empty namespaceSelector + podSelector (never {} or ipBlock).
+//   - Egress must declare explicit ports and must never overlap IPv4/IPv6 private, link-local/metadata,
+//     CGNAT, or loopback ranges unless excluded in ipBlock.except.
 func ValidateNetworkPolicy(np *networkingv1.NetworkPolicy) error {
 	if np == nil {
 		return backend.NewError(
@@ -882,7 +888,7 @@ func buildResourceLabels(resName string, desired *intent.OpenClawIntent, ownersh
 func buildContainerEnvVars(desired *intent.OpenClawIntent, opts ManifestOptions) []corev1.EnvVar {
 	clientSecretName := strings.TrimSpace(opts.ClientKeySecretName)
 	if clientSecretName == "" {
-		clientSecretName = ClientAPIKeySecretName
+		clientSecretName = ClientKeySecretNameFor(backend.WorkloadRefFromIntent(desired))
 	}
 	clientSecretKey := strings.TrimSpace(opts.ClientKeySecretKey)
 	if clientSecretKey == "" {

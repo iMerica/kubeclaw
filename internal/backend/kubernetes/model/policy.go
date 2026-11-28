@@ -202,7 +202,7 @@ func NormalizeAnthropicBaseURL(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid Anthropic baseUrl: %w", err)
 	}
-	if parsed.Scheme != "https" && parsed.Scheme != "http" {
+	if parsed.Scheme != "https" {
 		return "", fmt.Errorf("invalid Anthropic baseUrl scheme %q", parsed.Scheme)
 	}
 	if parsed.Host == "" {

@@ -73,7 +73,7 @@ func TestNT06_StrictAPIKeyAuthAndEmptyKeysFailClosed(t *testing.T) {
 	const (
 		clientKey    = "kc-client-token-valid-001"
 		providerKey  = "sk-ant-real-provider-secret-canary-999"
-		upstreamHost = "https://mock-anthropic.internal"
+		upstreamHost = "https://mock-anthropic.example"
 	)
 
 	var upstreamHits atomic.Int32
@@ -111,7 +111,8 @@ func TestNT06_StrictAPIKeyAuthAndEmptyKeysFailClosed(t *testing.T) {
 	if !strings.Contains(yamlText, "key: disabled") {
 		t.Fatalf("C-07 failure: rendered YAML missing config.session.key: disabled for readOnlyRootFilesystem")
 	}
-	if !strings.Contains(yamlText, upstreamHost+"/v1") {
+	// W4-P08 Revision 3: agentgateway wire form splits baseUrl into hostOverride + pathPrefix.
+	if !strings.Contains(yamlText, "pathPrefix: /v1") || !strings.Contains(yamlText, "hostOverride: ") {
 		t.Fatalf("ADR-010 failure: custom Anthropic baseUrl did not append /v1:\n%s", yamlText)
 	}
 	// C-05: real provider secret must NEVER appear in rendered ConfigMap YAML.
@@ -308,7 +309,7 @@ func TestNT07_ModelAllowlistRateLimitsFallbacksAndDirectEgressBypass(t *testing.
 
 	// 1. Disallowed model (403) + RPM (429) + TPM (429).
 	t.Run("403_disallowed_model_and_429_RPM_TPM", func(t *testing.T) {
-		const openaiOrigin = "https://mock-openai.internal"
+		const openaiOrigin = "https://mock-openai.example"
 		var upstreamHits atomic.Int32
 		upstreamHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			upstreamHits.Add(1)
@@ -410,8 +411,8 @@ func TestNT07_ModelAllowlistRateLimitsFallbacksAndDirectEgressBypass(t *testing.
 	// 2. Ordered fallbacks + fail-closed 503 when all upstreams fail.
 	t.Run("ordered_fallbacks_and_fail_closed_503", func(t *testing.T) {
 		const (
-			primaryOrigin  = "https://mock-primary-anthropic.internal"
-			fallbackOrigin = "https://mock-fallback-openai.internal"
+			primaryOrigin  = "https://mock-primary-anthropic.example"
+			fallbackOrigin = "https://mock-fallback-openai.example"
 		)
 
 		var order []string

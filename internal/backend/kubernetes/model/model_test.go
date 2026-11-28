@@ -221,7 +221,8 @@ func TestClientSetApplierReconcileAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReconcileGateway via ClientSetApplier failed: %v", err)
 	}
-	if !st.Ready || !st.StrictAuthVerified || !st.DirectEgressBlocked {
+	// F4: the fake clientset has no running pods, so Ready must be false.
+	if st.Ready || !st.StrictAuthVerified || !st.DirectEgressBlocked {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 
@@ -256,8 +257,9 @@ func TestClientSetApplierReconcileAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GatewayStatus via ClientSetApplier failed: %v", err)
 	}
-	if !obs.Ready || !obs.StrictAuthVerified {
-		t.Fatalf("expected healthy audited status, got: %+v", obs)
+	// F4: no live pods in the fake clientset, so Ready stays false.
+	if obs.Ready || !obs.StrictAuthVerified {
+		t.Fatalf("expected audited not-ready status, got: %+v", obs)
 	}
 
 	// DeleteGateway cleans up workload resources idempotently.

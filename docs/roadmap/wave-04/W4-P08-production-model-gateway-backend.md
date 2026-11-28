@@ -2,7 +2,7 @@
 id: "W4-P08"
 wave: 4
 title: "Production model gateway backend"
-status: "complete"
+status: "review"
 priority: "high"
 dependencies:
   - "W0-P09"
@@ -108,3 +108,68 @@ go test ./internal/backend/kubernetes/model/...
   - Multi-replica shared RPM/TPM ceilings across >1 Agentgateway replica would require optional Redis `remoteRateLimit` (per `ADR-010` revisit trigger); standalone default uses `replicas: 1` with DB-free `localRateLimit`.
 - **Follow-up phase IDs**:
   - `W4-P06` (production egress `NetworkPolicy` allowing `atenet-egress` -> `kubeclaw-model-gateway:8080`), `W4-P07` (production credential mediation & `k8s-credential-provider-namespace-policy` excluding `kubeclaw-model-gateway`), `W4-P09` (production telemetry OTLP collector wiring), `W4-P10` (production backend conformance & integration), `W5-P06` (end-to-end negative security suite `NT-06`/`NT-07`).
+
+## Revision 2 (W4-P10 prerequisite)
+
+Finding: live `atenet-egress` pods on `kind-substrate` carry only `app=atenet-egress,pod-template-hash=...` (read-only `kubectl --context kind-substrate get pods -A -l app=atenet-egress --show-labels`, ns `ate-system`). The default ingress podSelector used `app.kubernetes.io/name`, so the NetworkPolicy admitted nothing.
+
+- Fix: `model/constants.go` `DefaultEgressPodLabelKey = "app"` (value unchanged `atenet-egress`). The peer still ANDs it with `namespaceSelector kubernetes.io/metadata.name=ate-system`; no widening (one label each, no expressions).
+- Test: `model/egress_selector_test.go` `TestAtenetEgressSelectorMatchesLiveUpstreamLabels`: live labels in `ate-system` admitted; negatives: same labels in `attacker`, `agents`, `kube-system`; `app=atenet-router` in `ate-system`; stale `app.kubernetes.io/name=atenet-egress` only; unlabeled pod; plus a selector-cardinality guard.
+- Verify: `go build`, `go vet`, `go test -race -count=1 ./internal/backend/kubernetes/model/...` PASS.
+- Live check for W4-P10: with CNI enforcement active, connect from the `atenet-egress` pod to `kubeclaw-model-gateway:8080` (must succeed) and from a pod labeled `app=atenet-egress` in a non-`ate-system` namespace (must fail).
+
+## Orchestrator acceptance, Revision 2 (2026-11-27)
+
+Independent review: **PASS** (selector `app=atenet-egress` ANDed with `kubernetes.io/metadata.name=ate-system`; live pod confirmed). Status set to `complete`.
+
+Carried to W4-P10 (non-blocking):
+- `ManifestOptions.EgressPodLabels` accepts any non-empty label map; consider pinning or validating it.
+- Anyone who can create pods in `ate-system` can impersonate the egress peer (RBAC assumption).
+- Live CNI check from Revision 2 runs in W4-P10.
+
+## Revision 3 (W4-P10 blocker)
+
+Reopened for W4-P10 live-gate findings F3, F4, F9. The pinned binary (`cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aaf...`) was run locally in Docker to validate; the live cluster was not modified.
+
+- [x] F9 fixed and checked against the real binary (config load plus request matrix).
+- [x] F3: model backend creates and owns the client key Secret.
+- [x] F4: Ready follows live pods.
+- [ ] `deploy/model-gateway/configmap.yaml` still has the rejected expression (outside this task's write scope; see Handoff).
+
+| Finding | Fix | Tests (`model/revision_w4p10_test.go`) |
+|---|---|---|
+| F9 | `DefaultAPIKeyLocationExpression` uses `'x-api-key' in request.headers ? ... : ('authorization' in request.headers && ...startsWith('Bearer ') ? ...substring(7) : '')`. `validateRoute` rejects any `has(request.headers` expression. The real binary then exposed more schema errors in the rendered config, fixed in new `wire.go` (YAML marshaling only; Go structs, evaluator, and validators unchanged; unmarshal accepts old and new forms): `keys[].name` -> `keys[].metadata.name`; route `allowedModels` -> `authorization.rules: ["llm.requestModel in [...]"]` (an unknown or edited rule parses to no allowlist, which validation rejects); provider -> `{name, provider: {<kind>: {model}}, hostOverride, pathPrefix, policies: {backendAuth: {key}, backendTLS: {}}}` (custom maps to `openAI` with suffix `-custom`); tracing `otlp: URL` -> `{host, protocol}`. | `TestW4P10_F9_APIKeyExpressionUsesMembership`; negative `TestW4P10_F9_ValidatorRejectsHasMacroOnHeaders`; opt-in (`KUBECLAW_AGENTGATEWAY_VALIDATE=1`) `TestW4P10_F9_RealAgentgatewayValidatesRenderedConfig` (anthropic, openai, gemini, custom plus fallback and OTLP load in the pinned binary; negative control: the old `has()` form is rejected by the same binary) and `TestW4P10_F9_RealAgentgatewayRuntimeMatrix` (no key, wrong x-api-key, wrong Bearer, `Basic` -> 401; valid x-api-key or Bearer -> 503 upstream stage; disallowed model -> 403) |
+| F3 | `ClientSetApplier.Apply` creates `ClientKeySecretNameFor(ref)` = `<ResourceName>-client-keys` (key `client-api-key`, 32 random bytes base64url, Deployment ownership labels plus `kubeclaw.ai/client-key-managed=true`) before the Deployment; the Deployment env references it. It never rotates an existing managed key, refuses to adopt an unmanaged Secret of that name (planted key), and `Delete` removes it only when managed. The value never enters status, messages, or errors. | `TestW4P10_F3_ClientKeySecretLifecycle`; negative `TestW4P10_F3_RefusesForeignClientKeySecret` (planted key refused, not in error text, not deleted on teardown) |
+| F4 | `ClientSetApplier.Get` and new `LiveReady` derive Ready from the Deployment (available and ready replicas) and its pods: at least one pod `Running`, `Ready=True`, every container ready, running, and not waiting. `ReconcileGateway` uses `LiveReadinessReporter` after apply; a dry run on a live applier reports Ready=false. `MemoryApplier` behavior is unchanged. | `TestW4P10_F4_ReadinessFromLivePods` (running-ready true; CreateContainerConfigError, CrashLoopBackOff, waiting reason with stale Running phase, Pending, no pods -> false); `TestClientSetApplierReconcileAndDelete` updated (no pods -> not ready) |
+
+Verification (2026-11-27): `go build`, `go vet` PASS; `go test -race -count=1 ./internal/backend/kubernetes/model/...` FAIL only in `TestDeployModelGatewayStandaloneManifestsHardened`, which correctly flags the `has()` expression in `deploy/model-gateway/configmap.yaml`; all other tests PASS. `KUBECLAW_AGENTGATEWAY_VALIDATE=1 go test -run F9_Real` PASS. `go test ./internal/conformance/...` PASS.
+
+Handoff / risks:
+- `deploy/model-gateway/configmap.yaml` (lines 32 and 71) needs the new expression, and ideally the new wire shape (`keys[].metadata.name`, provider/backendAuth, `authorization` rule). My edit there was denied as outside the write scope. Until it changes, that test fails and the static manifests would crash-loop.
+- The client key Secret name is now per workload (`ClientKeySecretNameFor(ref)`), not the shared `kubeclaw-gateway-client-keys`, so one workload's teardown cannot delete another's key. `test/e2e/production/live_gate_test.go:187` still plants the shared name by hand and should drop that. Delivering the key to OpenClaw (mediated) is still open for the credential/runtime owners: read `client-api-key` from `ClientKeySecretNameFor(ref)` in `kubeclaw-model-gateway`.
+- Vertex: agentgateway requires `vertex.projectId`; it comes from `ProviderConfig.Params["projectId"]`, which nothing sets yet. Vertex configs will fail to load until that is plumbed.
+- `pathPrefix` derived from a custom base URL (for example `/v1`) passed `--validate-only` but was not checked against a real upstream.
+- `test/e2e/production` currently fails for reasons in other packages (credential `SNAPSHOT_FIDELITY_NONE`, runtime "no model gateway endpoint"), not in this one.
+
+## Orchestrator note (2026-11-27)
+
+Applied F9 to `deploy/model-gateway/configmap.yaml` (lines 32, 71): `has(request.headers[...])` replaced with `'x-api-key' in request.headers` membership (identical to `DefaultAPIKeyLocationExpression`). `go test -race ./internal/backend/kubernetes/model/...`: ok. Carry: static manifest still uses the pre-`wire.go` shape (keys[].name, allowedModels, provider layout); validate it against the real agentgateway v1.7.0 binary in W4-P10. Client key delivery to OpenClaw (`ClientKeySecretNameFor(ref)`, key `client-api-key`) is open for credential/runtime; `test/e2e/production/live_gate_test.go:187` must stop creating the shared Secret by hand.
+
+## Revision 4 (review fixes)
+
+Reviewer REVISE on Revision 3: blocking item 1, non-blocking items 4 (validator part), 5, 6.
+
+| Finding | Fix | Test (`model/review_fixes_test.go`, `model/revision_w4p10_test.go`) |
+|---|---|---|
+| 1 backendAuth over cleartext | New `ValidateProviderBaseURL`: lowercase `https://` prefix, parsed scheme `https`, non-empty host, no userinfo, not opaque. Enforced in `validateAIProvider` for every provider kind (so `RenderConfig` and `ValidateConfig` fail) and again in `AIProvider.MarshalYAML` (via `splitBaseURL`), which now always emits `backendTLS`. `NormalizeAnthropicBaseURL` no longer accepts `http`. | `TestReview_RejectsNonHTTPSProviderBaseURL`: `http://evil.example:443/v1`, `http://evil.example/v1`, `HTTP://...`, `HTTPS://...`, `//evil.example/v1`, `evil.example/v1`, `evil.example:443/v1`, `https:///v1`, userinfo; each through custom render, OpenAI render, `ValidateConfig`, and `MarshalConfigYAML`. Wire form without `backendTLS` parses to `http://host:443`, which validation rejects. |
+| 4 `has(` validator | Whitespace stripped with `strings.Fields` (tabs, newlines, CR), not only spaces. | `TestReview_HasMacroWhitespaceNormalized` |
+| 5 rollout readiness | `liveReadiness` requires `ObservedGeneration >= Generation`, `UpdatedReplicas == Replicas == spec.replicas`, and counts only pods whose `pod-template-hash` matches the controller-owned ReplicaSet at the Deployment's current `deployment.kubernetes.io/revision`. | `TestReview_LiveReadinessRollout` (generation not observed, updated replicas behind, only an old-ReplicaSet pod ready); F4 fixture now models a completed rollout |
+| 6 round-trip drift | Custom always gets `-custom` appended and Unmarshal strips exactly one, so names round-trip. An OpenAI provider named `*-custom` is refused at marshal. Without `backendTLS` the port is kept (no `:443` loss), and the URL is rejected anyway. | `TestReview_ProviderRoundTrip` |
+
+Residual (6, key tampering): the rendered ConfigMap is trusted input to agentgateway. Anyone who can edit it (or the provider env var name in `backendAuth.key`) can redirect the key or swap the allowlist rule; `ParseConfigYAML` plus `ValidateConfig` catch our own drift but not a live edit between reconciles. Mitigation is RBAC on the gateway namespace and reconcile-on-drift; not solved here.
+
+Verification (2026-11-27): `go build`, `go vet`, `go test -race -count=1 ./internal/backend/kubernetes/model/...` PASS; `go test ./internal/conformance/...` PASS. The opt-in real-binary tests (`KUBECLAW_AGENTGATEWAY_VALIDATE=1`) were not rerun. `deploy/model-gateway/**` needed no change (no provider baseUrl there).
+
+## Revision 5 (orchestrator, reviewer non-blocking 2)
+
+`ValidateProviderBaseURL` also rejects query/fragment, invalid or zero-padded ports, `localhost`/`*.localhost`/`*.internal`/`metadata` hosts and loopback/link-local/private/unspecified/multicast IP literals (incl. IPv4-mapped). Test fixtures renamed from `mock-*.internal` to `mock-*.example`. Test: `TestReview_ProviderBaseURLStrict`. `go test -race ./internal/backend/kubernetes/model/...`: ok. Not yet re-reviewed.

@@ -44,6 +44,12 @@ type Options struct {
 	CustomAnthropicBaseURL string
 }
 
+// LiveReadinessReporter is implemented by appliers backed by a live cluster.
+// ReconcileGateway uses it so Ready is never reported for failing pods (F4).
+type LiveReadinessReporter interface {
+	LiveReady(ctx context.Context, ref backend.WorkloadRef, gatewayNamespace string) (bool, string, error)
+}
+
 // ModelGateway implements backend.ModelGatewayBackend for Kubernetes using
 // Agentgateway v1.7.0 in hardened standalone mode (0 CRDs, 0 cluster RBAC).
 type ModelGateway struct {
@@ -214,10 +220,25 @@ func (g *ModelGateway) ReconcileGateway(
 		return backend.GatewayStatus{}, err
 	}
 
+	reporter, live := g.applier.(LiveReadinessReporter)
 	if !opts.DryRun {
 		if err := g.applier.Apply(ctx, ref, bundle, status); err != nil {
 			return backend.GatewayStatus{}, err
 		}
+		// F4: against a live cluster, Ready follows pod state, not the apply.
+		if live {
+			ready, reason, err := reporter.LiveReady(ctx, ref, g.gatewayNamespace)
+			if err != nil {
+				return backend.GatewayStatus{}, err
+			}
+			status.Ready = ready
+			if !ready {
+				status.Message = "Model gateway applied; not ready yet: " + reason
+			}
+		}
+	} else if live {
+		status.Ready = false
+		status.Message = "Model gateway dry run: nothing applied."
 	}
 
 	return status, nil
