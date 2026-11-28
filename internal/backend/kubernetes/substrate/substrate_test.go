@@ -92,7 +92,7 @@ func boolPtr(v bool) *bool { return &v }
 func newTestBackend(t *testing.T, probe bootstrap.ClusterProbe, mutate func(*Config)) (*Backend, *FakeSubstrateClient) {
 	t.Helper()
 	client := NewFakeSubstrateClient()
-	cfg := Config{
+	cfg := Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 		Client:       client,
 		ClusterProbe: probe,
 		Now:          func() time.Time { return time.Unix(1700000000, 0).UTC() },
@@ -274,7 +274,7 @@ func TestPreflightFailClosedNT01AndDynamicCapabilities(t *testing.T) {
 	}
 
 	t.Run("nil cluster probe fails closed", func(t *testing.T) {
-		b, err := New(Config{Client: NewFakeSubstrateClient()})
+		b, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint, Client: NewFakeSubstrateClient()})
 		if err != nil {
 			t.Fatalf("New failed: %v", err)
 		}
@@ -289,7 +289,7 @@ func TestPreflightFailClosedNT01AndDynamicCapabilities(t *testing.T) {
 	})
 
 	t.Run("runc sandbox class rejected fail-closed", func(t *testing.T) {
-		if _, err := New(Config{
+		if _, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 			Client:       NewFakeSubstrateClient(),
 			ClusterProbe: healthyClusterProbe(),
 			SandboxClass: "runc",
@@ -365,7 +365,7 @@ func TestC06WorkerPoolMemoryPaddingNonRootAndTenantIsolation(t *testing.T) {
 	}
 
 	// Negative test: under-padded WorkerPoolMemoryBytes (equal to Actor memory — W0-P04 trap) rejected fail-closed.
-	if _, err := New(Config{
+	if _, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 		Client:                NewFakeSubstrateClient(),
 		ClusterProbe:          healthyClusterProbe(),
 		ActorMemoryBytes:      2 * 1024 * 1024 * 1024,
@@ -375,7 +375,7 @@ func TestC06WorkerPoolMemoryPaddingNonRootAndTenantIsolation(t *testing.T) {
 	}
 
 	// Negative test: under-padded WorkerPoolMemoryPaddingBytes (< 256 MiB) rejected fail-closed.
-	if _, err := New(Config{
+	if _, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 		Client:                       NewFakeSubstrateClient(),
 		ClusterProbe:                 healthyClusterProbe(),
 		WorkerPoolMemoryPaddingBytes: 64 * 1024 * 1024, // exactly 64 MiB — insufficient margin
@@ -497,11 +497,12 @@ func TestC04ZeroSharedSecretsInGoldenTemplatesNT09AndHardenedOpenClawConfig(t *t
 	if err := json.Unmarshal(act1.OpenClawConfigJSON, &cfgDoc); err != nil {
 		t.Fatalf("unmarshal OpenClaw config failed: %v", err)
 	}
-	if cfgDoc.Gateway.Mode != "local" || cfgDoc.Gateway.Bind != "lan" || cfgDoc.Gateway.Protocol != 4 {
+	// W2-P06 Revision 2 (ADR-015 / B3): token auth, no gateway.protocol.
+	if cfgDoc.Gateway.Mode != "local" || cfgDoc.Gateway.Bind != "lan" {
 		t.Fatalf("unexpected gateway config: %+v", cfgDoc.Gateway)
 	}
-	if cfgDoc.Gateway.Auth.Mode != "device-ed25519" || !cfgDoc.Gateway.Auth.RequireDeviceIdentity {
-		t.Fatalf("expected device-ed25519 + requireDeviceIdentity=true, got %+v", cfgDoc.Gateway.Auth)
+	if cfgDoc.Gateway.Auth.Mode != "token" {
+		t.Fatalf("expected gateway.auth.mode token, got %+v", cfgDoc.Gateway.Auth)
 	}
 	if strings.Contains(string(act1.OpenClawConfigJSON), "dangerouslyDisableDeviceAuth") {
 		t.Fatal("dangerouslyDisableDeviceAuth must never appear in rendered openclaw.json")
@@ -680,7 +681,7 @@ func TestC10DigestPinningEnforcement(t *testing.T) {
 	for _, tc := range badImages {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := Config{
+			cfg := Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 				Client:       NewFakeSubstrateClient(),
 				ClusterProbe: healthyClusterProbe(),
 			}
@@ -1072,7 +1073,7 @@ func TestSecurityReviewRegressions(t *testing.T) {
 
 	t.Run("Finding2_C03EmptyFidelityEnumValidationAndIncompatibleFlag", func(t *testing.T) {
 		_, baseIntent := canonicalK8sIntent(t, "c03-regression", "prod", 1)
-		compiled, err := Compile(baseIntent, Config{
+		compiled, err := Compile(baseIntent, Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 			PreferredSnapshotFidelity: SnapshotFidelityNone,
 			GoldenSnapshots:           boolPtr(false),
 		}, backend.ApplyOptions{})
@@ -1098,7 +1099,7 @@ func TestSecurityReviewRegressions(t *testing.T) {
 		}
 
 		// Unknown SnapshotFidelity enum value rejected fail-closed in New().
-		if _, err := New(Config{
+		if _, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 			Client:                    NewFakeSubstrateClient(),
 			ClusterProbe:              healthyClusterProbe(),
 			PreferredSnapshotFidelity: SnapshotFidelity("SNAPSHOT_FIDELITY_BOGUS"),
@@ -1142,7 +1143,7 @@ func TestSecurityReviewRegressions(t *testing.T) {
 		spiffeGood := "spiffe://cluster.local/ns/ate-system/sa/atenet-client"
 		spiffeRevoked := "spiffe://cluster.local/ns/ate-system/sa/compromised-router"
 
-		b1, err := New(Config{
+		b1, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 			Client:                  client,
 			ClusterProbe:            probe,
 			IngressAllowedSPIFFEIDs: []string{spiffeGood, spiffeRevoked},
@@ -1168,7 +1169,7 @@ func TestSecurityReviewRegressions(t *testing.T) {
 		// Revoke compromised SPIFFE ID at the SAME Generation (1): must create a NEW immutable
 		// ActorTemplate revision, run SuspendActor(--mode=sync)->UpdateActor->ResumeActor, and
 		// remove the revoked SPIFFE ID from the live Actor.
-		b2, err := New(Config{
+		b2, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 			Client:                  client,
 			ClusterProbe:            probe,
 			IngressAllowedSPIFFEIDs: []string{spiffeGood},
@@ -1193,7 +1194,7 @@ func TestSecurityReviewRegressions(t *testing.T) {
 
 		// Changing VolumeKind at the SAME Generation must produce a distinct template revision
 		// and fail closed on ADR-011 volume invariance during upgrade.
-		bVolChange, err := New(Config{
+		bVolChange, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 			Client:                  client,
 			ClusterProbe:            probe,
 			IngressAllowedSPIFFEIDs: []string{spiffeGood},
@@ -1241,7 +1242,7 @@ func TestSecurityReviewRegressions(t *testing.T) {
 		client := NewFakeSubstrateClient()
 		probe := healthyClusterProbe()
 
-		b1, err := New(Config{
+		b1, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 			Client:       client,
 			ClusterProbe: probe,
 			GatewayPort:  19443,
@@ -1273,7 +1274,7 @@ func TestSecurityReviewRegressions(t *testing.T) {
 		}
 
 		// Simulate controller restart: brand-new Backend instance with empty in-memory tracked map.
-		bRestarted, err := New(Config{
+		bRestarted, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
 			Client:       client,
 			ClusterProbe: probe,
 			GatewayPort:  19443,
@@ -1310,3 +1311,5 @@ func TestSecurityReviewRegressions(t *testing.T) {
 		}
 	})
 }
+
+const testModelGatewayEndpoint = "http://kc-gw.kc-gw.svc.cluster.local:8080"
