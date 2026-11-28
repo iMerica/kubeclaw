@@ -136,8 +136,9 @@ func TestRenderHardenedDefaults(t *testing.T) {
 	if r.Config.Gateway.Port != 18789 {
 		t.Fatalf("expected default gateway.port=18789, got %d", r.Config.Gateway.Port)
 	}
-	if r.Config.Gateway.Auth.Mode != "device-ed25519" {
-		t.Fatalf("expected auth.mode=device-ed25519, got %q", r.Config.Gateway.Auth.Mode)
+	if r.Config.Gateway.Auth.Mode != "token" || r.Config.Gateway.Auth.Token == nil ||
+		*r.Config.Gateway.Auth.Token != (SecretRef{Source: "env", Provider: "kubeclaw", ID: "OPENCLAW_GATEWAY_TOKEN"}) {
+		t.Fatalf("expected auth.mode=token with env SecretRef, got %+v", r.Config.Gateway.Auth)
 	}
 	if !r.Config.Gateway.Auth.RequireDeviceIdentity {
 		t.Fatal("expected requireDeviceIdentity=true")
@@ -174,7 +175,7 @@ func TestRenderHardenedDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render(noBrowser) failed: %v", err)
 	}
-	if rNoBrowser.Config.Browser.Enabled || rNoBrowser.Config.Browser.BrokerEndpoint != "" {
+	if rNoBrowser.Config.Browser.Enabled || rNoBrowser.Config.Browser.BrokerEndpoint != "" || rNoBrowser.Config.Browser.CDPURL != "" {
 		t.Fatalf("expected disabled browser with empty endpoint, got %+v", rNoBrowser.Config.Browser)
 	}
 }
@@ -313,25 +314,26 @@ func TestValidateRenderedJSONRejectsInsecureConfigs(t *testing.T) {
 			}),
 		},
 		{
-			name: "requireDeviceIdentity false",
+			name: "legacy device-ed25519 auth mode",
 			raw: mutate(func(doc map[string]any) {
 				gw := doc["gateway"].(map[string]any)
 				auth := gw["auth"].(map[string]any)
-				auth["requireDeviceIdentity"] = false
+				auth["mode"] = "device-ed25519"
 			}),
 		},
 		{
 			name: "embedded anthropic secret",
 			raw: mutate(func(doc map[string]any) {
 				models := doc["models"].(map[string]any)
-				models["apiKeyEnvVar"] = "sk-ant-api03-verysecretvalue12345"
+				p := models["providers"].(map[string]any)["anthropic"].(map[string]any)
+				p["apiKey"] = "sk-ant-api03-verysecretvalue12345"
 			}),
 		},
 		{
 			name: "no-sandbox flag",
 			raw: mutate(func(doc map[string]any) {
 				browser := doc["browser"].(map[string]any)
-				browser["brokerEndpoint"] = "https://browser:9443/--no-sandbox"
+				browser["cdpUrl"] = "https://browser:9443/--no-sandbox"
 			}),
 		},
 	}
