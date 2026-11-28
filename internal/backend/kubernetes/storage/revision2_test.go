@@ -393,12 +393,29 @@ func TestRev2Finding5aEmptyFidelityC03(t *testing.T) {
 			if err := ValidateEnvCredentialSnapshotPolicy(envDesired, SnapshotPolicy{PreferredFidelity: fid}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
 				t.Fatalf("expected C-03 rejection for env creds with %q fidelity, got %v", label, err)
 			}
+			// GoldenSnapshots unset: config resolves to MEMORY, env creds rejected.
 			bEnv, _ := newTestBackend(t, healthyExternalProbe(), func(c *Config) {
 				c.PreferredSnapshotFidelity = fid
-				c.GoldenSnapshots = boolPtr(false)
+				c.GoldenSnapshots = nil
 			})
 			if _, err := bEnv.EnsureStorage(ctx, envDesired, backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
 				t.Fatalf("expected EnsureStorage C-03 rejection, got %v", err)
+			}
+			// ADR-016.1: GoldenSnapshots=false still resolves to MEMORY (runtime
+			// snapshots stay on) and env creds stay refused.
+			bNoGold, _ := newTestBackend(t, healthyExternalProbe(), func(c *Config) {
+				c.PreferredSnapshotFidelity = fid
+				c.GoldenSnapshots = boolPtr(false)
+			})
+			if _, err := bNoGold.CompiledSpec(ctx, envDesired, backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+				t.Fatalf("expected env refusal with golden=false, got %v", err)
+			}
+			spec2, err := bNoGold.CompiledSpec(ctx, desired, backend.ApplyOptions{})
+			if err != nil {
+				t.Fatalf("CompiledSpec golden=false: %v", err)
+			}
+			if spec2.SnapshotPolicy.PreferredFidelity != substrate.SnapshotFidelityMemory || spec2.SnapshotPolicy.GoldenSnapshot {
+				t.Fatalf("expected MEMORY without golden, got %+v", spec2.SnapshotPolicy)
 			}
 		})
 	}

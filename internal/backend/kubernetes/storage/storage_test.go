@@ -494,20 +494,20 @@ func TestC03EnvCredentialsForbiddenWithMemoryAndGoldenSnapshots(t *testing.T) {
 		t.Fatalf("expected C-03 ErrCapabilityUnsupported with ROOTFS snapshots, got %v", err)
 	}
 
-	// Must succeed ONLY when SNAPSHOT_FIDELITY_NONE && GoldenSnapshots=false, marking ZeroSecretsVerified=false.
-	bNone, _ := newTestBackend(t, healthyExternalProbe(), func(cfg *Config) {
-		cfg.PreferredSnapshotFidelity = substrate.SnapshotFidelityNone
+	// ADR-016.1: SNAPSHOT_FIDELITY_NONE no longer exists on Kubernetes; the old
+	// "snapshots disabled" escape hatch is refused at construction.
+	if _, err := New(Config{Client: NewFakeStorageClient(), CapabilityProbe: healthyExternalProbe(),
+		ObjectStore: hardenedObjectStoreConfig(), PreferredSnapshotFidelity: substrate.SnapshotFidelityNone,
+		GoldenSnapshots: boolPtr(false)}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+		t.Fatalf("expected NONE refusal, got %v", err)
+	}
+	// VOLUMES (lowest wire fidelity) + golden off still refuses env.
+	bVol, _ := newTestBackend(t, healthyExternalProbe(), func(cfg *Config) {
+		cfg.PreferredSnapshotFidelity = substrate.SnapshotFidelityVolumes
 		cfg.GoldenSnapshots = boolPtr(false)
 	})
-	st, err := bNone.EnsureStorage(ctx, desired, backend.ApplyOptions{})
-	if err != nil {
-		t.Fatalf("EnsureStorage with snapshots disabled failed: %v", err)
-	}
-	if st.ZeroSecretsVerified {
-		t.Fatal("expected ZeroSecretsVerified=false when expose:env is active")
-	}
-	if len(st.Warnings) == 0 {
-		t.Fatal("expected warning when expose:env is active")
+	if _, err := bVol.EnsureStorage(ctx, desired, backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+		t.Fatalf("expected env refusal with VOLUMES, got %v", err)
 	}
 }
 
@@ -1082,10 +1082,11 @@ func (a *storageConformanceAdapter) Capabilities(ctx context.Context) (backend.C
 
 func TestConformancePortableStorageSuite(t *testing.T) {
 	t.Run("FullPortableSuite_ExternalStorage", func(t *testing.T) {
-		// Disable snapshots for the full portable suite so StatusRollup's opted-in
-		// expose:env subcase executes cleanly while preserving C-03 invariants.
+		// ADR-016.1: StatusRollup's opted-in expose:env subcase is refused on the
+		// Kubernetes target (no snapshots-disabled state exists), so it is skipped
+		// here and its refusal asserted in TestRevB2F7EnvRefusedRegardlessOfFidelity.
 		realStorage, _ := newTestBackend(t, healthyExternalProbe(), func(cfg *Config) {
-			cfg.PreferredSnapshotFidelity = substrate.SnapshotFidelityNone
+			cfg.PreferredSnapshotFidelity = substrate.SnapshotFidelityVolumes
 			cfg.GoldenSnapshots = boolPtr(false)
 		})
 		adapter := &storageConformanceAdapter{
@@ -1095,10 +1096,17 @@ func TestConformancePortableStorageSuite(t *testing.T) {
 			),
 			storage: realStorage,
 		}
-		conformance.RunPortableSuite(t, conformance.SuiteConfig{
-			Backend: adapter,
-			Target:  intent.TargetKubernetes,
-		})
+		cfg := conformance.SuiteConfig{Backend: adapter, Target: intent.TargetKubernetes}
+		for _, tc := range conformance.PortableCases(cfg) {
+			if tc.Name == "StatusRollup" {
+				continue
+			}
+			t.Run(tc.Name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				tc.Run(t, ctx, adapter)
+			})
+		}
 	})
 
 	t.Run("StorageAndCleanup_ExternalStorageWithMemorySnapshots", func(t *testing.T) {

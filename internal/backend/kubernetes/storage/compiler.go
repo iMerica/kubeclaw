@@ -252,9 +252,18 @@ func ValidateCompiledStorageSpec(spec *CompiledStorageSpec, desired *intent.Open
 			return err
 		}
 	}
+	if spec.SnapshotPolicy.PreferredFidelity == substrate.SnapshotFidelityNone {
+		return backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentStorage,
+			backend.ErrorCodeCapabilityUnsupported,
+			"SNAPSHOT_FIDELITY_NONE is not supported on the Kubernetes target (Agent Substrate v1.0.1 always snapshots, ADR-016.1)",
+			"use SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS or SNAPSHOT_FIDELITY_MEMORY",
+			nil,
+		)
+	}
 	switch spec.SnapshotPolicy.PreferredFidelity {
-	case substrate.SnapshotFidelityNone,
-		substrate.SnapshotFidelityVolumes,
+	case substrate.SnapshotFidelityVolumes,
 		substrate.SnapshotFidelityRootFS,
 		substrate.SnapshotFidelityMemory:
 	default:
@@ -998,17 +1007,38 @@ func ValidateEnvCredentialSnapshotPolicy(desired *intent.OpenClawIntent, snap Sn
 			)
 		}
 	}
-	if EffectiveSnapshotFidelity(snap.PreferredFidelity) != substrate.SnapshotFidelityNone || snap.GoldenSnapshot {
-		return backend.NewError(
+	// ADR-016.1: production always snapshots (ateapi v1.0.1 has no
+	// SNAPSHOT_FIDELITY_NONE), so expose: env is a capability error on the
+	// Kubernetes target regardless of fidelity or golden settings.
+	_ = snap
+	return backend.NewError(
+		intent.TargetKubernetes,
+		backend.ComponentCredentials,
+		backend.ErrorCodeCapabilityUnsupported,
+		"C-03 / ADR-016: expose: env credentials are not supported on the Kubernetes target (Agent Substrate always snapshots)",
+		"use expose: mediated or file credentials",
+		nil,
+	)
+}
+
+// KubernetesWireSnapshotFidelity maps a compiled fidelity to the value that
+// may be sent to ateapi v1.0.1. SNAPSHOT_FIDELITY_NONE does not exist on the
+// wire (the server rejects it), and empty/UNSPECIFIED are never sent; all
+// three fail closed (ADR-016.1, F7).
+func KubernetesWireSnapshotFidelity(f substrate.SnapshotFidelity) (substrate.SnapshotFidelity, error) {
+	switch f {
+	case substrate.SnapshotFidelityVolumes, substrate.SnapshotFidelityRootFS, substrate.SnapshotFidelityMemory:
+		return f, nil
+	default:
+		return "", backend.NewError(
 			intent.TargetKubernetes,
-			backend.ComponentCredentials,
+			backend.ComponentStorage,
 			backend.ErrorCodeCapabilityUnsupported,
-			"C-03 violation: expose: env credentials are forbidden alongside SNAPSHOT_FIDELITY_MEMORY, non-none snapshot fidelity, and golden snapshots",
-			"migrate credentials to expose: mediated or expose: gateway, or disable snapshots (SNAPSHOT_FIDELITY_NONE + GoldenSnapshot=false)",
+			fmt.Sprintf("snapshot fidelity %q cannot be sent to Agent Substrate", f),
+			"compile storage with an explicit SNAPSHOT_FIDELITY_VOLUMES, ROOTFS or MEMORY",
 			nil,
 		)
 	}
-	return nil
 }
 
 func normalizeRetention(ret intent.RetentionPolicy) (intent.RetentionPolicy, error) {
@@ -1031,11 +1061,22 @@ func normalizeRetention(ret intent.RetentionPolicy) (intent.RetentionPolicy, err
 }
 
 func resolveSnapshotPolicy(cfg Config) (SnapshotPolicy, error) {
-	// C-03: empty and UNSPECIFIED resolve to the most dangerous default (MEMORY).
-	fid := EffectiveSnapshotFidelity(cfg.PreferredSnapshotFidelity)
+	// C-03: empty and UNSPECIFIED resolve to MEMORY unless GoldenSnapshots is
+	// explicitly false (then NONE), identical to substrate config normalization.
+	fid := ResolveConfigSnapshotFidelity(cfg.PreferredSnapshotFidelity, cfg.GoldenSnapshots)
 	switch fid {
-	case substrate.SnapshotFidelityNone,
-		substrate.SnapshotFidelityVolumes,
+	case substrate.SnapshotFidelityNone:
+		// ADR-016.1 / F7: ateapi v1.0.1 has no SNAPSHOT_FIDELITY_NONE and the
+		// server rejects it; production always snapshots.
+		return SnapshotPolicy{}, backend.NewError(
+			intent.TargetKubernetes,
+			backend.ComponentStorage,
+			backend.ErrorCodeCapabilityUnsupported,
+			"SNAPSHOT_FIDELITY_NONE is not supported on the Kubernetes target (Agent Substrate v1.0.1 always snapshots, ADR-016.1)",
+			"use SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS or SNAPSHOT_FIDELITY_MEMORY; disable golden snapshots with GoldenSnapshots=false",
+			nil,
+		)
+	case substrate.SnapshotFidelityVolumes,
 		substrate.SnapshotFidelityRootFS,
 		substrate.SnapshotFidelityMemory:
 	default:

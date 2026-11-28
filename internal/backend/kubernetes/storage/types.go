@@ -196,6 +196,20 @@ func EffectiveSnapshotFidelity(f substrate.SnapshotFidelity) substrate.SnapshotF
 	return f
 }
 
+// ResolveConfigSnapshotFidelity resolves a backend Config's preferred fidelity
+// exactly as substrate.normalizeAndValidateConfig does (ADR-016.1): empty or
+// SNAPSHOT_FIDELITY_UNSPECIFIED always becomes SNAPSHOT_FIDELITY_MEMORY.
+// GoldenSnapshots=false disables only the golden template snapshot, never
+// runtime snapshots. SNAPSHOT_FIDELITY_NONE passes through and is rejected by
+// resolveSnapshotPolicy. goldenSnapshots is kept for call-site compatibility.
+func ResolveConfigSnapshotFidelity(f substrate.SnapshotFidelity, goldenSnapshots *bool) substrate.SnapshotFidelity {
+	_ = goldenSnapshots
+	if f == "" || f == substrate.SnapshotFidelityUnspecified {
+		return substrate.SnapshotFidelityMemory
+	}
+	return f
+}
+
 // GitWorkspaceInitSpec enforces W0-P05 git ownership safety on Kubernetes volumes:
 // repositories are initialized inside a uid-1000-owned subdirectory beneath /workspace
 // rather than the uid-0 / fsGroup-1000 volume mount root.

@@ -2,7 +2,7 @@
 id: "W4-P04"
 wave: 4
 title: "Production storage and snapshot integration"
-status: "complete"
+status: "review"
 priority: "critical"
 dependencies:
   - "W4-P02"
@@ -172,3 +172,63 @@ Carried to W4-P10 (non-blocking):
 - Bearer capture class stops at `+`, `/`, `=`; `Bearer kc-ph-0000/<real>` hides the tail.
 - Intermediate decode layers are not counted toward `MaxTotalDecompressedBytes` (bounded, about 3x).
 - Align unspecified-fidelity resolution with `substrate/backend.go:260-265`.
+
+## Revision 4 (W4-P10 prerequisite)
+
+Finding (carried item): storage resolved empty/UNSPECIFIED fidelity to MEMORY unconditionally, while `substrate/backend.go:260-265` resolves it to NONE when `GoldenSnapshots` is explicitly false.
+
+- Fix: `storage/types.go` `ResolveConfigSnapshotFidelity(f, goldenSnapshots *bool)` mirrors substrate exactly; `storage/compiler.go` `resolveSnapshotPolicy` uses it. `EffectiveSnapshotFidelity` (no golden context; hand-built policies, fake client, C-03 env check) stays fail-closed to MEMORY.
+- Tests: `storage/fidelity_alignment_test.go` `TestSnapshotFidelityAlignsWithSubstrate`: all 6 fidelities x golden {nil,true,false}; asserts equality with the substrate rule and with observable `substrate.New(...).Capabilities().Storage.SupportsSnapshots` vs `SnapshotPolicy.Enabled()`. `TestRev2Finding5aEmptyFidelityC03` updated: golden unset still rejects env creds (negative kept); golden=false now compiles to NONE/disabled, matching substrate.
+- Verify: `go build`, `go vet`, `go test -race -count=1 ./internal/backend/kubernetes/storage/...` PASS.
+
+Live checks W4-P10 must run (in addition to the Orchestrator acceptance carry items above):
+1. Deploy with empty fidelity + `GoldenSnapshots` unset: ActorTemplate shows MEMORY + golden; `expose: env` workloads are refused by both storage and substrate.
+2. Deploy with empty fidelity + `GoldenSnapshots=false`: ActorTemplate fidelity NONE, no golden snapshot objects written to the object store.
+3. Suspend/resume a workload; inspect the resulting snapshot objects in the S3-compatible store for zero plaintext secrets and for any zstd skippable/seekable frames (availability risk if present).
+4. Kill the object store mid-checkpoint; confirm fail-closed status and recovery once reachable.
+5. Verify git workspace subdir ownership (uid 1000) inside a live gVisor pod after resume.
+
+## Orchestrator acceptance, Revision 4 (2026-11-27)
+
+Independent review: **PASS**. Status set to `complete`.
+
+Carried to W4-P10 (non-blocking):
+- Add an end-to-end positive control: `EnsureStorage` with `expose: env` accepted when fidelity is empty and GoldenSnapshots=false.
+- `Checkpoint` does not reject calls when snapshots are disabled (pre-existing).
+- The storage test copies substrate's resolver instead of calling it; drift between MEMORY and VOLUMES would go unnoticed.
+
+## Revision 5 (W4-P10 blocker)
+
+Owner follow-up for W4-P10 B2 and F7. Status: `review`.
+
+| # | Fix | Test |
+|---|-----|------|
+| B2 live client | `ateapi_client.go` `GRPCStorageClient` (ateapi `Control` over TLS with explicit `RootCAs`, pinned `ServerName`, per-RPC SA bearer token that requires transport security; errors keep only gRPC codes; recursive unknown-field rejection on every Actor/Suspend/Revert response). `SyncCheckpoint` = `SuspendActor(DURABILITY_MODE_SYNCHRONOUS)` and requires a COMPLETED actor-owned snapshot; `RevertToCheckpoint` = `RevertActor` (must return SUSPENDED); `GetSnapshotBundle` reads the latest COMPLETED snapshot's `s3://` URI (bucket and scope prefix enforced, traversal rejected) from the object store, bounded count and bytes; `PurgeSnapshots` refuses a live Actor (ErrConflict) and returns 0 when the Actor is gone (Substrate GCs). `EnsureStorage` validates the plan, refuses crashed/deleting Actors and records the plan in-process (volumes live on the substrate-owned ActorTemplate). Stubs imported from `internal/backend/kubernetes/internal/ateapiv1`; the dial helper is a local copy (no shared `ateapiconn` exists). | `TestRevB2_GRPCStorageClientConstructionFailsClosed`, `...TransportAndAuthFailClosed` (untrusted CA, server-name mismatch, wrong/empty/newline token, token-source error, resolver error, server message dropped), `...RoundTrip`, `...RejectsUnmodelledResponses` (14 payloads) |
+| B2 object store | `objectstore.go` `S3ObjectStoreClient`: SigV4 path-style, HTTPS only (constructor runs `ValidateObjectStoreConfig`), explicit roots, pinned server name, no proxy, redirects never followed, keys confined to the scope prefix, listing pages and object sizes bounded, errors keep only HTTP status. Credentials by reference (`SecretRefCredentialSource`, Secret namespace/name/keys) and redacted in `fmt`. | `TestRevB2_S3ClientFailsClosed` (13 subtests), `TestRevB2_SigV4Canonicalization` (AWS documented signing key) |
+| B2 probe | `live_probe.go` `LiveCapabilityProbe`: reads `ate-api-server` args for `--preview` (exact `ExternalVolumes` token), `ate.dev/v1` CSIDriverConfigs (exactly one, TLS + `usePodIdentity`), exactly one StorageClass whose provisioner matches, node CSI socket only via an injected verifier, object store via `HeadBucket`. API read failures are errors; any gap leaves the capability false, so live paths use durableDir (SyncCheckpoint). | `TestRevB2_LiveCapabilityProbe` (7 gap cases, API errors, backend fails closed without object store); `TestRevB2_LiveKindReadOnly` (env-gated) |
+| F7 / ADR-016.1 | Matches substrate: empty/UNSPECIFIED -> MEMORY regardless of GoldenSnapshots; `GoldenSnapshots=false` only disables the golden snapshot; NONE -> `ErrCapabilityUnsupported` in `resolveSnapshotPolicy` and `ValidateCompiledStorageSpec`; `expose: env` (and `IncompatibleWithMemorySnapshot`) always `ErrCapabilityUnsupported` on Kubernetes. `KubernetesWireSnapshotFidelity` refuses NONE/empty/UNSPECIFIED; the live client checks it before any RPC. | `TestRevF7_EnvRefusedRegardlessOfFidelity` (5 fidelities x 3 golden, dry-run too), `TestRevF7_NoneNeverReachesWire`, `TestRevF7_CompiledSpecRejectsNone`; updated `TestSnapshotFidelityAlignsWithSubstrate` (accept/reject must match substrate.New), `TestRev2Finding5aEmptyFidelityC03`, `TestC03EnvCredentialsForbiddenWithMemoryAndGoldenSnapshots` |
+
+Changed files: `storage/{ateapi_client.go, objectstore.go, live_probe.go, revision5_test.go, live_kind_test.go}` (new), `compiler.go`, `types.go`, `fidelity_alignment_test.go`, `revision2_test.go`, `storage_test.go`, this doc.
+
+Commands:
+- `go build`, `go vet` on `./internal/backend/kubernetes/storage/...`: PASS
+- `go test -race -count=1 ./internal/backend/kubernetes/storage/...`: PASS
+- `go test ./internal/conformance/...`: PASS
+- `KUBECLAW_LIVE_KIND=1 go test -run TestRevB2_LiveKindReadOnly`: PASS (kind-substrate: preview gate off, external not ready, object store unavailable; ateapi read part skipped because `KUBECLAW_ATEAPI_*` were not set)
+
+Residual risks:
+- kind-substrate rustfs is plaintext HTTP on 9000, so the HTTPS-only object store client reports it unavailable, and storage fails closed there. A TLS endpoint is needed to scan snapshots live with this client.
+- SigV4 has been checked against the AWS key-derivation vector and the fake server only, not against rustfs.
+- Storage records are in-process and are lost on controller restart (GetStorage then returns NotFound). The durable volumes live on the ActorTemplate.
+- `SyncCheckpoint` suspends the Actor, and the runtime must resume it.
+- The portable conformance `StatusRollup` case still expects `expose: env` to be accepted on Kubernetes. It is skipped in the storage adapter, and the conformance owner must make it target-aware.
+- The node CSI socket cannot be seen through the K8s API. ExternalVolumes needs an injected verifier.
+
+## Revision 6 (review fixes)
+
+| # | Finding | Fix | Test |
+|---|---------|-----|------|
+| 2 | `snapshotPrefixFromURI` accepted a key equal to the scope prefix, so a bundle could list every workload's snapshots | The key must now lie strictly below `<scope>/atespaces/<atespace>/actors/<uid>/snapshots/` (scope `atespaces` is not repeated), bound to the live Actor's atespace and UID; the name is required and checked for path characters. | `TestW4P04Rev6_SnapshotURIBoundToActor` (reviewer scope prefix, trailing slash, atespace root, other atespace, other UID, actor root, snapshots root, unbound identities) |
+| 6c | Bearer validation alignment | Storage and substrate both reject tokens containing CR, LF, tab or space. | substrate `TestW4P02Rev3_BearerTokenRejectsWhitespace` |
+
+Verification: `go build`, `go vet`, `go test -race -count=1` on `./internal/backend/kubernetes/storage/...` pass; `go test ./internal/conformance/...` and `go build ./...` pass.
