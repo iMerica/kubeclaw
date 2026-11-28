@@ -71,6 +71,30 @@ const (
 	// DefaultWorkspaceMountPath is the canonical Tier 1 mount path.
 	DefaultWorkspaceMountPath = "/workspace"
 
+	// DeliveryDir is the in-memory fetch target for ADR-016.4 config and auth-ID
+	// delivery. ateapi v1.0.1 has no tmpfs/Memory emptyDir volume kind, so the
+	// path is the runtime's default memory-backed /dev/shm (tmpfs under gVisor
+	// and runc). The delivery agent in the OpenClaw image MUST:
+	//   - create DeliveryDir mode 0700 owned by the container user;
+	//   - fetch openclaw.json and the auth ID from the KubeClaw delivery
+	//     endpoint via atenet-egress, authenticated by the Actor SPIFFE identity
+	//     (system_info), before starting the Gateway and after every
+	//     resume/restore, writing DeliveryOpenClawConfigPath and
+	//     DeliveryAuthIDPath mode 0600 with atomic rename;
+	//   - never copy either file to the state or workspace mounts or any other
+	//     durable path, and fail closed (do not start the Gateway) when the fetch
+	//     fails.
+	// The path is excluded from durable volumes; with SNAPSHOT_FIDELITY_MEMORY
+	// tmpfs pages are part of the memory image, so the refetch after restore is
+	// what guarantees freshness (see W4-P02 Handoff).
+	DeliveryDir = "/dev/shm/kubeclaw"
+
+	// DeliveryOpenClawConfigPath is the in-memory openclaw.json (OPENCLAW_CONFIG_PATH).
+	DeliveryOpenClawConfigPath = DeliveryDir + "/openclaw.json"
+
+	// DeliveryAuthIDPath is the in-memory per-workload auth ID.
+	DeliveryAuthIDPath = DeliveryDir + "/auth-id"
+
 	// DefaultOpenClawStateMountPath is the canonical Tier 2 mount path.
 	DefaultOpenClawStateMountPath = storage.OpenClawStatePath
 

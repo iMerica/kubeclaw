@@ -194,12 +194,10 @@ func Compile(desired *intent.OpenClawIntent, cfg Config, opts backend.ApplyOptio
 
 	snapshotFidelity := normCfg.PreferredSnapshotFidelity
 	goldenSnapshot := normCfg.goldenSnapshotsEnabled()
-	unsafeEnv := hasUnsafeEnvCredentials(desired)
-	if unsafeEnv {
-		// Defense-in-depth (already enforced fail-closed above): never allow memory/golden snapshots.
-		snapshotFidelity = SnapshotFidelityNone
-		goldenSnapshot = false
-	}
+	// ADR-016.1: expose: env is a capability error on Kubernetes (refused above),
+	// so the compiled workload never carries unsafe env credentials and never
+	// downgrades fidelity to SNAPSHOT_FIDELITY_NONE (absent from ateapi v1.0.1).
+	unsafeEnv := false
 
 	// Immutable ActorTemplate revision identifier derived from ALL immutable template inputs.
 	templateRevision := computeTemplateRevision(templateRevisionInput{
@@ -222,8 +220,9 @@ func Compile(desired *intent.OpenClawIntent, cfg Config, opts backend.ApplyOptio
 	templateEnv := []EnvVar{
 		{Name: "OPENCLAW_GATEWAY_MODE", Value: openclaw.RequiredGatewayMode},
 		{Name: "OPENCLAW_GATEWAY_BIND", Value: openclaw.RequiredGatewayBind},
-		{Name: "OPENCLAW_GATEWAY_PROTOCOL", Value: strconv.Itoa(openclaw.RequiredGatewayProtocol)},
-		{Name: "OPENCLAW_CONFIG_PATH", Value: DefaultOpenClawStateMountPath + "/openclaw.json"},
+		// ADR-016.4: config is fetched into memory at start and after every
+		// resume/restore; it never lives on the snapshotted state mount.
+		{Name: "OPENCLAW_CONFIG_PATH", Value: DeliveryOpenClawConfigPath},
 	}
 
 	templateAnnotations := map[string]string{
@@ -413,20 +412,16 @@ func ValidateActorTemplateSecurity(tmpl ActorTemplate, hasEnvCredentials bool) e
 			"configure sandbox class gvisor", nil)
 	}
 
-	// Validate known SnapshotFidelity enum values fail-closed.
-	if err := validateSnapshotFidelity(tmpl.SnapshotConfig.PreferredFidelity, hasEnvCredentials); err != nil {
-		return err
+	// C-03 / ADR-016.1: env credentials are never valid on Kubernetes.
+	if hasEnvCredentials {
+		return backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeCapabilityUnsupported,
+			"C-03 / ADR-016.1: expose: env credentials are not supported on the Kubernetes target",
+			"use expose: mediated or expose: gateway credentials", nil)
 	}
 
-	// C-03: Never allow SNAPSHOT_FIDELITY_MEMORY, unspecified fidelity, or golden snapshots
-	// with expose: env credentials. Require explicit SNAPSHOT_FIDELITY_NONE and GoldenSnapshot=false.
-	if hasEnvCredentials {
-		if tmpl.SnapshotConfig.PreferredFidelity != SnapshotFidelityNone || tmpl.SnapshotConfig.GoldenSnapshot {
-			return backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeCapabilityUnsupported,
-				"C-03 violation: expose: env credentials require SNAPSHOT_FIDELITY_NONE and GoldenSnapshot=false (SNAPSHOT_FIDELITY_MEMORY, unspecified fidelity, and golden ActorTemplate snapshots are forbidden)",
-				"migrate credentials to expose: mediated or expose: gateway, or explicitly disable snapshots (SNAPSHOT_FIDELITY_NONE + GoldenSnapshots=false)",
-				nil)
-		}
+	// Only fidelities ateapi v1.0.1 accepts may reach the wire (F7).
+	if err := validateSnapshotFidelity(tmpl.SnapshotConfig.PreferredFidelity, true); err != nil {
+		return err
 	}
 
 	// C-04: Require per-actor auth + atenet-router SPIFFE mTLS + WS protocol 4 + device identity.
@@ -551,22 +546,28 @@ func containsSecretValue(val string) bool {
 	return false
 }
 
-func validateSnapshotFidelity(fidelity SnapshotFidelity, requireExplicitNone bool) error {
+func validateSnapshotFidelity(fidelity SnapshotFidelity, requireExplicit bool) error {
 	switch fidelity {
-	case SnapshotFidelityNone, SnapshotFidelityVolumes, SnapshotFidelityRootFS, SnapshotFidelityMemory:
+	case SnapshotFidelityVolumes, SnapshotFidelityRootFS, SnapshotFidelityMemory:
 		return nil
+	case SnapshotFidelityNone:
+		// ADR-016.1 / F7: ateapi v1.0.1 rejects SNAPSHOT_FIDELITY_NONE.
+		return backend.NewError(intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeCapabilityUnsupported,
+			"SNAPSHOT_FIDELITY_NONE is not supported on the Kubernetes target (Agent Substrate v1.0.1 always snapshots, ADR-016.1)",
+			"use SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS or SNAPSHOT_FIDELITY_MEMORY; disable golden snapshots with GoldenSnapshots=false",
+			nil)
 	case "", SnapshotFidelityUnspecified:
-		if requireExplicitNone {
-			return backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeCapabilityUnsupported,
-				"C-03 violation: expose: env credentials forbid empty or unspecified SnapshotFidelity (must explicitly set SNAPSHOT_FIDELITY_NONE)",
-				"set PreferredSnapshotFidelity=SNAPSHOT_FIDELITY_NONE and GoldenSnapshots=false",
+		if requireExplicit {
+			return backend.NewError(intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeCapabilityUnsupported,
+				"ActorTemplate snapshot fidelity must be explicit (ateapi v1.0.1 rejects SNAPSHOT_FIDELITY_UNSPECIFIED)",
+				"set SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS or SNAPSHOT_FIDELITY_MEMORY",
 				nil)
 		}
 		return nil
 	default:
 		return backend.NewError(intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodePolicyViolation,
 			fmt.Sprintf("unsupported snapshot fidelity %q", fidelity),
-			"use SNAPSHOT_FIDELITY_NONE, SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS, or SNAPSHOT_FIDELITY_MEMORY",
+			"use SNAPSHOT_FIDELITY_VOLUMES, SNAPSHOT_FIDELITY_ROOTFS, or SNAPSHOT_FIDELITY_MEMORY",
 			intent.ErrValidation)
 	}
 }
@@ -656,13 +657,14 @@ func validateEnvCredentialSnapshotPolicy(desired *intent.OpenClawIntent, cfg Con
 				intent.ErrValidation)
 		}
 	}
-	if cfg.PreferredSnapshotFidelity != SnapshotFidelityNone || cfg.goldenSnapshotsEnabled() {
-		return backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeCapabilityUnsupported,
-			"C-03 violation: expose: env credentials are forbidden alongside SNAPSHOT_FIDELITY_MEMORY and golden ActorTemplate snapshots",
-			"use expose: mediated or expose: gateway credentials, or explicitly disable snapshots (SnapshotFidelityNone + GoldenSnapshots=false)",
-			nil)
-	}
-	return nil
+	// ADR-016.1 (F7): production always snapshots and Agent Substrate v1.0.1 has
+	// no SNAPSHOT_FIDELITY_NONE, so env-exposed (or memory-snapshot-incompatible)
+	// credentials are a capability error on the Kubernetes target regardless of cfg.
+	_ = cfg
+	return backend.NewError(intent.TargetKubernetes, backend.ComponentCredentials, backend.ErrorCodeCapabilityUnsupported,
+		"C-03 / ADR-016.1: expose: env credentials are not supported on the Kubernetes target (Agent Substrate always snapshots; SNAPSHOT_FIDELITY_NONE does not exist)",
+		"use expose: mediated or expose: gateway credentials",
+		nil)
 }
 
 func hasUnsafeEnvCredentials(desired *intent.OpenClawIntent) bool {

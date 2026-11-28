@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
 	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/bootstrap"
@@ -92,10 +90,12 @@ func boolPtr(v bool) *bool { return &v }
 func newTestBackend(t *testing.T, probe bootstrap.ClusterProbe, mutate func(*Config)) (*Backend, *FakeSubstrateClient) {
 	t.Helper()
 	client := NewFakeSubstrateClient()
-	cfg := Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
+	cfg := Config{
 		Client:       client,
 		ClusterProbe: probe,
 		Now:          func() time.Time { return time.Unix(1700000000, 0).UTC() },
+		// internal/openclaw.Render requires a model gateway endpoint.
+		ModelGatewayEndpoint: testModelGatewayEndpoint,
 	}
 	if mutate != nil {
 		mutate(&cfg)
@@ -274,7 +274,7 @@ func TestPreflightFailClosedNT01AndDynamicCapabilities(t *testing.T) {
 	}
 
 	t.Run("nil cluster probe fails closed", func(t *testing.T) {
-		b, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint, Client: NewFakeSubstrateClient()})
+		b, err := New(Config{Client: NewFakeSubstrateClient()})
 		if err != nil {
 			t.Fatalf("New failed: %v", err)
 		}
@@ -289,7 +289,7 @@ func TestPreflightFailClosedNT01AndDynamicCapabilities(t *testing.T) {
 	})
 
 	t.Run("runc sandbox class rejected fail-closed", func(t *testing.T) {
-		if _, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
+		if _, err := New(Config{
 			Client:       NewFakeSubstrateClient(),
 			ClusterProbe: healthyClusterProbe(),
 			SandboxClass: "runc",
@@ -365,7 +365,7 @@ func TestC06WorkerPoolMemoryPaddingNonRootAndTenantIsolation(t *testing.T) {
 	}
 
 	// Negative test: under-padded WorkerPoolMemoryBytes (equal to Actor memory — W0-P04 trap) rejected fail-closed.
-	if _, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
+	if _, err := New(Config{
 		Client:                NewFakeSubstrateClient(),
 		ClusterProbe:          healthyClusterProbe(),
 		ActorMemoryBytes:      2 * 1024 * 1024 * 1024,
@@ -375,7 +375,7 @@ func TestC06WorkerPoolMemoryPaddingNonRootAndTenantIsolation(t *testing.T) {
 	}
 
 	// Negative test: under-padded WorkerPoolMemoryPaddingBytes (< 256 MiB) rejected fail-closed.
-	if _, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
+	if _, err := New(Config{
 		Client:                       NewFakeSubstrateClient(),
 		ClusterProbe:                 healthyClusterProbe(),
 		WorkerPoolMemoryPaddingBytes: 64 * 1024 * 1024, // exactly 64 MiB — insufficient margin
@@ -497,12 +497,18 @@ func TestC04ZeroSharedSecretsInGoldenTemplatesNT09AndHardenedOpenClawConfig(t *t
 	if err := json.Unmarshal(act1.OpenClawConfigJSON, &cfgDoc); err != nil {
 		t.Fatalf("unmarshal OpenClaw config failed: %v", err)
 	}
-	// W2-P06 Revision 2 (ADR-015 / B3): token auth, no gateway.protocol.
+	// W2-P06 Revision 2 (ADR-015 / B3): pinned OpenClaw 2026.6.10 schema has no gateway.protocol and
+	// no device-ed25519 mode; auth is token mode with an env SecretRef (validated by ValidateRenderedJSON).
 	if cfgDoc.Gateway.Mode != "local" || cfgDoc.Gateway.Bind != "lan" {
 		t.Fatalf("unexpected gateway config: %+v", cfgDoc.Gateway)
 	}
 	if cfgDoc.Gateway.Auth.Mode != "token" {
 		t.Fatalf("expected gateway.auth.mode token, got %+v", cfgDoc.Gateway.Auth)
+	}
+	for _, bad := range []string{"allowInsecureAuth", "kc-gw-", "kc-cdp-"} {
+		if strings.Contains(string(act1.OpenClawConfigJSON), bad) {
+			t.Fatalf("rendered openclaw.json contains %q", bad)
+		}
 	}
 	if strings.Contains(string(act1.OpenClawConfigJSON), "dangerouslyDisableDeviceAuth") {
 		t.Fatal("dangerouslyDisableDeviceAuth must never appear in rendered openclaw.json")
@@ -602,55 +608,39 @@ func TestC03MemoryAndGoldenSnapshotRejectionWithExposeEnv(t *testing.T) {
 		t.Fatalf("C-03 failure must not mutate SubstrateClient, got calls: %+v", clientDefault.Calls())
 	}
 
-	// Explicitly requesting GoldenSnapshots=true with SNAPSHOT_FIDELITY_NONE also fails closed (C-03).
-	bGoldenOnly, _ := newTestBackend(t, healthyClusterProbe(), func(cfg *Config) {
-		cfg.PreferredSnapshotFidelity = SnapshotFidelityNone
-		cfg.GoldenSnapshots = boolPtr(true)
-	})
-	if _, err := bGoldenOnly.Ensure(ctx, unsafeIntent, backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
-		t.Fatalf("Ensure with expose:env and GoldenSnapshots=true returned %v, want ErrCapabilityUnsupported", err)
-	}
-
-	// Explicitly disabling memory AND golden snapshots permits opted-in expose:env under sandboxed
-	// isolation and marks CredentialsMediated=False + warning.
-	bNoSnap, clientNoSnap := newTestBackend(t, healthyClusterProbe(), func(cfg *Config) {
-		cfg.PreferredSnapshotFidelity = SnapshotFidelityNone
-		cfg.GoldenSnapshots = boolPtr(false)
-	})
-	st, err := bNoSnap.Ensure(ctx, unsafeIntent, backend.ApplyOptions{})
-	if err != nil {
-		t.Fatalf("Ensure with expose:env and snapshots disabled failed: %v", err)
-	}
-	if !st.Ready || st.State != backend.WorkloadStateRunning {
-		t.Fatalf("unexpected status: %+v", st)
-	}
-	ate := atespaceNameForRef(backend.WorkloadRefFromIntent(unsafeIntent))
-	tmpls, err := clientNoSnap.ListActorTemplates(ctx, ate)
-	if err != nil {
-		t.Fatalf("ListActorTemplates failed: %v", err)
-	}
-	if len(tmpls) != 1 {
-		t.Fatalf("expected 1 template, got %d", len(tmpls))
-	}
-	if tmpls[0].SnapshotConfig.PreferredFidelity != SnapshotFidelityNone || tmpls[0].SnapshotConfig.GoldenSnapshot {
-		t.Fatalf("expected snapshots disabled on template with expose:env, got %+v", tmpls[0].SnapshotConfig)
-	}
-	foundCredCond := false
-	for _, c := range st.Conditions {
-		if c.Type == status.ConditionCredentialsMediated &&
-			c.Status == metav1.ConditionFalse &&
-			c.Reason == status.ReasonUnsafeEnvCredentialsActive {
-			foundCredCond = true
+	// ADR-016.1 / F7: SNAPSHOT_FIDELITY_NONE is refused at construction, so env
+	// credentials have no "snapshots disabled" escape hatch on Kubernetes.
+	for _, golden := range []*bool{nil, boolPtr(true), boolPtr(false)} {
+		if _, err := New(Config{Client: NewFakeSubstrateClient(), ClusterProbe: healthyClusterProbe(),
+			PreferredSnapshotFidelity: SnapshotFidelityNone, GoldenSnapshots: golden}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+			t.Fatalf("New(SNAPSHOT_FIDELITY_NONE, golden=%v) returned %v, want ErrCapabilityUnsupported", golden, err)
 		}
 	}
-	if !foundCredCond {
-		t.Fatalf("expected CredentialsMediated=False (UnsafeEnvCredentialsActive) condition, got %+v", st.Conditions)
+	// Golden snapshots off, every wire-valid fidelity: expose:env is still a capability error.
+	for _, fid := range []SnapshotFidelity{"", SnapshotFidelityVolumes, SnapshotFidelityRootFS, SnapshotFidelityMemory} {
+		bNoGolden, cl := newTestBackend(t, healthyClusterProbe(), func(cfg *Config) {
+			cfg.PreferredSnapshotFidelity = fid
+			cfg.GoldenSnapshots = boolPtr(false)
+		})
+		if _, err := bNoGolden.Ensure(ctx, unsafeIntent, backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+			t.Fatalf("Ensure expose:env fidelity=%q golden=false returned %v, want ErrCapabilityUnsupported", fid, err)
+		}
+		if len(cl.Calls()) != 0 {
+			t.Fatalf("ADR-016.1 refusal must not reach the SubstrateClient, got %+v", cl.Calls())
+		}
+	}
+	caps, err := bDefault.Capabilities(ctx)
+	if err != nil {
+		t.Fatalf("Capabilities: %v", err)
+	}
+	if slices.Contains(caps.Credentials.SupportedExposeModes, intent.CredentialExposeEnv) || !caps.Storage.SupportsSnapshots {
+		t.Fatalf("Kubernetes capabilities must never advertise expose: env and must always snapshot: %+v", caps)
 	}
 
 	// Strict isolation MUST always reject expose:env even with snapshots disabled.
 	strictUnsafe := *unsafeIntent
 	strictUnsafe.Isolation.Level = intent.IsolationStrict
-	if _, err := bNoSnap.Ensure(ctx, &strictUnsafe, backend.ApplyOptions{}); !errors.Is(err, backend.ErrPolicyViolation) {
+	if _, err := bDefault.Ensure(ctx, &strictUnsafe, backend.ApplyOptions{}); !errors.Is(err, backend.ErrPolicyViolation) {
 		t.Fatalf("expose:env under strict isolation returned %v, want ErrPolicyViolation", err)
 	}
 }
@@ -681,7 +671,7 @@ func TestC10DigestPinningEnforcement(t *testing.T) {
 	for _, tc := range badImages {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
+			cfg := Config{
 				Client:       NewFakeSubstrateClient(),
 				ClusterProbe: healthyClusterProbe(),
 			}
@@ -971,19 +961,24 @@ func TestConformancePortableSuiteIntegration(t *testing.T) {
 	t.Run("FullPortableSuite_IdleSuspendDisabled", func(t *testing.T) {
 		rt, _ := newTestBackend(t, healthyClusterProbe(), func(cfg *Config) {
 			cfg.SupportsIdleSuspend = false
-			// Disable snapshots for the full portable suite so StatusRollup's opted-in
-			// expose:env subcase executes cleanly while preserving C-03 invariants.
-			cfg.PreferredSnapshotFidelity = SnapshotFidelityNone
-			cfg.GoldenSnapshots = boolPtr(false)
 		})
 		composite := &compositeConformanceBackend{
 			runtime: rt,
 			fake:    conformance.NewFakeBackend(intent.TargetKubernetes),
 		}
-		conformance.RunPortableSuite(t, conformance.SuiteConfig{
-			Backend: composite,
-			Target:  intent.TargetKubernetes,
-		})
+		// StatusRollup's expose:env subcase is a capability error on Kubernetes
+		// (ADR-016.1), so it is skipped here; every other portable case runs.
+		for _, tc := range conformance.PortableCases(conformance.SuiteConfig{Backend: composite, Target: intent.TargetKubernetes}) {
+			if tc.Name == "StatusRollup" {
+				continue
+			}
+			tc := tc
+			t.Run(tc.Name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				tc.Run(t, ctx, composite)
+			})
+		}
 	})
 
 	t.Run("LifecycleAndPreflight_IdleSuspendEnabled_MemorySnapshotsDefault", func(t *testing.T) {
@@ -1073,21 +1068,22 @@ func TestSecurityReviewRegressions(t *testing.T) {
 
 	t.Run("Finding2_C03EmptyFidelityEnumValidationAndIncompatibleFlag", func(t *testing.T) {
 		_, baseIntent := canonicalK8sIntent(t, "c03-regression", "prod", 1)
-		compiled, err := Compile(baseIntent, Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
-			PreferredSnapshotFidelity: SnapshotFidelityNone,
-			GoldenSnapshots:           boolPtr(false),
-		}, backend.ApplyOptions{})
+		compiled, err := Compile(baseIntent, Config{ModelGatewayEndpoint: testModelGatewayEndpoint, GoldenSnapshots: boolPtr(false)}, backend.ApplyOptions{})
 		if err != nil {
 			t.Fatalf("Compile base failed: %v", err)
 		}
+		if compiled.ActorTemplate.SnapshotConfig.PreferredFidelity != SnapshotFidelityMemory || compiled.ActorTemplate.SnapshotConfig.GoldenSnapshot {
+			t.Fatalf("golden=false must keep MEMORY runtime snapshots and disable golden only, got %+v", compiled.ActorTemplate.SnapshotConfig)
+		}
 
-		// Empty, unspecified, memory, rootfs, volumes, and golden=true must ALL fail closed when hasEnvCredentials=true.
+		// Every snapshot config fails closed when hasEnvCredentials=true (ADR-016.1).
 		badConfigs := []SnapshotConfig{
 			{PreferredFidelity: "", GoldenSnapshot: false},
 			{PreferredFidelity: SnapshotFidelityUnspecified, GoldenSnapshot: false},
 			{PreferredFidelity: SnapshotFidelityMemory, GoldenSnapshot: false},
 			{PreferredFidelity: SnapshotFidelityRootFS, GoldenSnapshot: false},
 			{PreferredFidelity: SnapshotFidelityVolumes, GoldenSnapshot: false},
+			{PreferredFidelity: SnapshotFidelityNone, GoldenSnapshot: false},
 			{PreferredFidelity: SnapshotFidelityNone, GoldenSnapshot: true},
 		}
 		for _, sc := range badConfigs {
@@ -1097,9 +1093,17 @@ func TestSecurityReviewRegressions(t *testing.T) {
 				t.Fatalf("ValidateActorTemplateSecurity(hasEnv=true, %+v) = %v, want ErrCapabilityUnsupported", sc, err)
 			}
 		}
+		// F7: NONE, empty and UNSPECIFIED never pass template validation, even without env credentials.
+		for _, f := range []SnapshotFidelity{SnapshotFidelityNone, "", SnapshotFidelityUnspecified} {
+			mut := compiled.ActorTemplate.Clone()
+			mut.SnapshotConfig = SnapshotConfig{PreferredFidelity: f}
+			if err := ValidateActorTemplateSecurity(mut, false); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+				t.Fatalf("ValidateActorTemplateSecurity(hasEnv=false, %q) = %v, want ErrCapabilityUnsupported", f, err)
+			}
+		}
 
 		// Unknown SnapshotFidelity enum value rejected fail-closed in New().
-		if _, err := New(Config{ModelGatewayEndpoint: testModelGatewayEndpoint,
+		if _, err := New(Config{
 			Client:                    NewFakeSubstrateClient(),
 			ClusterProbe:              healthyClusterProbe(),
 			PreferredSnapshotFidelity: SnapshotFidelity("SNAPSHOT_FIDELITY_BOGUS"),
@@ -1118,22 +1122,11 @@ func TestSecurityReviewRegressions(t *testing.T) {
 		if _, err := bMem.Ensure(ctx, inCompat, backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
 			t.Fatalf("IncompatibleWithMemorySnapshot under memory snapshots returned %v, want ErrCapabilityUnsupported", err)
 		}
-		bNoSnap, _ := newTestBackend(t, healthyClusterProbe(), func(cfg *Config) {
-			cfg.PreferredSnapshotFidelity = SnapshotFidelityNone
+		bNoGolden, _ := newTestBackend(t, healthyClusterProbe(), func(cfg *Config) {
 			cfg.GoldenSnapshots = boolPtr(false)
 		})
-		st, err := bNoSnap.Ensure(ctx, inCompat, backend.ApplyOptions{})
-		if err != nil {
-			t.Fatalf("IncompatibleWithMemorySnapshot with snapshots disabled failed: %v", err)
-		}
-		foundCond := false
-		for _, c := range st.Conditions {
-			if c.Type == status.ConditionCredentialsMediated && c.Status == metav1.ConditionFalse && c.Reason == status.ReasonUnsafeEnvCredentialsActive {
-				foundCond = true
-			}
-		}
-		if !foundCond {
-			t.Fatalf("expected CredentialsMediated=False for IncompatibleWithMemorySnapshot credential, got %+v", st.Conditions)
+		if _, err := bNoGolden.Ensure(ctx, inCompat, backend.ApplyOptions{}); !errors.Is(err, backend.ErrCapabilityUnsupported) {
+			t.Fatalf("IncompatibleWithMemorySnapshot with golden=false returned %v, want ErrCapabilityUnsupported (ADR-016.1)", err)
 		}
 	})
 

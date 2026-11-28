@@ -2,7 +2,7 @@
 id: "W4-P02"
 wave: 4
 title: "Agent Substrate RuntimeBackend"
-status: "complete"
+status: "review"
 priority: "critical"
 dependencies:
   - "W4-P01"
@@ -104,3 +104,80 @@ go test ./internal/backend/kubernetes/substrate/...
   - Per-actor runtime secret delivery mechanism (`TokenDeliveryModePerActorRuntime`) relies on `W4-P07` credential backend / runtime injection wiring on live clusters.
 - **Follow-up phase IDs**:
   - `W4-P04`, `W4-P05`, `W4-P06`, `W4-P07`, `W4-P10`
+
+## Revision 2 (W4-P10 blocker)
+
+Reopened by owner follow-up for W4-P10 live-gate blockers B1 (no live `SubstrateClient`) and F7 (ateapi v1.0.1 rejects `SNAPSHOT_FIDELITY_NONE`). Status: `review`.
+
+### A. ateapi stubs moved
+
+`internal/backend/kubernetes/network/internal/ateapiv1` moved to `internal/backend/kubernetes/internal/ateapiv1` so network and substrate can both import it. `ateapi.pb.go`, `ateapi_grpc.pb.go`, `ateapi.proto` and `LICENSE` are byte-identical (SHA-256 unchanged from W4-P06 Revision 6: `3763c179...59dd`, `6ec82ad4...c9545`, `ee882967...3f9e`, `cfc7749b...d30`). Only the importer note in `doc.go` changed (now `bc8cb588...6272`). Network changed import paths only (`ateapi_client.go`, `ateapi_client_test.go`, `ateapi_live_test.go`, `revision7_test.go`).
+
+No shared `ateapiconn` package: network would have had to change more than imports to adopt it. The TLS, bearer and unknown-field helpers are duplicated in `substrate/ateapi_client.go` (about 80 lines).
+
+### B. Live SubstrateClient (B1)
+
+`substrate/ateapi_client.go`: `GRPCSubstrateClient` implements `SubstrateClient`.
+
+- Transport: same rules as `network.GRPCEgressPolicyClient`. Explicit `RootCAs`, `ServerName` (`api.ate-system.svc`), TLS 1.2+, per-RPC bearer token that requires transport security, empty or CR/LF tokens never sent. There is no plaintext or insecure path. Missing config fails in the constructor with `ErrBackendUnavailable`.
+- Errors keep only the gRPC code (or Kubernetes reason). They use the same code mapping as network, under `ComponentRuntime`.
+- Every decoded response goes through a recursive unknown-field check (`Atespace`, `ActorTemplate`, `Actor`, `SuspendActorResponse`, `ResumeActorResponse`, `ListActorTemplatesResponse`).
+- Atespace: Get, then Create on NotFound. A pending delete is a conflict.
+- WorkerPool: `ate.dev/v1` CRD through a Kubernetes `dynamic.Interface` (ateapi has no WorkerPool). It creates the worker Namespace when missing, then creates or updates the pool. gVisor is the only sandbox class and the worker image must be digest pinned. `ResolvedSandboxClasses` comes only from `status.sandboxClasses` entries whose `Resolved` condition is `True`.
+- ActorTemplate: compiled to proto with fidelity VOLUMES/ROOTFS/MEMORY and `GOLDEN_SNAPSHOT_MODE_ENABLED/DISABLED`. The client refuses NONE, UNSPECIFIED, empty and unknown fidelities before any RPC. The client also refuses runc, tag-only images, root or `runAsNonRoot=false`, privilege escalation, missing `drop: [ALL]` and read-only mounts. Templates are immutable: if a same-name template exists with a different spec (`proto.Equal` on spec), the result is `ErrConflict`.
+- Actor: Create (or Get on AlreadyExists), Get, Suspend (default synchronous), Resume, Delete, and Update. Update runs only when the Actor is suspended, with `uid`/`version` preconditions, and the current and target template volumes must be identical. A read is refused when the Actor's template is in another atespace, when it has a `source_tag`, a name mismatch, no status or an unknown state. CRASHED maps to `Failed`; REVERTING maps to `Suspending`.
+- ateapi does not carry labels, annotations, generation, OpenClaw config or ingress auth. The client echoes those fields from the request and keeps them in a per-process side table. After a restart, GetActor rebuilds the template name, state, worker assignment and volumes from the server. `Backend.Ensure` then decides upgrades by template name alone, because that name already hashes generation, config SHA and SPIFFE IDs. This prevents a spurious suspend and update on restart.
+
+### C. F7 / ADR-016.1
+
+- `normalizeAndValidateConfig`: `PreferredSnapshotFidelity=SNAPSHOT_FIDELITY_NONE` now returns `ErrCapabilityUnsupported`. An empty fidelity always defaults to MEMORY. `GoldenSnapshots=false` only disables the golden snapshot.
+- `validateEnvCredentialSnapshotPolicy`: under strict isolation or without the opt-in, the result stays `ErrPolicyViolation`. Any other `expose: env` or `IncompatibleWithMemorySnapshot` credential now returns `ErrCapabilityUnsupported`, whatever the config.
+- `ValidateActorTemplateSecurity`: env credentials are always refused, and NONE, empty or UNSPECIFIED fidelity is refused even without env credentials.
+- `Compile` no longer downgrades fidelity to NONE.
+- `Capabilities`: `SupportedExposeModes` is `[mediated, gateway]` and `SupportsSnapshots` is always true.
+
+### Findings map
+
+| # | Finding | Fix | Test |
+|---|---------|-----|------|
+| B1 | No live `SubstrateClient` | `GRPCSubstrateClient` (gRPC + dynamic WorkerPool) | `TestW4P02Rev2_GRPCSubstrateClientRoundTrip`, `TestW4P02Rev2_BackendOverGRPCClientAndRestart`, `TestW4P02Rev2_GRPCSubstrateClientConstructionFailsClosed`, `TestW4P02Rev2_GRPCSubstrateClientTransportAndAuthFailClosed` (untrusted CA, server-name mismatch, wrong, empty and CR/LF token, token-source error), `TestW4P02Rev2_GRPCSubstrateClientErrorsOmitServerMessages`, `TestW4P02Rev2_GRPCSubstrateClientUnknownFieldsRejectedAtAnyDepth` (7 paths), `TestW4P02Rev2_GRPCSubstrateClientRefusesUnsafeOrForeignSpecs` (immutable conflict, security context, runc, foreign Actor, volume changes), `TestW4P02Rev2_LiveKindSubstrateReadOnly` |
+| F7 | NONE compiled onto the wire | Client refuses NONE/UNSPECIFIED before any RPC; config and template validation refuse NONE | `TestW4P02Rev2_F7FidelityNoneNeverOnTheWire` (0 template RPCs), `TestC03MemoryAndGoldenSnapshotRejectionWithExposeEnv`, `TestSecurityReviewRegressions/Finding2_*` |
+| ADR-016.1 | `expose: env` is a capability error on Kubernetes | See C | `TestC03MemoryAndGoldenSnapshotRejectionWithExposeEnv` (NONE refused for every golden value, env refused for every valid fidelity with golden off and makes 0 client calls; capabilities never list env), `Finding2_*` (IncompatibleWithMemorySnapshot refused) |
+
+The portable conformance run (`TestConformancePortableSuiteIntegration/FullPortableSuite_IdleSuspendDisabled`) now uses the default MEMORY config and skips only `StatusRollup`, whose `expose: env` subcase is the ADR-016.1 capability error.
+
+### Commands (Revision 2)
+
+- `go build ./...`: PASS
+- `go vet` on `./internal/backend/kubernetes/substrate/... ./internal/backend/kubernetes/network/... ./internal/backend/kubernetes/internal/...`: PASS
+- `go test -race -count=1` on the same trees: network PASS. Substrate: every test passes except `TestC04ZeroSharedSecretsInGoldenTemplatesNT09AndHardenedOpenClawConfig`. That test asserts gateway `Protocol=4` and auth `device-ed25519`, but the renderer currently emits `Auth.Mode=token`, `Protocol=0`. The cause is the in-progress edit of `internal/openclaw` by another agent, not this revision.
+- `go test ./internal/conformance/...`: PASS
+- Live, read-only (`kind-substrate`, port-forward `deploy/ate-api-server 18443:443`, `servicedns.podcert.ate.dev:identity:primary-bundle`, `ate-client` token with audience `api.ate-system.svc`): `KUBECLAW_LIVE_KIND=1 ... go test -run TestW4P02Rev2_LiveKindSubstrateReadOnly`: PASS (`atespaces=0 readableActors=0`). TLS and auth succeeded. No objects were written; the TokenRequest was the only write.
+
+### Residual risks (Revision 2)
+
+- ateapi v1.0.1 `SecurityContext` carries capabilities only. `runAsUser/runAsGroup 1000`, `readOnlyRootFilesystem` and `allowPrivilegeEscalation=false` cannot be sent. Non-root rests on the digest-pinned image `USER` (uid 1000, observed live in W4-P10) plus gVisor, and the read-only root filesystem is not enforced. This is the same upstream gap as ADR-016 item 2.
+- The OpenClaw config (`OpenClawConfigJSON`) and the per-actor auth ID are not delivered by ateapi. They need a runtime delivery path (W4-P07 or W4-P10 wiring).
+- `VolumeKindExternal` maps to `ExternalVolumeSource` with `storage_class_name = CSIDriverConfigName`, which is behind the `ExternalVolumes` preview gate on the server. Use `VolumeKindDurableDir` on kind-substrate.
+- Template immutability uses `proto.Equal` on the spec. If the server defaults fields KubeClaw leaves unset, an existing same-name template reads as a conflict (fails closed). The live write path has not been run yet.
+- The in-process side table is lost on restart. Generation and config SHA are then unknown until the next UpdateActor, and status `ObservedGeneration` reads 0 until then.
+- `test/e2e/production` `TestComposedFidelityAlignment` still expects `empty fidelity + golden=false -> NONE, env accepted`. W4-P10 must update it to ADR-016.1. Other composer failures come from the `internal/openclaw` model-gateway requirement.
+
+## Orchestrator note (2026-11-27)
+
+`TestC04ZeroSharedSecretsInGoldenTemplatesNT09AndHardenedOpenClawConfig` updated for W2-P06 Revision 2 (ADR-015 / B3): expects `gateway.auth.mode: token` (no `protocol`, no `device-ed25519`) and forbids `allowInsecureAuth`, `kc-gw-`, `kc-cdp-` in rendered openclaw.json. Carry to W4-P05/W4-P10: production openclaw.json no longer carries `brokerAuth`; the production broker needs the ADR-015 capability-URL scheme.
+
+## Revision 3 (review fixes)
+
+| # | Finding | Fix | Test |
+|---|---------|-----|------|
+| 3 | `UpdateActor` trusted the target template and remembered an unvalidated response | `validateLiveTemplate` re-checks the target (gvisor selector, modelled fidelity, drop ALL with no added capabilities, digest-pinned image, allowlisted non-secret env, modelled volumes) before the RPC. The response goes through `actorFromProto` and must keep the same UID before `remember()`. | `TestW4P02Rev3_UpdateActorRevalidatesTargetTemplate`, `TestW4P02Rev3_UpdateActorValidatesResponseBeforeRemember` |
+| 4 | No env-name allowlist in `actorTemplateToProto` | Closed allowlist `OPENCLAW_GATEWAY_MODE`, `OPENCLAW_GATEWAY_BIND`, `OPENCLAW_CONFIG_PATH`, plus the existing secret-name and secret-value checks. | `TestW4P02Rev3_TemplateEnvAllowlist` |
+| 5 | ADR-016.4: config path on the snapshotted state mount; stale `OPENCLAW_GATEWAY_PROTOCOL` | ateapi v1.0.1 has no tmpfs volume kind, so `DeliveryDir=/dev/shm/kubeclaw` (runtime default tmpfs) with `DeliveryOpenClawConfigPath` and `DeliveryAuthIDPath` constants. `OPENCLAW_CONFIG_PATH` points there; `OPENCLAW_GATEWAY_PROTOCOL` removed. The delivery agent contract is documented on `DeliveryDir` in `constants.go`. | `TestW4P02Rev3_ConfigPathIsInMemoryDelivery` |
+| 6c | Bearer token accepted spaces | Rejects CR, LF, tab and space, same as storage. | `TestW4P02Rev3_BearerTokenRejectsWhitespace` |
+
+Delivery agent contract (ADR-016.4): the OpenClaw image creates `/dev/shm/kubeclaw` mode 0700; before Gateway start and after every resume or restore it fetches `openclaw.json` and the auth ID from the KubeClaw delivery endpoint via `atenet-egress`, authenticated by the Actor SPIFFE identity (system_info), and writes them mode 0600 by atomic rename; it never copies them to a durable path and refuses to start the Gateway on fetch failure.
+
+Residual risk: with `SNAPSHOT_FIDELITY_MEMORY`, tmpfs pages are part of the memory image. The refetch on restore keeps content fresh but does not keep it out of the snapshot. Closing that needs a tmpfs volume kind upstream or a pre-suspend wipe hook.
+
+Verification: `go build`, `go vet`, `go test -race -count=1` on `./internal/backend/kubernetes/substrate/...` pass; `go test ./internal/conformance/...` and `go build ./...` pass.

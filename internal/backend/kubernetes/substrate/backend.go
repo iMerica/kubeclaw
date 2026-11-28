@@ -70,12 +70,12 @@ type Config struct {
 	WorkerPoolMemoryPaddingBytes int64
 
 	// PreferredSnapshotFidelity configures ActorTemplate snapshot fidelity.
-	// Defaults to SnapshotFidelityMemory (unless GoldenSnapshots is explicitly false
-	// and PreferredSnapshotFidelity is SnapshotFidelityNone).
+	// Defaults to SnapshotFidelityMemory. SnapshotFidelityNone is rejected with
+	// ErrCapabilityUnsupported (ateapi v1.0.1 has no NONE level, ADR-016.1).
 	PreferredSnapshotFidelity SnapshotFidelity
 
-	// GoldenSnapshots toggles golden ActorTemplate snapshots. Defaults to true unless
-	// PreferredSnapshotFidelity is explicitly SnapshotFidelityNone.
+	// GoldenSnapshots toggles golden ActorTemplate snapshots (GOLDEN_SNAPSHOT_MODE).
+	// Defaults to true. False never disables runtime snapshots (ADR-016.1).
 	GoldenSnapshots *bool
 
 	// SupportsIdleSuspend enables explicit Suspend/Resume using DURABILITY_MODE_SYNCHRONOUS.
@@ -258,11 +258,9 @@ func normalizeAndValidateConfig(cfg Config) (Config, error) {
 	}
 
 	if out.PreferredSnapshotFidelity == "" || out.PreferredSnapshotFidelity == SnapshotFidelityUnspecified {
-		if out.GoldenSnapshots != nil && !*out.GoldenSnapshots {
-			out.PreferredSnapshotFidelity = SnapshotFidelityNone
-		} else {
-			out.PreferredSnapshotFidelity = SnapshotFidelityMemory
-		}
+		// ADR-016.1: production always snapshots; GoldenSnapshots=false only
+		// disables the golden template snapshot, never runtime snapshots.
+		out.PreferredSnapshotFidelity = SnapshotFidelityMemory
 	}
 	if err := validateSnapshotFidelity(out.PreferredSnapshotFidelity, false); err != nil {
 		return Config{}, err
@@ -347,17 +345,10 @@ func (b *Backend) Capabilities(ctx context.Context) (backend.Capabilities, error
 		caps.Storage.DurabilityTier = v1alpha1.DurabilityTierExternalStorage
 	}
 
-	if !snapshotsEnabled {
-		caps.Credentials.SupportedExposeModes = []intent.CredentialExposeMode{
-			intent.CredentialExposeMediated,
-			intent.CredentialExposeGateway,
-			intent.CredentialExposeEnv,
-		}
-	} else {
-		caps.Credentials.SupportedExposeModes = []intent.CredentialExposeMode{
-			intent.CredentialExposeMediated,
-			intent.CredentialExposeGateway,
-		}
+	// ADR-016.1: expose: env is never advertised on the Kubernetes target.
+	caps.Credentials.SupportedExposeModes = []intent.CredentialExposeMode{
+		intent.CredentialExposeMediated,
+		intent.CredentialExposeGateway,
 	}
 
 	caps.Scale.SupportsIdleSuspend = b.cfg.SupportsIdleSuspend
@@ -365,8 +356,10 @@ func (b *Backend) Capabilities(ctx context.Context) (backend.Capabilities, error
 	return caps, nil
 }
 
+// snapshotsEnabled is always true on Kubernetes (ADR-016.1): normalized config
+// never carries SNAPSHOT_FIDELITY_NONE.
 func (b *Backend) snapshotsEnabled() bool {
-	return b.cfg.PreferredSnapshotFidelity != SnapshotFidelityNone || b.cfg.goldenSnapshotsEnabled()
+	return b.cfg.PreferredSnapshotFidelity != SnapshotFidelityNone
 }
 
 // Ensure reconciles an isolated OpenClaw runtime on Agent Substrate v1.0.1.
@@ -424,10 +417,15 @@ func (b *Backend) Ensure(ctx context.Context, desired *intent.OpenClawIntent, op
 
 	switch {
 	case getErr == nil:
+		// The template revision name hashes generation, config SHA and SPIFFE
+		// IDs. A live client that restarted cannot recover those KubeClaw-only
+		// fields from ateapi (zero generation and empty SHA), so the template
+		// name alone decides for such an Actor.
+		metadataUnknown := existing.Generation == 0 && existing.OpenClawConfigSHA256 == ""
 		needsUpgrade := existing.TemplateName != compiled.Actor.TemplateName ||
-			existing.Generation != compiled.Actor.Generation ||
-			existing.OpenClawConfigSHA256 != compiled.Actor.OpenClawConfigSHA256 ||
-			!slices.Equal(existing.IngressAllowedSPIFFEIDs, compiled.Actor.IngressAllowedSPIFFEIDs) ||
+			(!metadataUnknown && (existing.Generation != compiled.Actor.Generation ||
+				existing.OpenClawConfigSHA256 != compiled.Actor.OpenClawConfigSHA256 ||
+				!slices.Equal(existing.IngressAllowedSPIFFEIDs, compiled.Actor.IngressAllowedSPIFFEIDs))) ||
 			opts.ForceReconcile
 
 		activeActor = existing
