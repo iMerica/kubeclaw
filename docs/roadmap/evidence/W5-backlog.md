@@ -8,3 +8,9 @@
 ## W5-P05 review (2026-11-28, PASS)
 - `tokenRe`/`keyRe` accept 64-char mixed-case strings; an unprefixed raw secret (40-char hex, AWS secret without `/`/`+`) in `Model.Model` or `SecretKey` would pass. Consider shorter caps or an allowlist for `Model.Model`.
 - Payload pointers are shared with the sink after validation; copy before handing to a future async sink.
+
+## W5-P03/P04 implementation
+- Reject two mediated credentials whose hosts overlap (ambiguous injection on one destination); not added to avoid breaking existing specs without review.
+- Consider rejecting mediated credential hosts that cover a gateway-mediated model provider upstream (credential path as C-02 side door).
+- `model.Authorize` could take per-provider model allowlists if the API ever gains them.
+- Deduplicate `policy.GatewayMediated`/`ActiveUpstreams` with `model.NormalizedModel` helpers once internal/intent carries the normalized model.

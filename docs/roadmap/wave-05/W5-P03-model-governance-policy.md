@@ -2,7 +2,7 @@
 id: "W5-P03"
 wave: 5
 title: "Model governance policy"
-status: "pending"
+status: "review"
 priority: "high"
 dependencies:
   - "W5-P01"
@@ -84,3 +84,28 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+Changed files:
+- internal/policy/model/authorize.go (new)
+- internal/policy/model/authorize_test.go (new)
+- internal/policy/model/model.go (C-02 strengthened)
+
+Upstream versions: none (pure Go, no new deps).
+
+Exported API: `Route` (`RouteGateway`, `RouteDirect`), `Reason` tokens (`allowed`, `unsafe-direct-egress`, `invalid-request`, `provider-not-allowed`, `model-not-allowed`, `direct-provider-bypass`, `unknown-route`), `Decision{Allowed, Reason, Warn}`, `Authorize(NormalizedModel, provider, model string, Route) Decision`, `AuthorizeAudited(audit.Sink, audit.Workload, target string, NormalizedModel, provider, model string, Route) (Decision, error)`, `NormalizedModel.GatewayMediated()`, `NormalizedModel.AllowedProviders()`.
+
+Commands:
+- `go vet ./...`: clean.
+- `go test ./internal/... ./test/conformance/...`: all ok.
+
+Decisions:
+- Allowed providers = primary + fallbacks + providers named by gateway-exposed credentials (no API field for an explicit provider list; API frozen).
+- Allowed models = `allowedModels` when set; otherwise only configured primary/fallback (provider, model) pairs. No implicit "any model"; "*" is literal.
+- Direct route while gateway-mediated denies with `direct-provider-bypass` on every backend (ADR-021.3). The unsafe hatch allows with `Warn=true`; `AuthorizeAudited` emits a `policy.escape_hatch` warn event. The hatch never widens provider/model allowlists.
+- Strengthened `ValidateModel` C-02: providers named by gateway-exposed credentials are now included in active upstreams (parity with `policy.ActiveUpstreams`). Bypass tests cover exact, wildcard, uppercase/trailing dot, fallback, Vertex, custom baseURL and gateway-credential providers.
+
+Risks: `AuthorizeAudited` returns an audit error for model names outside the audit `tokenRe` grammar; the verdict is unaffected.
+
+Follow-ups: W5-P06 (negative suite should call `model.Authorize`), W5-P07 (parity), runtime wiring in the model gateway/CLI (not owned here).

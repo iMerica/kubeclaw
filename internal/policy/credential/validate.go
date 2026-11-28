@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
+	"github.com/iMerica/kubeclaw/internal/policy/match"
 )
 
 var (
@@ -531,19 +532,9 @@ func isValidAllowRuleHost(host string) bool {
 	return validateHostPattern("rule.host", host) == nil
 }
 
-// ruleHostCovers reports whether a validated network.allow rule host covers a validated credential host.
-// Bare "*" is never accepted. A single-label wildcard "*.example.com" covers "*.example.com"
-// and single-label subdomains "api.example.com", but not the apex "example.com" or nested "a.b.example.com".
+// ruleHostCovers reports whether a validated network.allow rule host covers a
+// validated credential host. It delegates to the shared matcher (match.Rule):
+// a wildcard credential host is covered only by an identical rule.
 func ruleHostCovers(ruleHost, credHost string) bool {
-	if ruleHost == credHost {
-		return true
-	}
-	if strings.HasPrefix(ruleHost, "*.") && !strings.HasPrefix(credHost, "*.") {
-		suffix := strings.TrimPrefix(ruleHost, "*") // ".example.com"
-		if strings.HasSuffix(credHost, suffix) {
-			left := strings.TrimSuffix(credHost, suffix)
-			return left != "" && !strings.Contains(left, ".")
-		}
-	}
-	return false
+	return match.Rule(credHost, ruleHost)
 }

@@ -190,6 +190,13 @@ func ValidateModelWithIsolation(
 
 	if (gwPolicy.Required || len(gatewayCreds) > 0) && !gwPolicy.UnsafeAllowDirectEgress {
 		upstreams := collectActiveUpstreams(provider, fallbacks, customHost)
+		// Providers named by gateway-exposed credentials are active too
+		// (parity with policy.ActiveUpstreams).
+		for _, name := range gatewayCreds {
+			if u, ok := UpstreamFor(name, customHost); ok && !hasUpstream(upstreams, u.Provider) {
+				upstreams = append(upstreams, u)
+			}
+		}
 		for _, rule := range network.Allow {
 			for _, upstream := range upstreams {
 				if upstream.CoveredBy(rule.Host) {
@@ -445,4 +452,13 @@ func collectActiveUpstreams(
 		addProvider(fb.Provider)
 	}
 	return targets
+}
+
+func hasUpstream(us []Upstream, provider string) bool {
+	for _, u := range us {
+		if u.Provider == provider {
+			return true
+		}
+	}
+	return false
 }

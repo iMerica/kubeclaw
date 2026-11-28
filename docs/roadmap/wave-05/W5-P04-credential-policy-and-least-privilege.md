@@ -2,7 +2,7 @@
 id: "W5-P04"
 wave: 5
 title: "Credential policy and least privilege"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W5-P01"
@@ -86,3 +86,28 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+Changed files:
+- internal/policy/credential/authorize.go (new)
+- internal/policy/credential/authorize_test.go (new)
+- internal/policy/credential/validate.go (`ruleHostCovers` now delegates to `match.Rule`)
+
+Upstream versions: none.
+
+Exported API: `Reason` tokens (`allowed`, `invalid-target`, `unknown-binding`, `not-mediated`, `host-not-bound`, `protocol-not-http`, `outside-egress-scope`, `model-gateway-only`), `Decision{Allowed, Reason, Rule}`, `GatewayDestination` (= "model-gateway"), `Authorize(creds []NormalizedCredential, allow []v1alpha1.NetworkAllowRule, binding, host string, port int32, protocol string) Decision`, `AuthorizeAudited(audit.Sink, audit.Workload, target string, creds, allow, binding, host, port, protocol) (Decision, error)`.
+
+Commands:
+- `go vet ./...`: clean.
+- `go test ./internal/... ./test/conformance/...`: all ok.
+
+Decisions:
+- Signature takes the allow rules as an extra argument so the egress-scope check is enforced at decision time too (defense in depth against a tampered normalized credential), on exact host/port/protocol with defaults https/443, http/80.
+- Default deny. Allow only: mediated + http/https + host matched by a declared credential host (`match.Rule`) + covered by an allow rule; or gateway-exposed + `GatewayDestination`. env-exposed always denies.
+- Validation already rejected tls-only coverage, non-header injection (query/body -> CapabilityError), bare/multi-label/TLD wildcards, IP/CIDR, env without `unsafeAllowEnv`, env under strict, and credential hosts not covered by an http/https allow rule. The duplicated host matcher was replaced by the shared `match.Rule` (identical semantics; a wildcard credential host is covered only by an identical rule). Added test asserting credential hosts broader than allow are rejected.
+- `AuthorizeAudited` skips events for invalid targets and unknown bindings (unvalidated identifiers); never records values.
+
+Risks: no runtime caller yet; mediation proxies must call `Authorize` per request to get the guarantee.
+
+Follow-ups: W5-P06, W5-P07, backend mediation wiring.
