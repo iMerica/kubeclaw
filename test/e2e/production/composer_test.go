@@ -210,7 +210,7 @@ func TestComposedSingleWriterAndNaming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Up: %v (steps %v)", err, r.Steps)
 	}
-	want := []string{"preflight", "storage", "credential", "network", "model-gateway", "runtime"}
+	want := []string{"preflight", "runtime-prepare", "storage", "credential", "network", "model-gateway", "runtime"}
 	if strings.Join(r.Steps, ",") != strings.Join(want, ",") {
 		t.Fatalf("steps %v, want %v", r.Steps, want)
 	}

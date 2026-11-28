@@ -967,3 +967,35 @@ func (b *Backend) ensureResolvedWorkerPool(ctx context.Context, spec WorkerPool)
 		}
 	}
 }
+
+// Prepare creates the workload's Atespace and gvisor-resolved WorkerPool (and so its worker
+// Namespace) without creating any Actor. Composed stacks call it before the network backend,
+// which writes the CNI NetworkPolicy into the worker Namespace and the EgressPolicy into the
+// Atespace; no workload runs until Ensure, after policy is in place. It is idempotent and
+// fails closed on preflight like Ensure.
+func (b *Backend) Prepare(ctx context.Context, desired *intent.OpenClawIntent, opts backend.ApplyOptions) error {
+	pfRes, pfErr := b.Preflight(ctx)
+	if pfErr != nil || !pfRes.Ready {
+		if pfErr == nil {
+			pfErr = backend.NewError(intent.TargetKubernetes, backend.ComponentPreflight, backend.ErrorCodeCapabilityUnsupported,
+				"cluster failed required security prerequisites (fail-closed, no runc fallback)",
+				"remediate failed preflight checks before deploying", nil)
+		}
+		return pfErr
+	}
+	compiled, err := Compile(desired, b.cfg, opts)
+	if err != nil {
+		return err
+	}
+	if opts.DryRun {
+		return nil
+	}
+	if b.client == nil {
+		return backend.NewError(intent.TargetKubernetes, backend.ComponentRuntime, backend.ErrorCodeBackendUnavailable,
+			"substrate client is not configured", "configure Config.Client before reconciling workloads", nil)
+	}
+	if _, err := b.client.EnsureAtespace(ctx, compiled.Atespace); err != nil {
+		return err
+	}
+	return b.ensureResolvedWorkerPool(ctx, compiled.WorkerPool)
+}

@@ -199,7 +199,7 @@ type UpResult struct {
 	PreflightErr error
 }
 
-// Up runs preflight, storage, credential (publishes the contribution), network (single
+// Up runs preflight, runtime prepare (Atespace + WorkerPool, no Actor), storage, credential (publishes the contribution), network (single
 // EgressPolicy writer, merges the contribution), model gateway, then runtime. Every outcome is
 // emitted through telemetry.NewEmitter.
 func (s *Stack) Up(ctx context.Context, desired *intent.OpenClawIntent, opts backend.ApplyOptions) (UpResult, error) {
@@ -230,6 +230,13 @@ func (s *Stack) Up(ctx context.Context, desired *intent.OpenClawIntent, opts bac
 		_ = em.EmitSandboxVerification(ctx, true, "runsc", "gvisor SandboxConfig verified")
 	}
 
+	if !s.skipRuntime {
+		// Atespace and worker Namespace must exist before network writes policy into them.
+		step("runtime-prepare")
+		if err = s.Runtime.Prepare(ctx, desired, opts); err != nil {
+			return r, fmt.Errorf("runtime prepare: %w", err)
+		}
+	}
 	step("storage")
 	if r.Storage, err = s.Storage.EnsureStorage(ctx, desired, opts); err != nil {
 		return r, fmt.Errorf("storage: %w", err)
