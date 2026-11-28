@@ -104,6 +104,12 @@ func (b *Backend) ProbeNetworkCapabilities(ctx context.Context) (backend.Network
 	return b.NetworkCapabilities(), err
 }
 
+// Limitations lists local enforcement gaps not expressible in backend.NetworkCapabilities
+// (ADR-015). Doctor and capability output should surface these verbatim.
+func (b *Backend) Limitations() []string {
+	return []string{DNSRebindingLimitation}
+}
+
 // ParityBoundary returns a structured description of sbx's active HTTP/HTTPS
 // inspection posture versus production Agent Substrate (atenet-egress) (C-09).
 func (b *Backend) ParityBoundary() ParityBoundary {
@@ -118,6 +124,7 @@ func (b *Backend) ParityBoundary() ParityBoundary {
 				"http/https allow rules emit --method ANY --path /** so sbx terminates TLS (Docker Sandboxes Proxy CA) and enforces inner HTTP Host headers.",
 				"Transparent (--noproxy '*') clients are blocked by sbx under L7 rules (W0-P03 §3).",
 				"protocol: tls rules remain opaque passthrough (SNI/IP only; no inner Host inspection).",
+				DNSRebindingLimitation,
 			},
 		}
 	}
@@ -131,6 +138,7 @@ func (b *Backend) ParityBoundary() ParityBoundary {
 			"Plain http/https allow rules use sbx forward-bypass (SNI/IP check only; TLS is not decrypted unless a custom secret is bound to the host).",
 			"Inner HTTP Host headers on non-MITM TLS tunnels, cleartext :80 keep-alive/CONNECT tunnels, and shared-IP unnamed-host connections are not inspected by sbx (W0-P03 §4).",
 			"Set Config.HTTPSInspection=HTTPSInspectionL7MITM for strict inner-Host parity with production atenet-egress.",
+			DNSRebindingLimitation,
 		},
 	}
 }
@@ -188,7 +196,13 @@ func (b *Backend) ApplyPolicy(ctx context.Context, desired *intent.OpenClawInten
 		}, err
 	}
 
+	// ADR-015 DNS-rebinding posture. Dry-run never resolves; it reports what would be checked.
 	if opts.DryRun {
+		warnings := slices.Clone(compiled.warnings)
+		if len(compiled.resolveNames) > 0 {
+			warnings = append(warnings, fmt.Sprintf("dry-run: DNS-rebinding check not performed; apply would resolve on the host: %s", strings.Join(compiled.resolveNames, ", ")))
+		}
+		warnings = append(warnings, DNSRebindingLimitation)
 		return backend.PolicyStatus{
 			Ref:                 ref,
 			Enforced:            true,
@@ -198,9 +212,21 @@ func (b *Backend) ApplyPolicy(ctx context.Context, desired *intent.OpenClawInten
 			Converged:           true,
 			ObservedGeneration:  desired.Generation,
 			Message:             fmt.Sprintf("dry-run: compiled %d sandbox-scoped sbx network rule(s) for %q", len(compiled.rules), compiled.sandboxName),
-			Warnings:            slices.Clone(compiled.warnings),
+			Warnings:            warnings,
 		}, nil
 	}
+
+	if err := b.checkDNSRebinding(ctx, compiled.resolveNames); err != nil {
+		return backend.PolicyStatus{
+			Ref:                 ref,
+			Enforced:            false,
+			DefaultDenyVerified: true,
+			Converged:           false,
+			ObservedGeneration:  desired.Generation,
+			Message:             err.Error(),
+		}, err
+	}
+	compiled.warnings = append(compiled.warnings, DNSRebindingLimitation)
 
 	// Inspect current sandbox-scoped rules for deterministic diff and revocation pruning (C-09).
 	// When the sandbox has not yet been created or has no scoped rules, ErrNotFound means empty.
@@ -373,18 +399,18 @@ func (b *Backend) VerifyEnforcement(ctx context.Context, ref backend.WorkloadRef
 
 	if !hasTracked {
 		return backend.PolicyStatus{
-				Ref:                 ref,
-				Enforced:            false,
-				DefaultDenyVerified: true,
-				Converged:           false,
-			}, backend.NewError(
-				intent.TargetLocal,
-				backend.ComponentNetworkPolicy,
-				backend.ErrorCodeNotFound,
-				fmt.Sprintf("network policy for %q has not been applied", ref.Key()),
-				"apply network policy with ApplyPolicy before verifying enforcement",
-				backend.ErrNotFound,
-			)
+			Ref:                 ref,
+			Enforced:            false,
+			DefaultDenyVerified: true,
+			Converged:           false,
+		}, backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodeNotFound,
+			fmt.Sprintf("network policy for %q has not been applied", ref.Key()),
+			"apply network policy with ApplyPolicy before verifying enforcement",
+			backend.ErrNotFound,
+		)
 	}
 
 	observed, err := b.listSandboxRules(ctx, sandboxName)
@@ -437,23 +463,23 @@ func (b *Backend) VerifyEnforcement(ctx context.Context, ref backend.WorkloadRef
 		}
 		msg := fmt.Sprintf("sandbox %q network policy drift detected (%s)", sandboxName, strings.Join(parts, "; "))
 		return backend.PolicyStatus{
-				Ref:                 ref,
-				Enforced:            false,
-				DefaultDenyVerified: true,
-				AllowedRuleCount:    tracked.allowedRuleCount,
-				DeniedRuleCount:     tracked.deniedRuleCount,
-				Converged:           false,
-				ObservedGeneration:  tracked.generation,
-				Message:             msg,
-				Warnings:            slices.Clone(tracked.warnings),
-			}, backend.NewError(
-				intent.TargetLocal,
-				backend.ComponentNetworkPolicy,
-				backend.ErrorCodePolicyViolation,
-				msg,
-				"re-run ApplyPolicy to reconcile and prune drifted sbx rules",
-				backend.ErrPolicyViolation,
-			)
+			Ref:                 ref,
+			Enforced:            false,
+			DefaultDenyVerified: true,
+			AllowedRuleCount:    tracked.allowedRuleCount,
+			DeniedRuleCount:     tracked.deniedRuleCount,
+			Converged:           false,
+			ObservedGeneration:  tracked.generation,
+			Message:             msg,
+			Warnings:            slices.Clone(tracked.warnings),
+		}, backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodePolicyViolation,
+			msg,
+			"re-run ApplyPolicy to reconcile and prune drifted sbx rules",
+			backend.ErrPolicyViolation,
+		)
 	}
 
 	return backend.PolicyStatus{

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
@@ -183,6 +184,18 @@ func ValidateCIDR(field, raw string) (string, error) {
 			)
 		}
 	}
+	for _, blocked := range privateCIDRPrefixes {
+		if blocked.Overlaps(masked) {
+			return "", backend.NewError(
+				intent.TargetLocal,
+				backend.ComponentNetworkPolicy,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("%s: CIDR %q overlaps forbidden private/host-gateway range %s (ADR-015)", field, raw, blocked),
+				"remove RFC1918 (10/8, 172.16/12, 192.168/16) and Docker Desktop host-gateway (192.168.65.0/24) CIDRs",
+				backend.ErrPolicyViolation,
+			)
+		}
+	}
 	if addr := masked.Addr(); addr.Is4In6() && masked.Bits() >= 96 {
 		unmapped := netip.PrefixFrom(addr.Unmap(), masked.Bits()-96).Masked()
 		for _, blocked := range blockedCIDRPrefixes {
@@ -354,6 +367,7 @@ func (b *Backend) validateAndCompile(desired *intent.OpenClawIntent) (compiledPo
 	seenAllowResources := make(map[string]struct{})
 	hasHTTPOrHTTPS := false
 	hasTLS := false
+	var resolveNames []string
 
 	for i, raw := range desired.Network.Allow {
 		field := fmt.Sprintf("spec.network.allow[%d]", i)
@@ -364,6 +378,17 @@ func (b *Backend) validateAndCompile(desired *intent.OpenClawIntent) (compiledPo
 		if err != nil {
 			return compiledPolicy{}, err
 		}
+		if isHostAliasDomain(host) {
+			return compiledPolicy{}, backend.NewError(
+				intent.TargetLocal,
+				backend.ComponentNetworkPolicy,
+				backend.ErrorCodePolicyViolation,
+				fmt.Sprintf("%s: host %q reaches the sandbox host; host ports are never user-allowable", field, host),
+				"remove the rule; the browser broker allow rule is derived from the tools manager",
+				backend.ErrPolicyViolation,
+			)
+		}
+		resolveNames = append(resolveNames, rebindingCheckName(host))
 		resource := formatExplicitHostPort(host, port)
 		logicalKey := fmt.Sprintf("%s|%d|%s", host, port, proto)
 		seenAllowLogical[logicalKey] = struct{}{}
@@ -424,6 +449,24 @@ func (b *Backend) validateAndCompile(desired *intent.OpenClawIntent) (compiledPo
 			key.Path = "/**"
 		}
 		ruleMap[key] = sbxRuleSpec{Key: key, Protocol: proto}
+	}
+
+	// Browser broker: one exact host-side allow rule, only when tools.browser is on.
+	// With no source configured, no rule is emitted (the broker stays denied) and a warning is
+	// reported; a configured source that errors or returns an invalid endpoint fails closed.
+	brokerRules := 0
+	var brokerWarning string
+	if desired.Tools.Browser {
+		if b.cfg.BrowserBrokerEndpointFunc == nil {
+			brokerWarning = "tools.browser is enabled but no browser broker endpoint source is configured; host broker egress stays denied"
+		} else {
+			key, err := b.compileBrokerRule(backend.WorkloadRefFromIntent(desired))
+			if err != nil {
+				return compiledPolicy{}, err
+			}
+			ruleMap[key] = sbxRuleSpec{Key: key, Protocol: "http"}
+			brokerRules = 1
+		}
 	}
 
 	// Ensure every opted-in HTTP constraint matched an http/https allow rule (never silently drop).
@@ -496,6 +539,9 @@ func (b *Backend) validateAndCompile(desired *intent.OpenClawIntent) (compiledPo
 	})
 
 	warnings := append([]string(nil), c02Warnings...)
+	if brokerWarning != "" {
+		warnings = append(warnings, brokerWarning)
+	}
 	if hasHTTPOrHTTPS {
 		switch b.cfg.HTTPSInspection {
 		case HTTPSInspectionForwardBypass:
@@ -517,9 +563,10 @@ func (b *Backend) validateAndCompile(desired *intent.OpenClawIntent) (compiledPo
 	return compiledPolicy{
 		sandboxName:      sandboxName,
 		rules:            rules,
-		allowedRuleCount: len(seenAllowLogical) + cidrCount,
+		allowedRuleCount: len(seenAllowLogical) + cidrCount + brokerRules,
 		deniedRuleCount:  len(seenDenyLogical),
 		warnings:         warnings,
+		resolveNames:     dedupSorted(resolveNames),
 	}, nil
 }
 
@@ -773,4 +820,93 @@ func capabilityErr(field, message, remediation string) error {
 		remediation,
 		backend.ErrCapabilityUnsupported,
 	)
+}
+
+// isHostAliasDomain reports names that route to the sandbox host or loopback rather than
+// the internet: Docker/Podman host aliases (any *.internal), localhost variants, and
+// well-known public DNS names that resolve to loopback (rebinding helpers).
+func isHostAliasDomain(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimPrefix(host, "*.")), ".")
+	if isInetAtonNumericHost(h) {
+		return true
+	}
+	switch h {
+	case "internal", "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback":
+		return true
+	}
+	for _, suffix := range []string{".internal", ".localhost", ".nip.io", ".sslip.io", ".xip.io", ".localtest.me", ".lvh.me"} {
+		if strings.HasSuffix(h, suffix) {
+			return true
+		}
+	}
+	return h == "localtest.me" || h == "lvh.me"
+}
+
+var (
+	hexLabelRe     = regexp.MustCompile(`^0x[0-9a-f]*$`)
+	numericLabelRe = regexp.MustCompile(`^(0x[0-9a-f]*|[0-9]+)$`)
+)
+
+// isInetAtonNumericHost reports hosts that libc inet_aton/getaddrinfo may parse as an IPv4
+// address (hex/octal/short forms such as 0x7f000001, 127.0.0.0x1, 0x7f.0x1) even though
+// net.ParseIP does not. Any hex label, or all labels numeric-like, is treated as an IP literal.
+func isInetAtonNumericHost(h string) bool {
+	labels := strings.Split(h, ".")
+	allNumeric := true
+	for _, l := range labels {
+		if hexLabelRe.MatchString(l) {
+			return true
+		}
+		if !numericLabelRe.MatchString(l) {
+			allNumeric = false
+		}
+	}
+	return allNumeric
+}
+
+// compileBrokerRule resolves the per-workload broker endpoint and returns the single exact
+// internal "localhost:<port>" allow rule (BrowserBrokerRuleHost; the sbx proxy evaluates
+// host.docker.internal as localhost). It bypasses the user-rule denylist on purpose and is
+// the only path that can emit a localhost rule. It fails closed on a source error,
+// or any endpoint other than http://host.docker.internal:<port> (port 1..65535, not 9222,
+// no leading zero, path, query, fragment or userinfo). The rule never carries method/path
+// flags so WebSocket upgrades to the broker are not forced through L7 MITM.
+func (b *Backend) compileBrokerRule(ref backend.WorkloadRef) (sbxRuleKey, error) {
+	const field = "tools.browser.brokerEndpoint"
+	raw, err := b.cfg.BrowserBrokerEndpointFunc(ref)
+	if err != nil {
+		return sbxRuleKey{}, backend.NewError(
+			intent.TargetLocal,
+			backend.ComponentNetworkPolicy,
+			backend.ErrorCodePolicyViolation,
+			field+": browser broker endpoint unavailable",
+			"reconcile tools before applying network policy",
+			backend.ErrPolicyViolation,
+		)
+	}
+	port, err := ParseBrowserBrokerEndpoint(raw)
+	if err != nil {
+		return sbxRuleKey{}, validationErr(field, err.Error(), "the endpoint must be http://"+BrowserBrokerHost+":<port>")
+	}
+	return sbxRuleKey{Decision: "allow", Resource: formatExplicitHostPort(BrowserBrokerRuleHost, port)}, nil
+}
+
+// ParseBrowserBrokerEndpoint strictly parses http://host.docker.internal:<port> and returns the port.
+func ParseBrowserBrokerEndpoint(raw string) (int32, error) {
+	prefix := "http://" + BrowserBrokerHost + ":"
+	if raw == "" || hasControlChars(raw) || !strings.HasPrefix(raw, prefix) {
+		return 0, fmt.Errorf("browser broker endpoint must be exactly %s<port>", prefix)
+	}
+	ps := strings.TrimPrefix(raw, prefix)
+	if ps == "" || len(ps) > 5 || !isAllDigits(ps) || ps[0] == '0' {
+		return 0, fmt.Errorf("browser broker endpoint port must be a decimal 1..65535 with no path, query or leading zero")
+	}
+	n, err := strconv.Atoi(ps)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, fmt.Errorf("browser broker endpoint port out of range")
+	}
+	if n == 9222 {
+		return 0, fmt.Errorf("browser broker endpoint must not target raw CDP port 9222")
+	}
+	return int32(n), nil
 }

@@ -14,17 +14,56 @@ import (
 	"github.com/iMerica/kubeclaw/internal/intent"
 )
 
+// flexStrings decodes a JSON string or an array of strings (sbx v0.54 emits
+// `resources` as an array). Any other JSON type fails decoding, so the whole
+// listing fails closed.
+type flexStrings []string
+
+func (f *flexStrings) UnmarshalJSON(b []byte) error {
+	t := strings.TrimSpace(string(b))
+	if t == "null" {
+		*f = nil
+		return nil
+	}
+	var one string
+	if err := json.Unmarshal(b, &one); err == nil {
+		*f = flexStrings{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(b, &many); err != nil {
+		return fmt.Errorf("sbx policy resources: unsupported JSON shape: %w", err)
+	}
+	*f = many
+	return nil
+}
+
+func (f flexStrings) joined() string { return strings.Join(f, ",") }
+
+// entryType returns the lower-cased rule type, preferring sbx v0.54
+// `resource_type` (e.g. "network", "filesystem:read") over legacy `type`.
+func entryType(e sbxPolicyEntry) string {
+	return strings.ToLower(strings.TrimSpace(firstNonEmpty(e.ResType, e.Type)))
+}
+
+func isFilesystemType(typ string) bool {
+	return typ == "filesystem" || typ == "fs" || strings.HasPrefix(typ, "filesystem:") || strings.HasPrefix(typ, "fs:")
+}
+
 type sbxPolicyEntry struct {
 	ID        string           `json:"id"`
 	Name      string           `json:"name"`
 	Policy    string           `json:"policy"`
 	Sandbox   string           `json:"sandbox"`
+	SandboxID string           `json:"sandbox_id"`
+	ResType   string           `json:"resource_type"`
+	Status    string           `json:"status"`
 	Scope     string           `json:"scope"`
 	Decision  string           `json:"decision"`
 	Action    string           `json:"action"`
 	Type      string           `json:"type"`
 	Resource  string           `json:"resource"`
-	Resources string           `json:"resources"`
+	Resources flexStrings      `json:"resources"`
 	Host      string           `json:"host"`
 	Target    string           `json:"target"`
 	Protocol  string           `json:"protocol"`
@@ -66,15 +105,18 @@ func inspectGlobalDefaultDeny(entries []sbxPolicyEntry, inheritedType string) (h
 		rawName := firstNonEmpty(e.Name, e.Policy, e.ID)
 		name := strings.ToLower(strings.TrimSpace(rawName))
 		decision := strings.ToLower(strings.TrimSpace(firstNonEmpty(e.Decision, e.Action)))
-		res := normalizeSBXResource(firstNonEmpty(e.Resource, e.Resources, e.Host, e.Target))
-		typ := strings.ToLower(strings.TrimSpace(e.Type))
+		res := normalizeSBXResource(firstNonEmpty(e.Resource, e.Resources.joined(), e.Host, e.Target))
+		typ := entryType(e)
 		if typ == "" {
 			typ = inheritedType
 		}
 
-		isFilesystemRule := typ == "filesystem" || typ == "fs" || name == "local-policy" || strings.HasPrefix(name, "default-fs-")
-		isNetworkRule := typ == "network" || typ == "net" || typ == "http" || typ == "https" || (typ == "" && !isFilesystemRule)
-		if strings.Contains(name, "allow-all") || (isNetworkRule && strings.Contains(decision, "allow") && isPermissiveCatchAllResource(res)) {
+		// Only an explicit filesystem resource_type (or the legacy untyped
+		// local-policy / default-fs-* names) is exempt. Any other or unknown
+		// type is treated as network so unknown shapes fail closed.
+		isFilesystemRule := isFilesystemType(typ) || (typ == "" && (name == "local-policy" || strings.HasPrefix(name, "default-fs-")))
+		isNetworkRule := !isFilesystemRule
+		if isNetworkRule && (strings.Contains(name, "allow-all") || (strings.Contains(decision, "allow") && isPermissiveCatchAllResource(res))) {
 			label := rawName
 			if label == "" {
 				label = res
@@ -101,11 +143,17 @@ func inspectGlobalDefaultDeny(entries []sbxPolicyEntry, inheritedType string) (h
 			}
 		}
 
-		if name == "default-deny-all" && (decision == "" || strings.Contains(decision, "deny")) {
+		if name == "default-deny-all" && isNetworkRule && (decision == "" || strings.Contains(decision, "deny")) && isActiveStatus(e.Status) && (res == "" || isPermissiveCatchAllResource(res)) {
 			hasDefaultDeny = true
 		}
 	}
 	return hasDefaultDeny, ""
+}
+
+// isActiveStatus accepts a missing status (legacy shapes) or "active".
+func isActiveStatus(raw string) bool {
+	st := strings.ToLower(strings.TrimSpace(raw))
+	return st == "" || st == "active"
 }
 
 func isPermissiveCatchAllResource(res string) bool {
@@ -166,7 +214,9 @@ func parseSandboxNetworkRules(stdout []byte, sandboxName string) ([]sbxObservedR
 	}
 
 	var out []sbxObservedRule
-	collectSandboxRules(entries, sandboxName, inheritedEntryMeta{}, &out)
+	if err := collectSandboxRules(entries, sandboxName, inheritedEntryMeta{}, &out); err != nil {
+		return nil, err
+	}
 
 	slices.SortFunc(out, func(a, b sbxObservedRule) int {
 		if c := compareRuleKey(a.Key, b.Key); c != 0 {
@@ -185,11 +235,11 @@ type inheritedEntryMeta struct {
 	editable *bool
 }
 
-func collectSandboxRules(entries []sbxPolicyEntry, sandboxName string, parent inheritedEntryMeta, out *[]sbxObservedRule) {
+func collectSandboxRules(entries []sbxPolicyEntry, sandboxName string, parent inheritedEntryMeta, out *[]sbxObservedRule) error {
 	for _, e := range entries {
 		meta := inheritedEntryMeta{
-			typ:      firstNonEmpty(strings.ToLower(strings.TrimSpace(e.Type)), parent.typ),
-			sandbox:  firstNonEmpty(strings.TrimSpace(e.Sandbox), parent.sandbox),
+			typ:      firstNonEmpty(entryType(e), parent.typ),
+			sandbox:  firstNonEmpty(strings.TrimSpace(e.SandboxID), strings.TrimSpace(e.Sandbox), parent.sandbox),
 			scope:    firstNonEmpty(strings.TrimSpace(e.Scope), parent.scope),
 			name:     firstNonEmpty(strings.TrimSpace(e.Name), strings.TrimSpace(e.Policy), parent.name),
 			editable: e.Editable,
@@ -199,10 +249,14 @@ func collectSandboxRules(entries []sbxPolicyEntry, sandboxName string, parent in
 		}
 
 		if len(e.Rules) > 0 {
-			collectSandboxRules(e.Rules, sandboxName, meta, out)
+			if err := collectSandboxRules(e.Rules, sandboxName, meta, out); err != nil {
+				return err
+			}
 		}
 		if len(e.Policies) > 0 {
-			collectSandboxRules(e.Policies, sandboxName, meta, out)
+			if err := collectSandboxRules(e.Policies, sandboxName, meta, out); err != nil {
+				return err
+			}
 		}
 		if len(e.Rules) > 0 || len(e.Policies) > 0 {
 			continue
@@ -229,36 +283,57 @@ func collectSandboxRules(entries []sbxPolicyEntry, sandboxName string, parent in
 			continue
 		}
 
-		// Exclude non-network rules (e.g. filesystem, secret).
-		if meta.typ != "" && meta.typ != "network" && meta.typ != "net" && meta.typ != "http" && meta.typ != "https" {
+		// Exclude explicitly non-network rules (filesystem, secret).
+		if isFilesystemType(meta.typ) || meta.typ == "secret" || meta.typ == "secrets" {
 			continue
+		}
+		// Any other non-network type is an unknown shape for a rule that
+		// belongs to this sandbox: fail closed instead of ignoring it.
+		if meta.typ != "" && meta.typ != "network" && meta.typ != "net" && meta.typ != "http" && meta.typ != "https" {
+			return fmt.Errorf("sbx policy ls %s: unsupported resource_type %q on sandbox rule %q", sandboxName, meta.typ, strings.TrimSpace(e.ID))
 		}
 
 		decision := normalizeDecision(firstNonEmpty(e.Decision, e.Action))
 		if decision == "" {
-			continue
+			return fmt.Errorf("sbx policy ls %s: unsupported decision %q on sandbox rule %q", sandboxName, firstNonEmpty(e.Decision, e.Action), strings.TrimSpace(e.ID))
 		}
-		resource := normalizeSBXResource(firstNonEmpty(e.Resource, e.Resources, e.Host, e.Target))
-		if resource == "" {
-			continue
+		var resources []string
+		for _, r := range []string{e.Resource, e.Host, e.Target} {
+			if strings.TrimSpace(r) != "" {
+				resources = append(resources, r)
+			}
 		}
-		// Never drop sandbox-scoped allow catch-all rules when sbx omits repeating the
-		// sandbox field; restrict fallback catch-all skipping strictly to global-like deny rules.
-		if decision == "deny" && isPermissiveCatchAllResource(resource) && meta.sandbox != sandboxName {
-			continue
+		resources = append(resources, e.Resources...)
+		var normalized []string
+		for _, r := range resources {
+			for _, part := range strings.Split(r, ",") {
+				if n := normalizeSBXResource(part); n != "" {
+					normalized = append(normalized, n)
+				}
+			}
 		}
-
-		*out = append(*out, sbxObservedRule{
-			ID:      strings.TrimSpace(e.ID),
-			Sandbox: sandboxName,
-			Key: sbxRuleKey{
-				Decision: decision,
-				Resource: resource,
-				Method:   strings.ToUpper(strings.TrimSpace(e.Method)),
-				Path:     strings.TrimSpace(e.Path),
-			},
-		})
+		if len(normalized) == 0 {
+			return fmt.Errorf("sbx policy ls %s: sandbox rule %q has no resources", sandboxName, strings.TrimSpace(e.ID))
+		}
+		for _, resource := range normalized {
+			// Never drop sandbox-scoped allow catch-all rules when sbx omits repeating the
+			// sandbox field; restrict fallback catch-all skipping strictly to global-like deny rules.
+			if decision == "deny" && isPermissiveCatchAllResource(resource) && meta.sandbox != sandboxName {
+				continue
+			}
+			*out = append(*out, sbxObservedRule{
+				ID:      strings.TrimSpace(e.ID),
+				Sandbox: sandboxName,
+				Key: sbxRuleKey{
+					Decision: decision,
+					Resource: resource,
+					Method:   strings.ToUpper(strings.TrimSpace(e.Method)),
+					Path:     strings.TrimSpace(e.Path),
+				},
+			})
+		}
 	}
+	return nil
 }
 
 func decodePolicyEntries(trimmed string) ([]sbxPolicyEntry, bool) {

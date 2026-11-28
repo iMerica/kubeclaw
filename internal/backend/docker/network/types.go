@@ -2,6 +2,7 @@ package network
 
 import (
 	"fmt"
+	"github.com/iMerica/kubeclaw/internal/backend"
 	"strings"
 
 	dockerruntime "github.com/iMerica/kubeclaw/internal/backend/docker/runtime"
@@ -37,12 +38,12 @@ const (
 // relative to production Agent Substrate (atenet-egress) so callers never assume
 // parity where sbx cannot enforce it (ADR-013, C-09).
 type ParityBoundary struct {
-	Mode                         HTTPSInspectionMode
-	InnerHostVerification        bool
-	TransparentClientsSupported  bool
-	CleartextKeepAliveProtected  bool
+	Mode                          HTTPSInspectionMode
+	InnerHostVerification         bool
+	TransparentClientsSupported   bool
+	CleartextKeepAliveProtected   bool
 	StrictInnerHostParityEnforced bool
-	Notes                        []string
+	Notes                         []string
 }
 
 // Config configures the local Docker Sandboxes (sbx v0.54.0) NetworkPolicyBackend.
@@ -73,7 +74,30 @@ type Config struct {
 	// blocking host loopback and cloud metadata CIDRs per C-09).
 	// Defaults to false so unsupported CIDR rules fail closed (W3-P03).
 	EnableCIDRs bool
+
+	// BrowserBrokerEndpointFunc returns the per-workload host-side browser broker URL as seen
+	// from inside the sandbox (wire to (*tools.Manager).BrowserBrokerSandboxEndpoint). When the
+	// intent enables tools.browser, ApplyPolicy adds exactly one allow rule for
+	// BrowserBrokerRuleHost:<that port> (localhost, see below) and fails closed if this errors or returns anything but
+	// http://host.docker.internal:<port>. When nil, no broker rule is emitted (broker stays
+	// denied) and a warning is reported. Unused when tools.browser is off.
+	BrowserBrokerEndpointFunc func(ref backend.WorkloadRef) (string, error)
+
+	// Resolver resolves user-allowed names on the host for the ADR-015 DNS-rebinding check
+	// in ApplyPolicy. Defaults to net.DefaultResolver; each lookup is bounded by
+	// DefaultResolveTimeout (or an earlier ctx deadline).
+	Resolver HostResolver
 }
+
+// BrowserBrokerHost is the only host alias the sandbox-side broker endpoint may use.
+const BrowserBrokerHost = "host.docker.internal"
+
+// BrowserBrokerRuleHost is the host the internal broker allow rule names. The sbx v0.54
+// proxy rewrites host.docker.internal to localhost before evaluating rules (W3-P07 B10:
+// "403 Approval required for localhost:<port>"), so the rule must be localhost:<port>.
+// This is an internal, KubeClaw-generated rule only: user allow/deny rules for localhost,
+// loopback and every host alias remain rejected by the validator denylist.
+const BrowserBrokerRuleHost = "localhost"
 
 // sbxRuleKey canonically identifies a single sandbox-scoped sbx network rule
 // for deterministic diffing, pruning, and convergence verification (C-09).
@@ -130,6 +154,8 @@ type compiledPolicy struct {
 	allowedRuleCount int
 	deniedRuleCount  int
 	warnings         []string
+	// resolveNames are user allow names checked for DNS rebinding (wildcards as apex).
+	resolveNames []string
 }
 
 func (c compiledPolicy) desiredKeySet() map[sbxRuleKey]struct{} {

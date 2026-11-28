@@ -124,3 +124,77 @@ go test ./internal/backend/docker/network/...
 - `W3-P06` (Local backend assembly / `kubeclaw doctor` — wires `docker/network` into the local `backend.Backend` and surfaces `ParityBoundary()`)
 - `W3-P07` (Local Docker integration tests)
 - `W5-P06` (Cross-backend security negative suite: `NT-03`, `NT-05`, `NT-12`)
+
+## Revision 1 (W3-P07 prerequisite)
+
+Reopened for the W3-P05 acceptance carry-item: OpenClaw needs egress to the host-side browser broker.
+
+| Item | Fix | Test |
+|---|---|---|
+| Exact broker allow | `Config.BrowserBrokerEndpointFunc func(WorkloadRef) (string, error)` (wire to `(*tools.Manager).BrowserBrokerSandboxEndpoint`). When `tools.browser` is on, `ApplyPolicy` adds exactly one `allow host.docker.internal:<port>` rule, without `--method/--path` (so WebSocket upgrades are not forced through L7) in both inspection modes. Counted in `AllowedRuleCount`; pruned when browser turns off. | `TestW3P07BrokerAllowRuleExactHostPort`, `TestW3P07BrokerRuleOnlyWhenBrowserEnabled` |
+| Fail closed | `ParseBrowserBrokerEndpoint` accepts only `http://host.docker.internal:<1..65535>` (no 9222, leading zero, sign, path, slash, query, userinfo, whitespace, wildcard, range, list, other host or case). Source error or invalid value fails `ApplyPolicy` before any sbx mutation. Nil source: no rule (broker stays denied) plus a warning, so existing callers and the conformance harness keep working. | `TestW3P07BrokerEndpointFailsClosed` (23 payloads + source error) |
+| No other host ports | User allow rules for `host.docker.internal`, `gateway.docker.internal`, `*.docker.internal` (any case) are rejected with `ErrPolicyViolation`. Default deny unchanged. | `TestW3P07UserRulesCannotReachHostPorts` |
+
+Verification: `go build`, `go vet`, `go test -race -count=1 ./internal/backend/docker/network/...` PASS; `go test ./internal/conformance/...` PASS.
+
+Residual: the sbx proxy substitutes the broker token per host, not per port (W3-P05 carry). Live check in W3-P07 that a network-only `host.docker.internal:<port>` rule passes the broker WebSocket upgrade.
+
+## Revision 2 (orchestrator, reviewer-prescribed)
+
+Review of Revision 1: REVISE. `isHostAliasDomain` only blocked `*.docker.internal`; `localhost:9222` compiled as an allow. Fix: also reject `localhost`, `*.localhost`, `localhost.localdomain`, `ip6-localhost`, `ip6-loopback`, any `*.internal` (incl. `host.containers.internal`), trailing-dot forms, and loopback rebinding helpers (`*.nip.io`, `*.sslip.io`, `*.xip.io`, `localtest.me`, `lvh.me`). Tests: 12 new subtests in `TestW3P07UserRulesCannotReachHostPorts`. `go test -race ./internal/backend/docker/network/... ./internal/conformance/...`: ok.
+
+Carried to W3-P07 (live): verify whether the sbx v0.54 proxy refuses destinations resolving to loopback or the host gateway (only defence against arbitrary rebinding names). Non-blocking: `EnableCIDRs` (off by default) does not block the Docker Desktop host-gateway range `192.168.65.0/24` or RFC 1918; table-text prune fallback skips any line containing the reserved env.
+
+## Revision 3 (orchestrator, reviewer-prescribed)
+
+Re-review: REVISE on inet_aton numeric hosts (`0x7f000001`, `127.0.0.0x1`, `0x7f.0x1`, `0x7f.0.0.0x1`, `0300.0250.0.0x1`) that libc resolves to 127.0.0.1. Fix: `isInetAtonNumericHost` rejects any hex label (`^0x[0-9a-f]*$`) or all labels numeric-like (`^(0x[0-9a-f]*|[0-9]+)$`). Tests: 6 new subtests in `TestW3P07UserRulesCannotReachHostPorts`. `go test -race ./internal/backend/docker/network/... ./internal/conformance/...`: ok.
+
+## Orchestrator acceptance, W3-P07 prerequisite (2026-11-27)
+
+Independent review of the W3-P07 prerequisite revision(s): **PASS** (after orchestrator-applied W3-P03 Revisions 2-3). Status set to `complete`.
+
+Carried to W3-P07 (live): verify the sbx v0.54 proxy refuses destinations resolving to loopback or the host gateway (DNS rebinding); verify OpenClaw honours `browser.brokerAuth`; verify a network-only broker rule lets the WebSocket upgrade through the sbx proxy; composer sets network `BrowserBrokerEndpointFunc` and applies policy after tools reconcile. Non-blocking: `EnableCIDRs` allows host-gateway/RFC 1918; credential table-text prune fallback skips a whole line that mentions the reserved env.
+
+## Revision 4 (W3-P07 blocker)
+
+Reopened for W3-P07 live blockers B2 and B10 (`docs/roadmap/evidence/W3-P07-local-e2e.md`).
+
+| Finding | Fix | Test |
+|---|---|---|
+| B2: per-sandbox `sbx policy ls --json` failed to parse (v0.54 `resources` array, `sandbox_id`, `resource_type`); `default-fs-*-allow-all` tripped the allow-all name check | `parser.go`: `resources` decodes a string or `[]string` (any other JSON type fails the listing); `sandbox_id` and `resource_type` mapped; filesystem types (`filesystem:*`) exempt from the permissive check, every other or unknown type treated as network; `allow-all` name heuristic limited to network rules; `default-deny-all` counts only as an active network deny on a catch-all. Sandbox rules with an unknown `resource_type`, unknown decision or no resources now error (fail closed). Multi-resource rules yield one observed rule per resource, so a sandbox catch-all is seen and pruned. | `TestW3P07B2GlobalV054Fixture`, `TestW3P07B2SandboxV054Fixture` (fixtures `test/e2e/local/testdata/policy_ls_*_v054.json`), `TestW3P07B2MultiResourceSandboxRule`, `TestW3P07B2UnknownShapesFailClosed` (7 sandbox and 8 global negative subtests) |
+| B10: broker rule `host.docker.internal:<port>` never matches; the sbx proxy evaluates `localhost:<port>` | `compileBrokerRule` emits exactly `localhost:<broker port>` (`BrowserBrokerRuleHost`). The endpoint itself must still be `http://host.docker.internal:<port>`. | `TestW3P07B10BrokerRuleIsLocalhost`; updated `TestW3P07BrokerAllowRuleExactHostPort` |
+
+User rules versus the internal rule: the `localhost:<port>` rule is generated only by `compileBrokerRule` from the validated per-workload broker endpoint (single host and port, never 9222, no method/path). User allow and deny rules still pass the full denylist, so `localhost`, loopback, numeric loopback forms and every host alias (`*.internal`, `*.localhost`, rebinding suffixes) stay rejected, including `localhost:<broker port>` itself. Revision 2 and 3 tests (`TestW3P07UserRulesCannotReachHostPorts`) are unchanged and pass.
+
+Verification: `go build`, `go vet`, `go test -race -count=1 ./internal/backend/docker/network/...` ok; `go test ./internal/conformance/...` ok.
+
+Carry: F-DNS (sbx proxy connects names that resolve to loopback) is unchanged; the validator denylist remains the only defence. Live re-run of the W3-P07 gate without `PolicyShim` is required.
+
+## Revision 5 (ADR-015 / F-DNS)
+
+Reopened for ADR-015 part 3 (DNS-rebinding posture) and the F-DNS row of `docs/roadmap/evidence/W3-P07-local-e2e.md`. Status: review.
+
+| Item | Fix | Test |
+|---|---|---|
+| F-DNS: allowed names resolving to host-internal addresses | New `rebinding.go`. `ApplyPolicy` (after default-deny verification, before any sbx mutation) resolves every `spec.network.allow` host on the host through `Config.Resolver` (`HostResolver`, default `net.DefaultResolver`, each lookup bounded by `DefaultResolveTimeout` = 5s or an earlier ctx deadline). Refused (`ErrPolicyViolation`) if any A/AAAA answer is in 0/8, 127/8, 169.254/16, 10/8, 172.16/12, 192.168/16, 192.168.65.0/24, 100.64/10, 198.18/15, 224/4, 255.255.255.255, ::/96, fe80::/10, fc00::/7, ff00::/8, or an IPv4-mapped form of these. Resolution error or empty answer fails closed. | `TestADR015_DNSRebindingRefused` (17 subtests: 127.0.0.1.nip.io, localtest.me, attacker name to 127.0.0.1, 10.0.0.5, ::ffff:127.0.0.1, 192.168.65.254, mixed public+172.16.4.4, CGNAT, ULA, metadata, 0.0.0.0, multicast, 198.19.0.1, ::127.0.0.1, resolver error, empty answer, wildcard apex) |
+| Wildcards | `*.example.com` resolves the apex `example.com` only. Subdomains are not checked (sbx matches them at connect time); stated in `DNSRebindingLimitation`. | `wildcard_apex_private` subtest asserts only the apex is queried |
+| Broker exemption | The `localhost:<port>` broker rule comes from `compileBrokerRule`, never from `spec.network.allow`, so it is never in the resolve list. No name-based exemption exists. | `TestADR015_PublicControlAndBrokerExempt` (resolver sees only `api.github.com`) |
+| Capability output | `DNSRebindingLimitation` constant ("DNS rebinding after policy apply is not enforced by the local runtime ..."), new `(*Backend).Limitations()`, appended to `ParityBoundary().Notes` (both modes) and to `PolicyStatus.Warnings` on apply (so `VerifyEnforcement`/doctor see it via tracked warnings). `backend.NetworkCapabilities` has no limitation field and is outside ownership. | `TestADR015_PublicControlAndBrokerExempt` |
+| Dry-run | Chosen: dry-run never resolves. It adds a warning listing the names apply would resolve, plus the limitation. | `TestADR015_DryRunDoesNotResolve` |
+| Carry-item: EnableCIDRs | `ValidateCIDR` also refuses RFC1918 and 192.168.65.0/24 (and IPv4-mapped forms). | `TestADR015_EnableCIDRsBlocksPrivateAndHostGateway` |
+
+Package tests use a `TestMain` fake resolver (public 203.0.113.10) so no test touches real DNS. The static denylist still rejects nip.io/localtest.me before resolution (defence in depth).
+
+Verification: `go build`, `go vet`, `go test -race -count=1 ./internal/backend/docker/network/...` ok; `go test -count=1 ./internal/conformance/...` ok.
+
+Residual risk: rebinding after apply (TTL change) and wildcard subdomains remain unenforced locally (ADR-015); NAT64 (64:ff9b::/96) answers are not unmapped. Doctor wiring of `Limitations()` and COMPATIBILITY.md text belong to other owners.
+
+## Revision 6 (orchestrator, reviewer-prescribed)
+
+Combined W3 review: REVISE on NAT64. `rebindingBlockedPrefixes` now also blocks `64:ff9b::/96`, `64:ff9b:1::/48`, `2002::/16` (6to4), `2001::/32` (Teredo), `192.0.0.0/24`, `240.0.0.0/4` (whole prefixes, fail closed). Tests: 7 new subtests in `TestADR015_DNSRebindingRefused`. `go test -race ./internal/backend/docker/network/...`: ok.
+
+## Orchestrator acceptance, W3-P07 blocker + ADR-015 revisions (2026-11-27)
+
+Combined independent W3 review: **PASS** (after orchestrator-applied W3-P03 Revision 6 NAT64 blocks). Orchestrator also made the W3-P01 post-start and post-409 re-inspect fail closed (`runtime/backend.go`; tests pass). Status set to `complete`.
+
+Carried to W3-P07 rerun (non-blocking): browser-sandbox inspect decode should require `secrets`/`host_mounts` keys present; preflight wildcard check misses `0.0.0.0/0` and `::/0`; `forbiddenBrowserAllow` misses bracketed IPv4-mapped and numeric loopback forms; `ValidateCDPURL` should require the `/s/kc-ph-<64hex>/` path when the browser is enabled; capability at rest in openclaw.json; Docker Hub pull window; Chromium trust of the sbx proxy CA for HTTPS.
