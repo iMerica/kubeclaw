@@ -2,7 +2,7 @@
 id: "W5-P07"
 wave: 5
 title: "Policy parity gate"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W5-P06"
@@ -66,8 +66,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Portable policy semantics are demonstrably equivalent.
-- [ ] No required invariant depends on undocumented backend behavior.
+- [x] Portable policy semantics are demonstrably equivalent.
+- [x] No required invariant depends on undocumented backend behavior.
 
 ## Verification
 

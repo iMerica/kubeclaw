@@ -4,7 +4,7 @@ Status: `proven-spike` (Wave 0 executable spikes complete; no combination become
 
 Baseline repository commit: `3a6e417106b83ae4861f093bfdab6f9acd1203b7` (`v2026.6.10`)
 Wave 0 branch checkpoint: `b1848cc87cec59ec4c47054597a95bb93f455e79` (`platform-runtime-overhaul`)
-Last verified: `2026-11-28` (W4-P10 smoke gate PASSED on `kind-substrate`; see `evidence/W4-P10-production-e2e.md` section 9)
+Last verified: `2026-11-28` (W4-P10 smoke gate PASSED on `kind-substrate`; W5-P07 policy parity gate PASSED on local `sbx` and `kind-substrate`; see `evidence/W5-P07-policy-parity.md`)
 
 ## Core & candidate component matrix
 
@@ -60,6 +60,22 @@ Last verified: `2026-11-28` (W4-P10 smoke gate PASSED on `kind-substrate`; see `
 | **Linux CI host (headless `sbx`)** | 64-bit Linux (Ubuntu 24.04+ with `/dev/kvm` nested virtualization) | KVM | Required for headless `sbx` local-backend CI (standard GitHub-hosted Ubuntu VMs lack `/dev/kvm`) | `pending` |
 | **Build & verification toolchain** | Go `1.26.1`, `k8s.io/{api,apimachinery,client-go} v0.35.3`, `zstd v1.5.7`, `Python 3.11.7` | `darwin/arm64` | `go test -count=1 ./...`, `shellcheck -x`, `ATESPRSE+zstd` snapshot scanner | `proven-spike` |
 | **W4-P10 gate toolchain** | Go `1.27.3` (host), `k8s.io/{api,apimachinery,client-go} v0.35.3`, `google.golang.org/grpc v1.78.0`, `kubectl-ate` built from `go.ate.dev/substrate@v1.0.1`, `aws-cli/2.39.6`, `zstd` (Homebrew), busybox `1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec` (PodCNIProbe, `nc` probes) | `darwin/arm64` | `go test ./test/e2e/production/...` (offline PASS; live `KUBECLAW_LIVE_KIND=1` smoke gate PASS 2026-11-28) | `proven-smoke` |
+
+## Policy parity (W5-P07)
+
+Evidence: `evidence/W5-P07-policy-parity.md`. Status `proven-smoke` for `local` (`sbx v0.54.0`) and `kubernetes` (Agent Substrate `v1.0.1`).
+
+| Capability | Local | Kubernetes | Result |
+|---|---|---|---|
+| Default deny + host allow, raw IP, DoH, metadata, raw TCP | enforced (live) | enforced (live) | parity |
+| Direct provider egress under gateway mediation | blocked (live) | blocked (live) | parity |
+| Credential to forbidden host | blocked (live) | blocked (live) | parity |
+| CIDR egress, explicit deny | capability error | capability error | parity (refused) |
+| UDP egress | blocked (live) | CNI exclusion; no live probe (gap) | gap recorded |
+| Inner-host (SNI vs Host) check on forward-bypass | not available (C-09) | enforced | capability gap |
+| Model Gateway allowlist | not available; fail closed, audited unsafe hatch | available; live call pending (ADR-020) | capability gap |
+| Browser egress | enforced (live) | not gated (ADR-019) | gap recorded |
+| Snapshot secret scan | n/a | recorded, non-gating (ADR-017.2) | recorded |
 
 ## Rules
 
