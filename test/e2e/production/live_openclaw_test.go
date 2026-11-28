@@ -209,7 +209,7 @@ func TestLiveKindOpenClawRuntime(t *testing.T) {
 		deadline := time.Now().Add(2 * time.Minute)
 		for time.Now().Before(deadline) {
 			out, err := ate(ctx, ateBin, "get", "actor", up.Actor, "-a", up.Atespace)
-			if err != nil || strings.Contains(out, "NotFound") {
+			if err != nil && strings.Contains(out, "NotFound") {
 				t.Logf("GET after delete: %v %s", err, out)
 				return
 			}

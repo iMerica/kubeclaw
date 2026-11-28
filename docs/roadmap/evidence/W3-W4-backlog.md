@@ -80,3 +80,4 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - In-sandbox checks against the OpenClaw Actor itself need an exec/probe path (kubectl-ate has none).
 - Two stuck `DELETING` Actors on kind-substrate from pre-fix runs; investigate upstream delete without a worker pool.
 - `StartsUnderGVisor` WorkerPool listing jsonpath prints nothing (cosmetic).
+- W4-P10 review (PASS) non-blocking: OpenClaw `RestartWithPersistence` checks health only (data persistence shown on the probe Actor); `reachedTarget` 400 branch could also require `egress denied`; classify the bearer-token snapshot finding by offset before W4 closes.

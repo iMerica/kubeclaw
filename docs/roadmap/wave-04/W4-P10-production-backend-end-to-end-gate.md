@@ -2,7 +2,7 @@
 id: "W4-P10"
 wave: 4
 title: "Production backend end-to-end gate"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W4-P03"

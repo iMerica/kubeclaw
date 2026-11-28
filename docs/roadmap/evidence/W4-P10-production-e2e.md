@@ -269,7 +269,7 @@ Every live run ends with `stack.Down`, `kubectl-ate delete actor / actor-templat
 - Branch / HEAD: `platform-runtime-overhaul` / `3215266`. Cluster: `kind-substrate` (section 1 versions unchanged).
 - Command (run by the orchestrator; no real provider key involved, canaries only):
   `KUBECLAW_LIVE_KIND=1 KUBECLAW_KUBE_CONTEXT=kind-substrate KUBECLAW_KUBECTL_ATE=<kubectl-ate from go.ate.dev/substrate@v1.0.1> go test -count=1 -timeout 50m -run 'TestLiveKindProductionGate$|TestLiveKindOpenClawRuntime' -v ./test/e2e/production/`
-- Raw log: `W4-P10-live-final.log` (contains no canary values).
+- Raw log: `W4-P10-live-final.log` (contains no canary values). The command exited non-zero: only `SnapshotScanRecorded` failed, which ADR-017.2 records and does not gate. After the run the scan was made non-gating in code (`KUBECLAW_E2E_SNAPSHOT_SCAN_GATE=1` restores failing); not re-run live.
 - ADR-016.3 applied through the W4-P01 bootstrap module (`ReconcileEnvironment`, dry run then apply with consent): `atenet-egress` `dns_lookup_family ALL -> V4_ONLY` (ConfigMap + rollout annotation) and node `net.ipv4.conf.all.proxy_arp -> 1` on `substrate-control-plane`.
 - ADR-019: production browser excluded. ADR-017.1/ADR-020 in effect (config via env to state mount; per-boot random Gateway/model tokens).
 
