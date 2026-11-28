@@ -304,6 +304,22 @@ func TestLiveKindProductionGate(t *testing.T) {
 	t.Logf("POLICY %+v", up.Policy)
 	t.Logf("GATEWAY %+v", up.Gateway)
 	t.Logf("TELEMETRY-STATUS %+v", up.Tel)
+	if netApplied && !up.Policy.Converged {
+		// ApplyPolicy reports convergence pending until the atenet-egress cache TTL elapses.
+		deadline := time.Now().Add(network.DefaultPolicyCacheTTL + network.AteapiClockSkewMargin + 30*time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(3 * time.Second)
+			if st, verr := stack.Net.VerifyEnforcement(ctx, ref); verr == nil {
+				up.Policy = st
+				if st.Converged {
+					break
+				}
+			} else {
+				t.Logf("VerifyEnforcement: %v", verr)
+			}
+		}
+		t.Logf("POLICY-VERIFIED %+v", up.Policy)
+	}
 	if netApplied && (!up.Policy.Enforced || !up.Policy.DefaultDenyVerified || !up.Policy.Converged) {
 		t.Fatalf("policy not enforced/converged: %+v", up.Policy)
 	}
