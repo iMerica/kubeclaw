@@ -651,3 +651,14 @@ Date: 2026-11-27 (user)
 Context: with ADR-016.4 delivery deferred (ADR-017.1) and C-04 forbidding tokens in snapshotted ActorTemplate env, nothing supplies `OPENCLAW_GATEWAY_TOKEN` or `KUBECLAW_MODEL_GATEWAY_TOKEN` to the OpenClaw Actor, and the Gateway refuses to start.
 
 Decision: the Actor entrypoint generates both tokens at boot (32 random bytes, hex) in the process only: never in template env, on disk or known to KubeClaw. The Gateway starts and answers health under gVisor; no client can authenticate and model calls are refused by the model gateway's client auth (fail closed). Known gaps, recorded in COMPATIBILITY.md: operators cannot connect to a production Gateway, and model calls do not work, until token delivery lands (backlog N1). MEMORY snapshots capture the per-boot tokens in process memory.
+
+## ADR-021 Wave 5 policy scope decisions
+
+Status: accepted
+Date: 2026-11-28 (user)
+
+Decision:
+1. W5-P01 is a full move: policy normalization, validation, capability negotiation, model and credential policy move into `internal/policy/**`; the old packages (`internal/compiler`, `internal/capability`, `internal/model`, `internal/credentials`, policy parts of `internal/intent`) are deleted or reduced to callers. Backend compilers consume only the normalized policy. No semantic change.
+2. `kubeclaw deny <host>` removes the matching allow from intent. Default deny is the only portable deny. Explicit deny rules stay a local-only extension and fail with ErrCapability (exit 2) on kubernetes/portable (ADR-013).
+3. Model gateway-required fails closed on every backend. Local has no Model Gateway, so a local direct provider call requires the explicit unsafe direct-egress escape hatch, which is audited. No backend exemption.
+4. W5-P05 delivers the audit schema and redaction plus emit hooks in the P01-P04 packages; backend, controller and CLI wiring goes to the W5 backlog.

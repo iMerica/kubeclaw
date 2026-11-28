@@ -8,7 +8,7 @@ import (
 
 	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/intent"
-	coremodel "github.com/iMerica/kubeclaw/internal/model"
+	coremodel "github.com/iMerica/kubeclaw/internal/policy/model"
 )
 
 var (

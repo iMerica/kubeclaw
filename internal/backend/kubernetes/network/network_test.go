@@ -20,7 +20,7 @@ import (
 	"github.com/iMerica/kubeclaw/internal/backend/kubernetes/substrate"
 	"github.com/iMerica/kubeclaw/internal/conformance"
 	"github.com/iMerica/kubeclaw/internal/intent"
-	coremodel "github.com/iMerica/kubeclaw/internal/model"
+	coremodel "github.com/iMerica/kubeclaw/internal/policy/model"
 )
 
 // --- Test doubles ---

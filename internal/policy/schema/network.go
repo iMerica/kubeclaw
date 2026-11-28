@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
+	"github.com/iMerica/kubeclaw/internal/policy/match"
 )
 
 const (
@@ -147,21 +148,7 @@ func HostCoveredByHTTPAllow(host string, rules []NormalizedAllowRule) bool {
 }
 
 func hostMatchesPattern(host, pattern string) bool {
-	if host == pattern {
-		return true
-	}
-	if !strings.HasPrefix(pattern, "*.") {
-		return false
-	}
-	suffix := pattern[1:] // ".example.com"
-	if !strings.HasSuffix(host, suffix) {
-		return false
-	}
-	prefix := strings.TrimSuffix(host, suffix)
-	if prefix == "" || strings.Contains(prefix, ".") || strings.Contains(prefix, "*") {
-		return false
-	}
-	return true
+	return match.Rule(host, pattern)
 }
 
 func normalizeAllowRule(field, host string, port *int32, protocol string) (NormalizedAllowRule, error) {

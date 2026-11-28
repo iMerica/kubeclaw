@@ -1,14 +1,16 @@
 package network
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/iMerica/kubeclaw/internal/policy"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
 	dockerruntime "github.com/iMerica/kubeclaw/internal/backend/docker/runtime"
@@ -627,156 +629,27 @@ func validateAndNormalizeRule(field, rawHost string, rawPort int32, rawProto str
 	return rawHost, port, proto, nil
 }
 
-// validateDirectModelEgressC02 enforces Security Condition C-02:
-// when gateway mediation is active for any model provider, spec.network.allow
-// must not match or wildcard-cover that provider's direct upstream host unless
-// unsafeAllowDirectEgress is explicitly enabled (and isolation != strict).
+// validateDirectModelEgressC02 enforces Security Condition C-02 through the
+// shared policy engine (identical on every backend).
 func validateDirectModelEgressC02(desired *intent.OpenClawIntent) ([]string, error) {
-	gatewayActive := desired.Model.Gateway.Required || len(desired.Model.GatewayCredentials) > 0
-	if !gatewayActive {
-		for _, cred := range desired.Credentials {
-			if cred.Expose == intent.CredentialExposeGateway {
-				gatewayActive = true
-				break
-			}
+	warnings, err := policy.CheckDirectProviderEgress(desired)
+	if err != nil {
+		var pe *policy.DirectEgressError
+		errors.As(err, &pe)
+		cause := backend.ErrPolicyViolation
+		if pe.Kind == policy.ViolationInvalidBaseURL {
+			cause = intent.ErrValidation
 		}
-	}
-	if !gatewayActive {
-		return nil, nil
-	}
-
-	if desired.Model.Gateway.UnsafeAllowDirectEgress {
-		if desired.Isolation.Level == intent.IsolationStrict {
-			return nil, backend.NewError(
-				intent.TargetLocal,
-				backend.ComponentNetworkPolicy,
-				backend.ErrorCodePolicyViolation,
-				"model.gateway.unsafeAllowDirectEgress=true is forbidden under isolation.level=strict (C-02)",
-				"set unsafeAllowDirectEgress=false or use isolation.level=sandboxed",
-				backend.ErrPolicyViolation,
-			)
-		}
-		return []string{"unsafeAllowDirectEgress=true is active: direct egress to model provider upstreams is not blocked (C-02 escape hatch)"}, nil
-	}
-
-	providers := collectActiveModelProviders(desired.Model)
-
-	var customHost string
-	if rawURL := strings.TrimSpace(desired.Model.BaseURL); rawURL != "" {
-		if parsed, err := url.Parse(rawURL); err == nil {
-			customHost = strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
-		}
-	}
-	if slices.Contains(providers, intent.ModelProviderCustom) && customHost == "" {
 		return nil, backend.NewError(
 			intent.TargetLocal,
 			backend.ComponentNetworkPolicy,
 			backend.ErrorCodePolicyViolation,
-			"model.baseURL must contain a valid non-empty hostname when custom model provider uses gateway mediation (C-02)",
-			"configure a valid https:// model.baseURL so direct provider egress bypass can be enforced fail-closed",
-			intent.ErrValidation,
+			pe.Message,
+			pe.Remediation,
+			fmt.Errorf("%w: %w", cause, err),
 		)
 	}
-
-	for _, rule := range desired.Network.Allow {
-		for _, prov := range providers {
-			if covered, upstream := hostCoversModelUpstream(rule.Host, prov, customHost); covered {
-				return nil, backend.NewError(
-					intent.TargetLocal,
-					backend.ComponentNetworkPolicy,
-					backend.ErrorCodePolicyViolation,
-					fmt.Sprintf(
-						"spec.network.allow host %q covers active gateway-mediated model provider %q upstream %q (C-02)",
-						rule.Host, prov, upstream,
-					),
-					fmt.Sprintf("remove %q from spec.network.allow so model traffic routes exclusively through the model gateway", rule.Host),
-					backend.ErrPolicyViolation,
-				)
-			}
-		}
-	}
-	return nil, nil
-}
-
-func collectActiveModelProviders(m intent.ModelIntent) []intent.ModelProvider {
-	seen := make(map[intent.ModelProvider]struct{}, 1+len(m.Fallbacks))
-	var out []intent.ModelProvider
-	add := func(p intent.ModelProvider) {
-		if p == "" {
-			return
-		}
-		if _, ok := seen[p]; ok {
-			return
-		}
-		seen[p] = struct{}{}
-		out = append(out, p)
-	}
-	add(m.Provider)
-	for _, fb := range m.Fallbacks {
-		add(fb.Provider)
-	}
-	return out
-}
-
-func hostCoversModelUpstream(rawRuleHost string, provider intent.ModelProvider, customHost string) (bool, string) {
-	ruleHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawRuleHost)), ".")
-	if ruleHost == "" {
-		return false, ""
-	}
-	switch provider {
-	case intent.ModelProviderAnthropic:
-		return hostCoversConcrete(ruleHost, "api.anthropic.com"), "api.anthropic.com"
-	case intent.ModelProviderOpenAI:
-		return hostCoversConcrete(ruleHost, "api.openai.com"), "api.openai.com"
-	case intent.ModelProviderGemini:
-		return hostCoversConcrete(ruleHost, "generativelanguage.googleapis.com"), "generativelanguage.googleapis.com"
-	case intent.ModelProviderVertex:
-		return hostCoversVertexUpstream(ruleHost), "*-aiplatform.googleapis.com"
-	case intent.ModelProviderCustom:
-		if customHost == "" {
-			return false, ""
-		}
-		return hostCoversConcrete(ruleHost, customHost), customHost
-	default:
-		return false, ""
-	}
-}
-
-func hostCoversConcrete(ruleHost, target string) bool {
-	if ruleHost == "*" || ruleHost == "**" || ruleHost == target {
-		return true
-	}
-	if strings.HasPrefix(ruleHost, "*.") {
-		domain := strings.TrimPrefix(ruleHost, "*.")
-		return domain != "" && strings.HasSuffix(target, "."+domain)
-	}
-	if strings.HasPrefix(ruleHost, "**.") {
-		domain := strings.TrimPrefix(ruleHost, "**.")
-		return domain != "" && (target == domain || strings.HasSuffix(target, "."+domain))
-	}
-	return false
-}
-
-func hostCoversVertexUpstream(ruleHost string) bool {
-	const vertexSuffix = "-aiplatform.googleapis.com"
-	if ruleHost == "*" || ruleHost == "**" || ruleHost == "aiplatform.googleapis.com" || ruleHost == "*"+vertexSuffix || ruleHost == "*aiplatform.googleapis.com" {
-		return true
-	}
-	if strings.HasSuffix(ruleHost, vertexSuffix) {
-		prefix := strings.TrimSuffix(ruleHost, vertexSuffix)
-		if prefix != "" && !strings.Contains(prefix, ".") {
-			return true
-		}
-	}
-	if strings.HasPrefix(ruleHost, "*.") {
-		domain := strings.TrimPrefix(ruleHost, "*.")
-		return domain == "googleapis.com" || strings.HasSuffix("googleapis.com", "."+domain)
-	}
-	if strings.HasPrefix(ruleHost, "**.") {
-		domain := strings.TrimPrefix(ruleHost, "**.")
-		return domain == "googleapis.com" || strings.HasSuffix("googleapis.com", "."+domain)
-	}
-	return false
+	return warnings, nil
 }
 
 func hasControlChars(s string) bool {

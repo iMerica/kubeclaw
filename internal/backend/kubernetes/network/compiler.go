@@ -4,19 +4,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/iMerica/kubeclaw/internal/policy"
 
 	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/intent"
-	coremodel "github.com/iMerica/kubeclaw/internal/model"
 )
 
 var (
@@ -252,7 +253,7 @@ func CompileEgressPolicy(desired *intent.OpenClawIntent, cfg Config, opts backen
 		}
 	}
 
-	gatewayMediated := isGatewayMediated(desired)
+	gatewayMediated := policy.GatewayMediated(desired)
 	if gatewayMediated && strings.TrimSpace(cfg.ModelGatewayServiceHost) != "" {
 		gwHost := strings.ToLower(strings.TrimSpace(cfg.ModelGatewayServiceHost))
 		if strings.Contains(gwHost, "*") {
@@ -577,55 +578,17 @@ func portsOverlap(a, b []int32) bool {
 // model provider upstream host (primary or fallback). Under isolation.level=strict,
 // unsafeAllowDirectEgress is always rejected fail-closed.
 func ValidateDirectProviderEgressBlocked(desired *intent.OpenClawIntent) error {
-	if desired == nil {
-		return nil
-	}
-	if desired.Model.Gateway.UnsafeAllowDirectEgress && desired.Isolation.Level == intent.IsolationStrict {
+	if _, err := policy.CheckDirectProviderEgress(desired); err != nil {
+		var pe *policy.DirectEgressError
+		errors.As(err, &pe)
 		return backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentNetworkPolicy,
 			backend.ErrorCodePolicyViolation,
-			`C-02 violation: model.gateway.unsafeAllowDirectEgress is forbidden under isolation.level "strict"`,
-			`set model.gateway.unsafeAllowDirectEgress to false when isolation.level is "strict"`,
-			fmt.Errorf("%w: %w", intent.ErrCapability, coremodel.ErrDirectEgressBypass),
+			pe.Message,
+			pe.Remediation,
+			err,
 		)
-	}
-
-	if !isGatewayMediated(desired) || desired.Model.Gateway.UnsafeAllowDirectEgress {
-		return nil
-	}
-
-	customHost, err := extractCustomBaseHost(desired.Model.BaseURL)
-	if err != nil {
-		return backend.NewError(
-			intent.TargetKubernetes,
-			backend.ComponentNetworkPolicy,
-			backend.ErrorCodePolicyViolation,
-			fmt.Sprintf("invalid model.baseURL: %v", err),
-			"provide a valid https:// model.baseURL without credentials or query strings",
-			intent.ErrValidation,
-		)
-	}
-
-	upstreams := collectActiveProviderUpstreams(desired.Model.Provider, desired.Model.Fallbacks, desired.Credentials, customHost)
-	for _, rule := range desired.Network.Allow {
-		for _, up := range upstreams {
-			if allowHostCoversUpstream(rule.Host, up) {
-				return backend.NewError(
-					intent.TargetKubernetes,
-					backend.ComponentNetworkPolicy,
-					backend.ErrorCodePolicyViolation,
-					fmt.Sprintf(
-						"C-02 direct provider egress bypass rejected: network.allow host %q covers active provider %q upstream %q while model gateway mediation is active",
-						rule.Host,
-						up.provider,
-						up.display,
-					),
-					fmt.Sprintf("remove %q from spec.network.allow so model traffic routes exclusively through the model gateway", rule.Host),
-					fmt.Errorf("%w: %w", intent.ErrCapability, coremodel.ErrDirectEgressBypass),
-				)
-			}
-		}
 	}
 	return nil
 }
@@ -1234,166 +1197,6 @@ func hostMatchesAllowPattern(host, pattern string) bool {
 	}
 	prefix := strings.TrimSuffix(host, suffix)
 	return prefix != "" && !strings.Contains(prefix, ".") && !strings.Contains(prefix, "*")
-}
-
-type providerUpstreamTarget struct {
-	provider        intent.ModelProvider
-	host            string
-	isVertexPattern bool
-	display         string
-}
-
-func isGatewayMediated(desired *intent.OpenClawIntent) bool {
-	if desired == nil {
-		return false
-	}
-	if desired.Model.Gateway.Required || len(desired.Model.GatewayCredentials) > 0 {
-		return true
-	}
-	for _, c := range desired.Credentials {
-		if c.Expose == intent.CredentialExposeGateway {
-			return true
-		}
-	}
-	return false
-}
-
-func extractCustomBaseHost(rawBaseURL string) (string, error) {
-	trimmed := strings.TrimSpace(rawBaseURL)
-	if trimmed == "" {
-		return "", nil
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		return "", err
-	}
-	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
-	if host == "" {
-		return "", fmt.Errorf("missing host in baseURL %q", rawBaseURL)
-	}
-	return host, nil
-}
-
-func collectActiveProviderUpstreams(
-	primary intent.ModelProvider,
-	fallbacks []intent.ModelFallbackIntent,
-	creds []intent.CredentialIntent,
-	customHost string,
-) []providerUpstreamTarget {
-	seen := make(map[intent.ModelProvider]struct{}, 1+len(fallbacks)+len(creds))
-	var targets []providerUpstreamTarget
-
-	add := func(p intent.ModelProvider) {
-		if _, ok := seen[p]; ok {
-			return
-		}
-		seen[p] = struct{}{}
-		if u, ok := providerUpstream(p, customHost); ok {
-			targets = append(targets, u)
-		}
-	}
-
-	add(primary)
-	for _, fb := range fallbacks {
-		add(fb.Provider)
-	}
-	for _, c := range creds {
-		if c.Expose != intent.CredentialExposeGateway {
-			continue
-		}
-		if p, ok := providerFromCredentialName(c.Name); ok {
-			add(p)
-		}
-	}
-	return targets
-}
-
-func providerFromCredentialName(name string) (intent.ModelProvider, bool) {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case string(intent.ModelProviderAnthropic):
-		return intent.ModelProviderAnthropic, true
-	case string(intent.ModelProviderOpenAI):
-		return intent.ModelProviderOpenAI, true
-	case string(intent.ModelProviderGemini):
-		return intent.ModelProviderGemini, true
-	case string(intent.ModelProviderVertex):
-		return intent.ModelProviderVertex, true
-	case string(intent.ModelProviderCustom):
-		return intent.ModelProviderCustom, true
-	default:
-		return "", false
-	}
-}
-
-func providerUpstream(p intent.ModelProvider, customHost string) (providerUpstreamTarget, bool) {
-	switch p {
-	case intent.ModelProviderAnthropic:
-		return providerUpstreamTarget{provider: p, host: "api.anthropic.com", display: "api.anthropic.com"}, true
-	case intent.ModelProviderOpenAI:
-		return providerUpstreamTarget{provider: p, host: "api.openai.com", display: "api.openai.com"}, true
-	case intent.ModelProviderGemini:
-		return providerUpstreamTarget{provider: p, host: "generativelanguage.googleapis.com", display: "generativelanguage.googleapis.com"}, true
-	case intent.ModelProviderVertex:
-		return providerUpstreamTarget{provider: p, isVertexPattern: true, display: "*-aiplatform.googleapis.com"}, true
-	case intent.ModelProviderCustom:
-		if customHost == "" {
-			return providerUpstreamTarget{}, false
-		}
-		return providerUpstreamTarget{provider: p, host: customHost, display: customHost}, true
-	default:
-		return providerUpstreamTarget{}, false
-	}
-}
-
-func allowHostCoversUpstream(rawRuleHost string, up providerUpstreamTarget) bool {
-	ruleHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawRuleHost)), ".")
-	if ruleHost == "" {
-		return false
-	}
-	if ruleHost == "*" || ruleHost == "**" {
-		return true
-	}
-	if up.isVertexPattern {
-		return allowHostCoversVertex(ruleHost)
-	}
-	return allowHostCoversConcreteHost(ruleHost, up.host)
-}
-
-func allowHostCoversVertex(ruleHost string) bool {
-	const vertexSuffix = "-aiplatform.googleapis.com"
-	if ruleHost == "aiplatform.googleapis.com" || ruleHost == "*"+vertexSuffix || ruleHost == "*aiplatform.googleapis.com" {
-		return true
-	}
-	if strings.HasSuffix(ruleHost, vertexSuffix) {
-		prefix := strings.TrimSuffix(ruleHost, vertexSuffix)
-		if prefix != "" && !strings.Contains(prefix, ".") {
-			return true
-		}
-	}
-	if strings.HasPrefix(ruleHost, "*.") {
-		domain := strings.TrimPrefix(ruleHost, "*.")
-		return domain == "googleapis.com" || strings.HasSuffix("googleapis.com", "."+domain)
-	}
-	if strings.HasPrefix(ruleHost, "**.") {
-		domain := strings.TrimPrefix(ruleHost, "**.")
-		return domain == "googleapis.com" || strings.HasSuffix("googleapis.com", "."+domain)
-	}
-	return false
-}
-
-func allowHostCoversConcreteHost(ruleHost, targetHost string) bool {
-	if ruleHost == targetHost {
-		return true
-	}
-	if strings.HasPrefix(ruleHost, "*.") {
-		domain := strings.TrimPrefix(ruleHost, "*.")
-		return domain != "" && strings.HasSuffix(targetHost, "."+domain)
-	}
-	if strings.HasPrefix(ruleHost, "**.") {
-		domain := strings.TrimPrefix(ruleHost, "**.")
-		return domain != "" && (targetHost == domain || strings.HasSuffix(targetHost, "."+domain))
-	}
-	return false
 }
 
 func computePolicyDigest(policy EgressPolicy, externalPorts []int32, dnsFamily string) (string, error) {

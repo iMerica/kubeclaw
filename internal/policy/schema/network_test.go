@@ -16,14 +16,14 @@ func TestValidateAndNormalize_PortableCases(t *testing.T) {
 	spec := v1alpha1.NetworkSpec{
 		// Default omitted -> normalized to "deny"
 		Allow: []v1alpha1.NetworkAllowRule{
-			{Host: "api.github.com"},                                               // defaults: https, 443
-			{Host: "*.github.com", Protocol: "https"},                              // defaults: 443
-			{Host: "example.com", Protocol: "http"},                                // defaults: 80
-			{Host: "custom.example.com", Protocol: "https", Port: int32Ptr(8443)},  // explicit https port
-			{Host: "plain.example.com", Protocol: "http", Port: int32Ptr(8080)},    // explicit http port
-			{Host: "ws.slack.com", Protocol: "tls", Port: int32Ptr(443)},           // opaque tls with port
-			{Host: "s3.us-east-1.amazonaws.com", Port: int32Ptr(65535)},            // max port + hyphens/digits
-			{Host: "localhost", Protocol: "http", Port: int32Ptr(1)},               // min port + single label
+			{Host: "api.github.com"},                                              // defaults: https, 443
+			{Host: "*.github.com", Protocol: "https"},                             // defaults: 443
+			{Host: "example.com", Protocol: "http"},                               // defaults: 80
+			{Host: "custom.example.com", Protocol: "https", Port: int32Ptr(8443)}, // explicit https port
+			{Host: "plain.example.com", Protocol: "http", Port: int32Ptr(8080)},   // explicit http port
+			{Host: "ws.slack.com", Protocol: "tls", Port: int32Ptr(443)},          // opaque tls with port
+			{Host: "s3.us-east-1.amazonaws.com", Port: int32Ptr(65535)},           // max port + hyphens/digits
+			{Host: "localhost", Protocol: "http", Port: int32Ptr(1)},              // min port + single label
 		},
 		// Empty extensions struct is a no-op and stays portable.
 		Extensions: &v1alpha1.NetworkExtensions{},

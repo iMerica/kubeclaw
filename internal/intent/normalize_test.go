@@ -10,8 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
-	"github.com/iMerica/kubeclaw/internal/credentials"
-	"github.com/iMerica/kubeclaw/internal/model"
+	"github.com/iMerica/kubeclaw/internal/policy/credential"
+	"github.com/iMerica/kubeclaw/internal/policy/model"
 	policyschema "github.com/iMerica/kubeclaw/internal/policy/schema"
 )
 
@@ -373,12 +373,12 @@ func TestNormalizeFailClosedErrorPropagation(t *testing.T) {
 			},
 		}
 		_, err := Normalize(oc)
-		if !errors.Is(err, ErrValidation) || !errors.Is(err, credentials.ErrValidation) {
-			t.Fatalf("expected ErrValidation & credentials.ErrValidation, got %v", err)
+		if !errors.Is(err, ErrValidation) || !errors.Is(err, credential.ErrValidation) {
+			t.Fatalf("expected ErrValidation & credential.ErrValidation, got %v", err)
 		}
-		var credValErr *credentials.ValidationError
+		var credValErr *credential.ValidationError
 		if !errors.As(err, &credValErr) {
-			t.Fatalf("expected *credentials.ValidationError via errors.As, got %v", err)
+			t.Fatalf("expected *credential.ValidationError via errors.As, got %v", err)
 		}
 	})
 
@@ -424,8 +424,8 @@ func TestNormalizeFailClosedErrorPropagation(t *testing.T) {
 			},
 		}
 		_, err := Normalize(oc)
-		if !errors.Is(err, ErrValidation) || !errors.Is(err, credentials.ErrValidation) {
-			t.Fatalf("expected ErrValidation & credentials.ErrValidation, got %v", err)
+		if !errors.Is(err, ErrValidation) || !errors.Is(err, credential.ErrValidation) {
+			t.Fatalf("expected ErrValidation & credential.ErrValidation, got %v", err)
 		}
 	})
 
@@ -441,8 +441,8 @@ func TestNormalizeFailClosedErrorPropagation(t *testing.T) {
 			},
 		}
 		_, err := Normalize(oc)
-		if !errors.Is(err, ErrValidation) || !errors.Is(err, credentials.ErrValidation) {
-			t.Fatalf("expected ErrValidation & credentials.ErrValidation, got %v", err)
+		if !errors.Is(err, ErrValidation) || !errors.Is(err, credential.ErrValidation) {
+			t.Fatalf("expected ErrValidation & credential.ErrValidation, got %v", err)
 		}
 	})
 
@@ -509,8 +509,8 @@ func TestNormalizeFailClosedErrorPropagation(t *testing.T) {
 			},
 		}
 		_, err = Normalize(oc2)
-		if !errors.Is(err, ErrCapability) || !errors.Is(err, credentials.ErrCapability) {
-			t.Fatalf("expected ErrCapability & credentials.ErrCapability, got %v", err)
+		if !errors.Is(err, ErrCapability) || !errors.Is(err, credential.ErrCapability) {
+			t.Fatalf("expected ErrCapability & credential.ErrCapability, got %v", err)
 		}
 	})
 

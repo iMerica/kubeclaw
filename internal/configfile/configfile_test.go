@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
-	"github.com/iMerica/kubeclaw/internal/credentials"
-	"github.com/iMerica/kubeclaw/internal/model"
+	"github.com/iMerica/kubeclaw/internal/policy/credential"
+	"github.com/iMerica/kubeclaw/internal/policy/model"
 	policyschema "github.com/iMerica/kubeclaw/internal/policy/schema"
 )
 
@@ -428,7 +428,7 @@ spec:
       expose: env
       env: GITHUB_TOKEN
 `,
-			wantErrIs: credentials.ErrValidation,
+			wantErrIs: credential.ErrValidation,
 			wantSub:   "unsafeAllowEnv",
 		},
 		{
@@ -456,7 +456,7 @@ spec:
       env: GITHUB_TOKEN
       unsafeAllowEnv: true
 `,
-			wantErrIs: credentials.ErrValidation,
+			wantErrIs: credential.ErrValidation,
 			wantSub:   "strict",
 		},
 		{
@@ -491,7 +491,7 @@ spec:
         header: Authorization
         prefix: "Bearer "
 `,
-			wantErrIs: credentials.ErrCapability,
+			wantErrIs: credential.ErrCapability,
 			wantSub:   "slack.com",
 		},
 		{

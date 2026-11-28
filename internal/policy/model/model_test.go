@@ -460,7 +460,7 @@ func TestValidateModelUnsafeAllowDirectEgressEscapeHatch(t *testing.T) {
 }
 
 func TestModelTypesGatewayNeutral(t *testing.T) {
-	path := filepath.Join("..", "..", "api", "v1alpha1", "model_types.go")
+	path := filepath.Join("..", "..", "..", "api", "v1alpha1", "model_types.go")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)

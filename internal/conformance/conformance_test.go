@@ -8,7 +8,7 @@ import (
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
 	"github.com/iMerica/kubeclaw/internal/backend"
-	"github.com/iMerica/kubeclaw/internal/capability"
+	"github.com/iMerica/kubeclaw/internal/policy/capability"
 	"github.com/iMerica/kubeclaw/internal/compiler"
 	"github.com/iMerica/kubeclaw/internal/conformance"
 	"github.com/iMerica/kubeclaw/internal/intent"

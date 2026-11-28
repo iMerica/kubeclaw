@@ -1,4 +1,4 @@
-package credentials
+package credential
 
 import (
 	"errors"

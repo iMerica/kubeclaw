@@ -13,8 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
-	"github.com/iMerica/kubeclaw/internal/credentials"
-	"github.com/iMerica/kubeclaw/internal/model"
+	"github.com/iMerica/kubeclaw/internal/policy/credential"
+	"github.com/iMerica/kubeclaw/internal/policy/model"
 	policyschema "github.com/iMerica/kubeclaw/internal/policy/schema"
 	"github.com/iMerica/kubeclaw/internal/storage"
 	"github.com/iMerica/kubeclaw/internal/tools"
@@ -147,7 +147,7 @@ func Validate(oc *v1alpha1.OpenClaw) error {
 	if isoLevel == "" {
 		isoLevel = v1alpha1.IsolationLevelSandboxed
 	}
-	if _, err := credentials.ValidateCredentials(oc.Spec.Credentials, oc.Spec.Network, isoLevel); err != nil {
+	if _, err := credential.ValidateCredentials(oc.Spec.Credentials, oc.Spec.Network, isoLevel); err != nil {
 		return err
 	}
 

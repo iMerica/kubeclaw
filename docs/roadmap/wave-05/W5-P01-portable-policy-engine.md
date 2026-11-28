@@ -2,7 +2,7 @@
 id: "W5-P01"
 wave: 5
 title: "Portable policy engine"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W3-P07"
@@ -85,3 +85,26 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+## Handoff (2026-11-28)
+
+Changed files:
+- moved: `internal/model` -> `internal/policy/model`, `internal/credentials` -> `internal/policy/credential` (package `credential`), `internal/capability` -> `internal/policy/capability` (ADR-021.1); importers updated.
+- new: `internal/policy/policy.go` (Decide, CheckDirectProviderEgress, GatewayMediated, ActiveUpstreams), `internal/policy/match/match.go` (single host matcher), tests `policy_test.go`, `match/match_test.go`.
+- `internal/policy/model/model.go`: exported single provider upstream table (`Upstream`, `UpstreamFor`).
+- `internal/policy/schema/network.go`: matching delegates to `match.Rule`.
+- thin backends: `internal/backend/docker/network/validate.go` and `internal/backend/kubernetes/network/compiler.go` call `policy.CheckDirectProviderEgress`; their duplicated C-02 copies were deleted.
+
+Upstream versions: none changed.
+
+Commands: `go build ./...`, `go vet ./internal/...`, `go test ./internal/... ./test/conformance/... ./cmd/...`: all pass.
+
+Decisions:
+- Precedence: explicit deny (local-only extension) > allow (host+port+protocol) > default deny; invalid targets deny. Order-independent.
+- `match.Rule` (grant semantics: exact or one-label wildcard) vs `match.Covers` (reject-only, deliberately wide) are separate on purpose.
+- `internal/compiler` stays: it is the plan compiler (storage, runtime, telemetry), not policy. `internal/intent` calls the policy subpackages to build the normalized intent; intent cannot import the root engine (cycle), so the root engine works on the normalized intent.
+- Behavior change (stricter): local C-02 now also covers providers named by gateway-exposed credentials, matching production. Before, only production did this.
+
+Unresolved risks: backend error messages for C-02 changed text (codes and causes unchanged).
+
+Follow-ups: W5-P02 (CLI check uses `policy.Decide`), W5-P03 (model allowlist, bypass), W5-P04, W5-P06.

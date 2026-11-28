@@ -20,7 +20,7 @@ import (
 	"github.com/iMerica/kubeclaw/internal/backend"
 	k8smodel "github.com/iMerica/kubeclaw/internal/backend/kubernetes/model"
 	"github.com/iMerica/kubeclaw/internal/intent"
-	coremodel "github.com/iMerica/kubeclaw/internal/model"
+	coremodel "github.com/iMerica/kubeclaw/internal/policy/model"
 )
 
 // handlerTransport routes outbound HTTP requests from Evaluator directly into
@@ -62,13 +62,13 @@ func doEvalRequest(t *testing.T, eval *k8smodel.Evaluator, path string, headers 
 }
 
 // TestNT06_StrictAPIKeyAuthAndEmptyKeysFailClosed verifies Security Gate NT-06 & Condition C-07:
-// - Generated Agentgateway v1.7.0 config ALWAYS hardcodes apiKey.mode: strict and readOnlyRootFilesystem: true.
-// - Missing or invalid API key on both /v1/messages (Anthropic) and /v1/chat/completions (OpenAI) returns 401.
-// - Empty apiKey.keys list with mode: strict fails closed with 401 (never 200).
-// - Valid x-api-key and valid Authorization: Bearer succeed (200), stripping client key and injecting real provider key.
-// - Negative control: mutating mode to optional fails open (200) at runtime and is caught statically by ValidateConfig.
-// - Static config validator rejects missing apiKey, omitted mode, mode: optional, empty keys, missing CEL headers,
-//   apiKey.keys[].budgets without DB, and missing config.session.key.
+//   - Generated Agentgateway v1.7.0 config ALWAYS hardcodes apiKey.mode: strict and readOnlyRootFilesystem: true.
+//   - Missing or invalid API key on both /v1/messages (Anthropic) and /v1/chat/completions (OpenAI) returns 401.
+//   - Empty apiKey.keys list with mode: strict fails closed with 401 (never 200).
+//   - Valid x-api-key and valid Authorization: Bearer succeed (200), stripping client key and injecting real provider key.
+//   - Negative control: mutating mode to optional fails open (200) at runtime and is caught statically by ValidateConfig.
+//   - Static config validator rejects missing apiKey, omitted mode, mode: optional, empty keys, missing CEL headers,
+//     apiKey.keys[].budgets without DB, and missing config.session.key.
 func TestNT06_StrictAPIKeyAuthAndEmptyKeysFailClosed(t *testing.T) {
 	const (
 		clientKey    = "kc-client-token-valid-001"
@@ -228,7 +228,9 @@ func TestNT06_StrictAPIKeyAuthAndEmptyKeysFailClosed(t *testing.T) {
 		}{
 			{
 				name: "apiKey mode optional (fail-open trap)",
-				fn:   func(c *k8smodel.AgentgatewayConfig) { c.Binds[0].Listeners[0].Routes[0].Policies.APIKey.Mode = "optional" },
+				fn: func(c *k8smodel.AgentgatewayConfig) {
+					c.Binds[0].Listeners[0].Routes[0].Policies.APIKey.Mode = "optional"
+				},
 			},
 			{
 				name: "apiKey mode omitted (defaults to optional)",

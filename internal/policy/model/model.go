@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
+	"github.com/iMerica/kubeclaw/internal/policy/match"
 )
 
 var (
@@ -84,11 +85,43 @@ type NormalizedGatewayPolicy struct {
 	UnsafeAllowDirectEgress bool
 }
 
-type upstreamTarget struct {
-	provider               v1alpha1.ModelProvider
-	host                   string
-	isVertexPattern        bool
-	displayUpstreamPattern string
+// Upstream is a model provider's direct upstream host (or the Vertex regional
+// pattern). It is the single provider table used by every C-02 check.
+type Upstream struct {
+	Provider string
+	Host     string
+	Vertex   bool
+	Display  string
+}
+
+// CoveredBy reports whether an egress rule pattern could reach this upstream
+// under any backend's reading of the pattern (deliberately wide; reject-only).
+func (u Upstream) CoveredBy(pattern string) bool {
+	if u.Vertex {
+		return match.CoversVertex(pattern)
+	}
+	return match.Covers(pattern, u.Host)
+}
+
+// UpstreamFor returns the direct upstream of a provider. customHost is the
+// normalized model.baseURL host, used only for the custom provider.
+func UpstreamFor(provider, customHost string) (Upstream, bool) {
+	switch v1alpha1.ModelProvider(provider) {
+	case v1alpha1.ModelProviderAnthropic:
+		return Upstream{Provider: provider, Host: "api.anthropic.com", Display: "api.anthropic.com"}, true
+	case v1alpha1.ModelProviderOpenAI:
+		return Upstream{Provider: provider, Host: "api.openai.com", Display: "api.openai.com"}, true
+	case v1alpha1.ModelProviderGemini:
+		return Upstream{Provider: provider, Host: "generativelanguage.googleapis.com", Display: "generativelanguage.googleapis.com"}, true
+	case v1alpha1.ModelProviderVertex:
+		return Upstream{Provider: provider, Vertex: true, Display: "*-aiplatform.googleapis.com"}, true
+	case v1alpha1.ModelProviderCustom:
+		if customHost == "" {
+			return Upstream{}, false
+		}
+		return Upstream{Provider: provider, Host: customHost, Display: customHost}, true
+	}
+	return Upstream{}, false
 }
 
 // ValidateModel validates and normalizes ModelSpec and enforces Security Condition C-02
@@ -159,11 +192,11 @@ func ValidateModelWithIsolation(
 		upstreams := collectActiveUpstreams(provider, fallbacks, customHost)
 		for _, rule := range network.Allow {
 			for _, upstream := range upstreams {
-				if allowHostCoversUpstream(rule.Host, upstream) {
+				if upstream.CoveredBy(rule.Host) {
 					return NormalizedModel{}, &DirectEgressBypassError{
-						Provider:    upstream.provider,
+						Provider:    v1alpha1.ModelProvider(upstream.Provider),
 						AllowedHost: rule.Host,
-						Upstream:    upstream.displayUpstreamPattern,
+						Upstream:    upstream.Display,
 					}
 				}
 			}
@@ -393,16 +426,16 @@ func collectActiveUpstreams(
 	primary v1alpha1.ModelProvider,
 	fallbacks []NormalizedFallback,
 	customHost string,
-) []upstreamTarget {
+) []Upstream {
 	seen := make(map[v1alpha1.ModelProvider]struct{}, 1+len(fallbacks))
-	var targets []upstreamTarget
+	var targets []Upstream
 
 	addProvider := func(p v1alpha1.ModelProvider) {
 		if _, ok := seen[p]; ok {
 			return
 		}
 		seen[p] = struct{}{}
-		if u, ok := providerUpstream(p, customHost); ok {
+		if u, ok := UpstreamFor(string(p), customHost); ok {
 			targets = append(targets, u)
 		}
 	}
@@ -412,96 +445,4 @@ func collectActiveUpstreams(
 		addProvider(fb.Provider)
 	}
 	return targets
-}
-
-func providerUpstream(p v1alpha1.ModelProvider, customHost string) (upstreamTarget, bool) {
-	switch p {
-	case v1alpha1.ModelProviderAnthropic:
-		return upstreamTarget{
-			provider:               p,
-			host:                   "api.anthropic.com",
-			displayUpstreamPattern: "api.anthropic.com",
-		}, true
-	case v1alpha1.ModelProviderOpenAI:
-		return upstreamTarget{
-			provider:               p,
-			host:                   "api.openai.com",
-			displayUpstreamPattern: "api.openai.com",
-		}, true
-	case v1alpha1.ModelProviderGemini:
-		return upstreamTarget{
-			provider:               p,
-			host:                   "generativelanguage.googleapis.com",
-			displayUpstreamPattern: "generativelanguage.googleapis.com",
-		}, true
-	case v1alpha1.ModelProviderVertex:
-		return upstreamTarget{
-			provider:               p,
-			isVertexPattern:        true,
-			displayUpstreamPattern: "*-aiplatform.googleapis.com",
-		}, true
-	case v1alpha1.ModelProviderCustom:
-		if customHost == "" {
-			return upstreamTarget{}, false
-		}
-		return upstreamTarget{
-			provider:               p,
-			host:                   customHost,
-			displayUpstreamPattern: customHost,
-		}, true
-	default:
-		return upstreamTarget{}, false
-	}
-}
-
-func allowHostCoversUpstream(rawRuleHost string, upstream upstreamTarget) bool {
-	ruleHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rawRuleHost)), ".")
-	if ruleHost == "" {
-		return false
-	}
-	if ruleHost == "*" || ruleHost == "**" {
-		return true
-	}
-
-	if upstream.isVertexPattern {
-		return allowHostCoversVertex(ruleHost)
-	}
-	return allowHostCoversConcreteHost(ruleHost, upstream.host)
-}
-
-func allowHostCoversVertex(ruleHost string) bool {
-	const vertexSuffix = "-aiplatform.googleapis.com"
-	if ruleHost == "aiplatform.googleapis.com" || ruleHost == "*"+vertexSuffix || ruleHost == "*aiplatform.googleapis.com" {
-		return true
-	}
-	if strings.HasSuffix(ruleHost, vertexSuffix) {
-		prefix := strings.TrimSuffix(ruleHost, vertexSuffix)
-		if prefix != "" && !strings.Contains(prefix, ".") {
-			return true
-		}
-	}
-	if strings.HasPrefix(ruleHost, "*.") {
-		domain := strings.TrimPrefix(ruleHost, "*.")
-		return domain == "googleapis.com" || strings.HasSuffix("googleapis.com", "."+domain)
-	}
-	if strings.HasPrefix(ruleHost, "**.") {
-		domain := strings.TrimPrefix(ruleHost, "**.")
-		return domain == "googleapis.com" || strings.HasSuffix("googleapis.com", "."+domain)
-	}
-	return false
-}
-
-func allowHostCoversConcreteHost(ruleHost string, targetHost string) bool {
-	if ruleHost == targetHost {
-		return true
-	}
-	if strings.HasPrefix(ruleHost, "*.") {
-		domain := strings.TrimPrefix(ruleHost, "*.")
-		return domain != "" && strings.HasSuffix(targetHost, "."+domain)
-	}
-	if strings.HasPrefix(ruleHost, "**.") {
-		domain := strings.TrimPrefix(ruleHost, "**.")
-		return domain != "" && (targetHost == domain || strings.HasSuffix(targetHost, "."+domain))
-	}
-	return false
 }

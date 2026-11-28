@@ -320,10 +320,10 @@ func TestApplyPolicy_ExplicitHostPortAndNoBareHostnames(t *testing.T) {
 		Network: intent.NetworkIntent{
 			Default: "deny",
 			Allow: []intent.NetworkAllowRuleIntent{
-				{Host: "api.github.com", Protocol: "https"},           // defaults to :443
-				{Host: "docs.example.com", Protocol: "http"},          // defaults to :80
-				{Host: "*.slack.com", Port: 443, Protocol: "https"},   // explicit :443
-				{Host: "wss.slack.com", Port: 8443, Protocol: "tls"},  // explicit :8443
+				{Host: "api.github.com", Protocol: "https"},            // defaults to :443
+				{Host: "docs.example.com", Protocol: "http"},           // defaults to :80
+				{Host: "*.slack.com", Port: 443, Protocol: "https"},    // explicit :443
+				{Host: "wss.slack.com", Port: 8443, Protocol: "tls"},   // explicit :8443
 				{Host: "api.github.com", Port: 443, Protocol: "https"}, // duplicate deduplicated
 			},
 		},
@@ -808,28 +808,40 @@ func TestC01AndNT12_NegativeSecurityAndCapabilityRejections(t *testing.T) {
 			mutate: func(in *intent.OpenClawIntent) { in.Network.Default = "" },
 		},
 		{
-			name:   "protocol udp",
-			mutate: func(in *intent.OpenClawIntent) { in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "dns.example.com", Port: 53, Protocol: "udp"}} },
+			name: "protocol udp",
+			mutate: func(in *intent.OpenClawIntent) {
+				in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "dns.example.com", Port: 53, Protocol: "udp"}}
+			},
 		},
 		{
-			name:   "protocol raw tcp",
-			mutate: func(in *intent.OpenClawIntent) { in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "db.example.com", Port: 5432, Protocol: "tcp"}} },
+			name: "protocol raw tcp",
+			mutate: func(in *intent.OpenClawIntent) {
+				in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "db.example.com", Port: 5432, Protocol: "tcp"}}
+			},
 		},
 		{
-			name:   "multi-label wildcard **.github.com",
-			mutate: func(in *intent.OpenClawIntent) { in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "**.github.com", Port: 443, Protocol: "https"}} },
+			name: "multi-label wildcard **.github.com",
+			mutate: func(in *intent.OpenClawIntent) {
+				in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "**.github.com", Port: 443, Protocol: "https"}}
+			},
 		},
 		{
-			name:   "IP literal 1.1.1.1 in allow",
-			mutate: func(in *intent.OpenClawIntent) { in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "1.1.1.1", Port: 443, Protocol: "https"}} },
+			name: "IP literal 1.1.1.1 in allow",
+			mutate: func(in *intent.OpenClawIntent) {
+				in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "1.1.1.1", Port: 443, Protocol: "https"}}
+			},
 		},
 		{
-			name:   "CIDR literal 10.0.0.0/8 in allow",
-			mutate: func(in *intent.OpenClawIntent) { in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "10.0.0.0/8", Port: 443, Protocol: "https"}} },
+			name: "CIDR literal 10.0.0.0/8 in allow",
+			mutate: func(in *intent.OpenClawIntent) {
+				in.Network.Allow = []intent.NetworkAllowRuleIntent{{Host: "10.0.0.0/8", Port: 443, Protocol: "https"}}
+			},
 		},
 		{
-			name:   "extensions.cidrs when unsupported",
-			mutate: func(in *intent.OpenClawIntent) { in.Network.Extensions = &intent.NetworkExtensionsIntent{CIDRs: []string{"203.0.113.0/24"}} },
+			name: "extensions.cidrs when unsupported",
+			mutate: func(in *intent.OpenClawIntent) {
+				in.Network.Extensions = &intent.NetworkExtensionsIntent{CIDRs: []string{"203.0.113.0/24"}}
+			},
 		},
 		{
 			name: "extensions.httpConstraints when unsupported",
@@ -848,13 +860,17 @@ func TestC01AndNT12_NegativeSecurityAndCapabilityRejections(t *testing.T) {
 			},
 		},
 		{
-			name:   "allowWebSocketOnHTTP in default mode",
-			mutate: func(in *intent.OpenClawIntent) { in.Network.Extensions = &intent.NetworkExtensionsIntent{AllowWebSocketOnHTTP: true} },
+			name: "allowWebSocketOnHTTP in default mode",
+			mutate: func(in *intent.OpenClawIntent) {
+				in.Network.Extensions = &intent.NetworkExtensionsIntent{AllowWebSocketOnHTTP: true}
+			},
 		},
 		{
-			name:   "allowWebSocketOnHTTP under L7 MITM",
-			mutate: func(in *intent.OpenClawIntent) { in.Network.Extensions = &intent.NetworkExtensionsIntent{AllowWebSocketOnHTTP: true} },
-			cfg:    Config{HTTPSInspection: HTTPSInspectionL7MITM},
+			name: "allowWebSocketOnHTTP under L7 MITM",
+			mutate: func(in *intent.OpenClawIntent) {
+				in.Network.Extensions = &intent.NetworkExtensionsIntent{AllowWebSocketOnHTTP: true}
+			},
+			cfg: Config{HTTPSInspection: HTTPSInspectionL7MITM},
 		},
 		{
 			name:   "kubernetes target rejected by local docker backend",

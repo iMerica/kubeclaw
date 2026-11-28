@@ -99,7 +99,7 @@ func TestNT12_PositivePortableSpecsPassEndToEnd(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("canonical examples/openclaw.local.yaml passes local baseline", func(t *testing.T) {
-		path := filepath.Join("..", "..", "examples", "openclaw.local.yaml")
+		path := filepath.Join("..", "..", "..", "examples", "openclaw.local.yaml")
 		oc, err := configfile.LoadFile(path)
 		if err != nil {
 			t.Fatalf("LoadFile(%s) failed: %v", path, err)
@@ -119,7 +119,7 @@ func TestNT12_PositivePortableSpecsPassEndToEnd(t *testing.T) {
 	})
 
 	t.Run("canonical examples/openclaw.production.yaml passes kubernetes baseline", func(t *testing.T) {
-		path := filepath.Join("..", "..", "examples", "openclaw.production.yaml")
+		path := filepath.Join("..", "..", "..", "examples", "openclaw.production.yaml")
 		oc, err := configfile.LoadFile(path)
 		if err != nil {
 			t.Fatalf("LoadFile(%s) failed: %v", path, err)
@@ -1028,7 +1028,7 @@ spec:
 				if !errors.Is(err, intent.ErrCapability) {
 					t.Fatalf("expected errors.Is(err, intent.ErrCapability)=true, got false for %v", err)
 				}
-				if ! backend.IsFailClosed(err) {
+				if !backend.IsFailClosed(err) {
 					t.Fatalf("expected backend.IsFailClosed(err)=true, got false for %v", err)
 				}
 			}
@@ -1092,19 +1092,19 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 	}
 
 	tests := []struct {
-		name            string
-		plan            func() *compiler.CompiledPlan
-		caps            func() backend.Capabilities
-		wantCap         string
-		wantField       string
-		wantComponent   backend.Component
-		wantRequested   string
-		wantAvailable   string
+		name          string
+		plan          func() *compiler.CompiledPlan
+		caps          func() backend.Capabilities
+		wantCap       string
+		wantField     string
+		wantComponent backend.Component
+		wantRequested string
+		wantAvailable string
 	}{
 		{
-			name: "target mismatch between plan and capabilities",
-			plan: func() *compiler.CompiledPlan { return basePlan(intent.TargetLocal) },
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetKubernetes) },
+			name:          "target mismatch between plan and capabilities",
+			plan:          func() *compiler.CompiledPlan { return basePlan(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetKubernetes) },
 			wantCap:       "runtime.target",
 			wantField:     "spec.runtime.target",
 			wantComponent: backend.ComponentRuntime,
@@ -1117,7 +1117,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				p := basePlan(intent.RuntimeTarget("serverless"))
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "runtime.target",
 			wantField:     "spec.runtime.target",
 			wantComponent: backend.ComponentRuntime,
@@ -1195,7 +1195,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				p.Requirements.HasUnsafeEnvCredentials = true
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "isolation.strict.noUnsafeEnvCredentials",
 			wantField:     "spec.credentials",
 			wantComponent: backend.ComponentCredentials,
@@ -1211,7 +1211,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				p.Requirements.AllowsDirectModelEgress = true
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "isolation.strict.noUnsafeDirectModelEgress",
 			wantField:     "spec.model.gateway.unsafeAllowDirectEgress",
 			wantComponent: backend.ComponentModelGateway,
@@ -1250,7 +1250,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				}
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "network.defaultDeny",
 			wantField:     "spec.network.default",
 			wantComponent: backend.ComponentNetworkPolicy,
@@ -1310,7 +1310,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				p.Requirements.UsesMultiLabelWildcard = true
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "network.multiLabelWildcard",
 			wantField:     "spec.network.allow",
 			wantComponent: backend.ComponentNetworkPolicy,
@@ -1324,7 +1324,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				p.Requirements.Protocols = []string{"https", "quic"}
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "network.protocol",
 			wantField:     "spec.network.allow.protocol",
 			wantComponent: backend.ComponentNetworkPolicy,
@@ -1352,7 +1352,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				p.Requirements.CredentialExposeModes = []intent.CredentialExposeMode{intent.CredentialExposeEnv}
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "credentials.exposeMode",
 			wantField:     "spec.credentials.expose",
 			wantComponent: backend.ComponentCredentials,
@@ -1366,7 +1366,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				p.Requirements.CredentialInjectionLocations = []string{"query"}
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "credentials.injectionLocation",
 			wantField:     "spec.credentials.inject.location",
 			wantComponent: backend.ComponentCredentials,
@@ -1380,7 +1380,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				p.Requirements.CredentialProviders = []string{"custom-hsm"}
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "credentials.provider",
 			wantField:     "spec.credentials.source.provider",
 			wantComponent: backend.ComponentCredentials,
@@ -1473,7 +1473,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				}
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "modelGateway.directProviderEgressBlocked",
 			wantField:     "spec.network.allow",
 			wantComponent: backend.ComponentModelGateway,
@@ -1658,7 +1658,7 @@ func TestValidatePlanCapabilities_AllDimensionsFailClosed(t *testing.T) {
 				p.Requirements.RequiresIdleSuspend = true
 				return p
 			},
-			caps: func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
+			caps:          func() backend.Capabilities { return backend.PortableBaselineCapabilities(intent.TargetLocal) },
 			wantCap:       "scale.idleSuspend",
 			wantField:     "spec.scale.idleSuspend",
 			wantComponent: backend.ComponentRuntime,

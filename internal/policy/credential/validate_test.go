@@ -1,4 +1,4 @@
-package credentials
+package credential
 
 import (
 	"errors"
@@ -275,10 +275,10 @@ func TestValidateCredentials_UnsafeEnvPolicyC03(t *testing.T) {
 
 func TestValidateCredentials_CapabilityRejectionsADR009(t *testing.T) {
 	cases := []struct {
-		name        string
-		cred        v1alpha1.CredentialSpec
-		network     v1alpha1.NetworkSpec
-		wantSubstr  string
+		name       string
+		cred       v1alpha1.CredentialSpec
+		network    v1alpha1.NetworkSpec
+		wantSubstr string
 	}{
 		{
 			name: "query injection rejected with ErrCapability",
@@ -693,7 +693,7 @@ func TestValidateCredentials_IdentifierAndSchemaValidationC01(t *testing.T) {
 }
 
 func TestCredentialTypesNoBackendTerms(t *testing.T) {
-	path := filepath.Join("..", "..", "api", "v1alpha1", "credential_types.go")
+	path := filepath.Join("..", "..", "..", "api", "v1alpha1", "credential_types.go")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)

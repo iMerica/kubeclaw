@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
-	"github.com/iMerica/kubeclaw/internal/credentials"
-	"github.com/iMerica/kubeclaw/internal/model"
+	"github.com/iMerica/kubeclaw/internal/policy/credential"
+	"github.com/iMerica/kubeclaw/internal/policy/model"
 	policyschema "github.com/iMerica/kubeclaw/internal/policy/schema"
 	"github.com/iMerica/kubeclaw/internal/storage"
 	"github.com/iMerica/kubeclaw/internal/tools"
@@ -37,7 +37,7 @@ func Normalize(oc *v1alpha1.OpenClaw) (*OpenClawIntent, error) {
 		return nil, wrapPolicyError(target, err)
 	}
 
-	credNorms, err := credentials.ValidateCredentials(oc.Spec.Credentials, oc.Spec.Network, v1alpha1.IsolationLevel(isolation))
+	credNorms, err := credential.ValidateCredentials(oc.Spec.Credentials, oc.Spec.Network, v1alpha1.IsolationLevel(isolation))
 	if err != nil {
 		return nil, wrapCredentialError(target, err)
 	}
@@ -188,7 +188,7 @@ func toNetworkIntent(norm policyschema.NormalizedNetworkPolicy, raw v1alpha1.Net
 	}
 }
 
-func toCredentialIntents(norms []credentials.NormalizedCredential, raw map[string]v1alpha1.CredentialSpec) []CredentialIntent {
+func toCredentialIntents(norms []credential.NormalizedCredential, raw map[string]v1alpha1.CredentialSpec) []CredentialIntent {
 	if len(norms) == 0 {
 		return nil
 	}
@@ -380,7 +380,7 @@ func wrapPolicyError(target RuntimeTarget, err error) error {
 }
 
 func wrapCredentialError(target RuntimeTarget, err error) error {
-	var capErr *credentials.CapabilityError
+	var capErr *credential.CapabilityError
 	if errors.As(err, &capErr) {
 		return &CapabilityError{
 			Target:  target,
@@ -389,7 +389,7 @@ func wrapCredentialError(target RuntimeTarget, err error) error {
 			Cause:   err,
 		}
 	}
-	var valErr *credentials.ValidationError
+	var valErr *credential.ValidationError
 	if errors.As(err, &valErr) {
 		return &ValidationError{
 			Field:   valErr.Field,
@@ -397,7 +397,7 @@ func wrapCredentialError(target RuntimeTarget, err error) error {
 			Cause:   err,
 		}
 	}
-	if errors.Is(err, credentials.ErrCapability) {
+	if errors.Is(err, credential.ErrCapability) {
 		return &CapabilityError{
 			Target:  target,
 			Field:   "spec.credentials",
