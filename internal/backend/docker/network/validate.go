@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/iMerica/kubeclaw/internal/policy"
+	coremodel "github.com/iMerica/kubeclaw/internal/policy/model"
 
 	"github.com/iMerica/kubeclaw/internal/backend"
 	dockerruntime "github.com/iMerica/kubeclaw/internal/backend/docker/runtime"
@@ -635,8 +636,11 @@ func validateDirectModelEgressC02(desired *intent.OpenClawIntent) ([]string, err
 	warnings, err := policy.CheckDirectProviderEgress(desired)
 	if err != nil {
 		var pe *policy.DirectEgressError
-		errors.As(err, &pe)
-		cause := backend.ErrPolicyViolation
+		if !errors.As(err, &pe) {
+			return nil, err
+		}
+		// Keep the local error chain (policy violation, not capability).
+		cause := fmt.Errorf("%w: %w", backend.ErrPolicyViolation, coremodel.ErrDirectEgressBypass)
 		if pe.Kind == policy.ViolationInvalidBaseURL {
 			cause = intent.ErrValidation
 		}
@@ -646,7 +650,7 @@ func validateDirectModelEgressC02(desired *intent.OpenClawIntent) ([]string, err
 			backend.ErrorCodePolicyViolation,
 			pe.Message,
 			pe.Remediation,
-			fmt.Errorf("%w: %w", cause, err),
+			cause,
 		)
 	}
 	return warnings, nil

@@ -580,7 +580,9 @@ func portsOverlap(a, b []int32) bool {
 func ValidateDirectProviderEgressBlocked(desired *intent.OpenClawIntent) error {
 	if _, err := policy.CheckDirectProviderEgress(desired); err != nil {
 		var pe *policy.DirectEgressError
-		errors.As(err, &pe)
+		if !errors.As(err, &pe) {
+			return err
+		}
 		return backend.NewError(
 			intent.TargetKubernetes,
 			backend.ComponentNetworkPolicy,

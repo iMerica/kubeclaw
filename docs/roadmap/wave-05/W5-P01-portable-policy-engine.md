@@ -2,7 +2,7 @@
 id: "W5-P01"
 wave: 5
 title: "Portable policy engine"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W3-P07"
@@ -108,3 +108,7 @@ Decisions:
 Unresolved risks: backend error messages for C-02 changed text (codes and causes unchanged).
 
 Follow-ups: W5-P02 (CLI check uses `policy.Decide`), W5-P03 (model allowlist, bypass), W5-P04, W5-P06.
+
+## Orchestrator acceptance (2026-11-28)
+
+Independent review PASS, no blocking findings. Prescribed fixes applied: nil-safe errors.As in both backends; docker C-02 keeps its policy-violation error chain. Non-blocking notes in W5-backlog.md.
