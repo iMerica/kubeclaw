@@ -182,7 +182,6 @@ Support levels reflect actual measured test runs in [`docs/roadmap/COMPATIBILITY
 | [Session Harness Notes](docs/benchmarks/sessions.md) | Reproducible in-process session harness methodology |
 | [Contributing](CONTRIBUTING.md) | How to propose and ship changes |
 | [Security Policy](SECURITY.md) | Private vulnerability reporting |
-| [Code of Conduct](CODE_OF_CONDUCT.md) | Community standards |
 | [Support](SUPPORT.md) | Where to ask for help |
 
 ## KubeClaw Enterprise
