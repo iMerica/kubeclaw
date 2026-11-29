@@ -2,7 +2,7 @@
 id: "W6-P04"
 wave: 6
 title: "Model and credential CLI"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W6-P01"
@@ -117,3 +117,7 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - Tests: list/show instructions, instruction parity with the local resolver and deploy namespaces, set writes + comments kept + audit, rerun idempotent (no write, no event), existing-identical no-op, invalid inputs exit 1 (no write), tls-only host exit 2, dry-run no write/no audit, unsafe env audited, audit failure blocks write, canary secret in env never in output/file/audit; model show, set + idempotent rerun, invalid exit 1, hatch only explicit + audited + removable, capability exit 2, dry-run, canary.
 - Unresolved risks: audit sinks are in-memory (same as `kubeclaw policy`; durable sink is W5 backlog). Policy CLI (`allow`/`deny`) still drops comments (owned by W5 package; could move to configedit). `credential set` replaces a whole entry, dropping comments inside that entry.
 - Follow-ups: W6-P05 (doctor can check supply), W6-P08.
+
+### Orchestrator acceptance (2026-11-28)
+
+Independent blocking-only review of 0a74beb: PASS. Both acceptance items met. Non-blocking carry-items (backlog): audit "applied" emitted before write (no "failed" follow-up on write error); hatch turn-off not audited and may leave empty `gateway: {}`; `credential remove --dry-run` shows no preview; `Load` stats after read (mode race); "Kubernetes Secret" wording in `credential show` (deploy-target noun, allowed as supply instructions).

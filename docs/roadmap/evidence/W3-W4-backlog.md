@@ -81,3 +81,10 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - Two stuck `DELETING` Actors on kind-substrate from pre-fix runs; investigate upstream delete without a worker pool.
 - `StartsUnderGVisor` WorkerPool listing jsonpath prints nothing (cosmetic).
 - W4-P10 review (PASS) non-blocking: OpenClaw `RestartWithPersistence` checks health only (data persistence shown on the probe Actor); `reachedTarget` 400 branch could also require `egress denied`; classify the bearer-token snapshot finding by offset before W4 closes.
+
+## W6 carry-item triage (2026-11-28)
+
+- W6-P02: `dev --timeout` unvalidated (0 gives unclear error); `--model-endpoint` host not checked against network.allow up front; lock PID may read 0 for a concurrent loser; verbose debug format strings outside copy.go.
+- W5/W6-P02: `policy.CheckDirectProviderEgressAudited` drops Emit errors; consider failing closed.
+- W6-P03: generic node sysctl inspector (non-kind clusters exit 2); empty tenant worker namespace after `deploy --delete`; storage skipped until live HTTPS object store. Gateway access URL moved to W6-P05.
+- W6-P04: audit "applied" before write with no "failed" follow-up; hatch turn-off not audited, may leave empty `gateway: {}`; `credential remove --dry-run` no preview; `configedit.Load` mode stat race; `allow`/`deny` still drop comments (could use configedit).
