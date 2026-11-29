@@ -2,7 +2,7 @@
 id: "W6-P07"
 wave: 6
 title: "Delete obsolete Helm-first UX"
-status: "pending"
+status: "review"
 priority: "high"
 dependencies:
   - "W6-P02"
@@ -72,8 +72,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] No dead Helm-centric user path remains.
-- [ ] Go tests and static analysis pass.
+- [x] No dead Helm-centric user path remains.
+- [x] Go tests and static analysis pass.
 
 ## Verification
 
@@ -96,3 +96,19 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Drift (2026-11-28, orchestrator)
+
+- `cmd/kubeclaw/main.go` still registered hidden `install`, `update`, `destroy`, `shell`, `skillstack`, `skillstack:{add,remove,list}`, and hidden `--release`. (`--namespace` and `--kubeconfig` remain used by `deploy`, `status`, `doctor`, `logs`, `connect`.)
+- `cmd/kubeclaw/version.go` still printed `chart: <ChartRef>`.
+- `internal/helm/**` was imported only by obsolete CLI commands plus dead legacy `internal/skillstack/**` and root `internal/doctor/*.go`.
+
+### Implementation handoff (2026-11-28)
+
+- Deleted: `cmd/kubeclaw/{install,install_test,update,destroy,shell,skillstack}.go`, `internal/helm/**`, `internal/skillstack/**`, `internal/doctor/{checks,gateway,gatewayapi,preflight,release}.go`, `internal/config/release.go`.
+- Modified: `cmd/kubeclaw/main.go` (removed obsolete commands, skillstack aliases, `--release`), `cmd/kubeclaw/version.go` (removed `chart:` line), `cmd/kubeclaw/main_test.go` (assert obsolete commands and `--release` are gone), `internal/config/defaults.go` (trimmed Helm-only constants).
+- Untouched: `charts/`.
+- Commands: `go vet ./...` ok; `go test ./...` ok (with loopback tests in `browser` and `storage` passing); `make test-cli` ok.
+- Decisions: ownership expanded with user approval to delete dead `internal/skillstack/**` and root `internal/doctor/*.go` so `internal/helm/**` could be completely removed.
+- Unresolved risks: none.
+- Follow-ups: W6-P08.

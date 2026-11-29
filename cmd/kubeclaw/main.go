@@ -13,7 +13,6 @@ import (
 
 var (
 	namespace  string
-	release    string
 	kubeconfig string
 	verbose    bool
 )
@@ -33,7 +32,6 @@ var rootCmd = &cobra.Command{
 
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&namespace, "namespace", "n", config.DefaultNamespace, "Kubernetes namespace")
-	rootCmd.PersistentFlags().StringVarP(&release, "release", "r", config.DefaultRelease, "Helm release name")
 	rootCmd.PersistentFlags().StringVar(&kubeconfig, "kubeconfig", "", "Path to kubeconfig (default: $KUBECONFIG or ~/.kube/config)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose output")
 
@@ -52,42 +50,9 @@ func init() {
 	versionCmd.Short = clicopy.VersionShort
 	rootCmd.AddCommand(statusCmd, doctorCmd, logsCmd, connectCmd, versionCmd)
 
-	// Obsolete Helm-first commands: hidden, deleted by W6-P07.
-	for _, c := range obsoleteCommands() {
-		c.Hidden = true
-		c.Deprecated = clicopy.Deprecated(c.Name())
-		rootCmd.AddCommand(c)
-	}
-	for _, f := range []string{"namespace", "release", "kubeconfig"} {
+	for _, f := range []string{"namespace", "kubeconfig"} {
 		_ = rootCmd.PersistentFlags().MarkHidden(f)
 	}
-
-	// Register colon-syntax aliases as top-level commands
-	rootCmd.AddCommand(&cobra.Command{
-		Use:    "skillstack:add",
-		Short:  "Enable a SkillStack domain (alias for skillstack add)",
-		Args:   cobra.ExactArgs(1),
-		Hidden: true,
-		RunE:   skillstackAddRunE,
-	})
-	rootCmd.AddCommand(&cobra.Command{
-		Use:    "skillstack:remove",
-		Short:  "Disable a SkillStack domain (alias for skillstack remove)",
-		Args:   cobra.ExactArgs(1),
-		Hidden: true,
-		RunE:   skillstackRemoveRunE,
-	})
-	rootCmd.AddCommand(&cobra.Command{
-		Use:    "skillstack:list",
-		Short:  "List SkillStack domains (alias for skillstack list)",
-		Hidden: true,
-		RunE:   skillstackListRunE,
-	})
-}
-
-// obsoleteCommands lists the Helm-first commands marked for deletion (W6-P07).
-func obsoleteCommands() []*cobra.Command {
-	return []*cobra.Command{installCmd, updateCmd, destroyCmd, shellCmd, skillstackCmd}
 }
 
 func main() {

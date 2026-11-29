@@ -25,13 +25,8 @@ func TestRootCommandSurface(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"install", "update", "destroy", "shell", "skillstack", "skillstack:add", "skillstack:remove", "skillstack:list"} {
-		if !hidden[name] {
-			t.Errorf("expected obsolete command %q to be hidden", name)
-		}
-	}
-	for _, c := range obsoleteCommands() {
-		if c.Deprecated == "" {
-			t.Errorf("obsolete command %q has no deprecation notice", c.Name())
+		if visible[name] || hidden[name] {
+			t.Errorf("obsolete command %q should be deleted", name)
 		}
 	}
 }
@@ -90,8 +85,7 @@ func TestRootCommandPersistentFlagDefaults(t *testing.T) {
 	if nsFlag == nil || nsFlag.DefValue != config.DefaultNamespace || !nsFlag.Hidden {
 		t.Fatalf("namespace flag: %+v", nsFlag)
 	}
-	relFlag := rootCmd.PersistentFlags().Lookup("release")
-	if relFlag == nil || relFlag.DefValue != config.DefaultRelease || !relFlag.Hidden {
-		t.Fatalf("release flag: %+v", relFlag)
+	if relFlag := rootCmd.PersistentFlags().Lookup("release"); relFlag != nil {
+		t.Fatalf("obsolete --release flag should be deleted: %+v", relFlag)
 	}
 }
