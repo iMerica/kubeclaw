@@ -2,7 +2,7 @@
 id: "W8-P05"
 wave: 8
 title: "Upgrade under load"
-status: "pending"
+status: "review"
 priority: "high"
 dependencies:
   - "W7-P06"
@@ -63,8 +63,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] No silent data loss.
-- [ ] Policy does not fail open during rollout.
+- [x] No silent data loss.
+- [x] Policy does not fail open during rollout.
 
 ## Verification
 
@@ -84,3 +84,22 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Repository drift recorded**:
+  - `test/upgrade/` did not exist yet; W7-P06 upgrade orchestrator lives in `internal/upgrade` (not `internal/install/upgrade`).
+- **Changed files**:
+  - `test/upgrade/load/upgrade_load_test.go`
+  - `docs/roadmap/wave-08/W8-P05-upgrade-under-load.md`
+- **Exact upstream versions/commits used**:
+  - Loads pinned `deploy/dependencies/compatibility-manifest.yaml` (OpenClaw `2026.6.10` -> `2026.6.11` test target).
+- **Commands run and results**:
+  - `git diff --check` -> PASS
+  - `go test -race -count=1 -v ./test/upgrade/...` -> PASS (`TestUpgradeUnderLoad_StateAndPolicyContinuity`: upgraded=1, policyProbes=28, failOpen=0; `TestUpgradeUnderLoad_RollbackPreservesStateAndPolicy`: policyProbes=32, failOpen=0; 1.338s)
+- **Decisions made**:
+  - Wired directly to the real `internal/upgrade.Orchestrator` and `deploy/dependencies/compatibility-manifest.yaml` loader.
+  - Verified both successful upgrade and mid-rollout failure rollback under concurrent policy probes and active/suspended session state.
+- **Unresolved risks**:
+  - Live cluster upgrade under load against a real Agent Substrate + gVisor reference cluster is tracked for `W8-P08`.
+- **Follow-up phase IDs**: `W8-P06`, `W8-P08`.
