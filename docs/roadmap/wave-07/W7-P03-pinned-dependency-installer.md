@@ -2,7 +2,7 @@
 id: "W7-P03"
 wave: 7
 title: "Pinned dependency installer"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W7-P02"
@@ -68,8 +68,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Repeated install converges safely.
-- [ ] No runtime `latest` resolution exists.
+- [x] Repeated install converges safely.
+- [x] No runtime `latest` resolution exists.
 
 ## Verification
 
@@ -89,3 +89,23 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Changed files**:
+  - `internal/install/dependencies/manifest.go`
+  - `internal/install/dependencies/installer.go`
+  - `internal/install/dependencies/dependencies_test.go`
+- **Repository drift recorded**:
+  - `deploy/dependencies/compatibility-manifest.yaml` already existed (from `W4-P01`) with exact digest-pinned versions from `COMPATIBILITY.md`; `internal/install/dependencies/` was greenfield and consumes it directly.
+- **Exact upstream versions/commits used**:
+  - Consumes `deploy/dependencies/compatibility-manifest.yaml` (OpenClaw `2026.6.10`, Agent Substrate `v1.0.1`, gVisor `release-20261102.0`, Agentgateway `v1.7.0`, Chromium `159.0.8154.13`).
+- **Commands run and results**:
+  - `go test -race -count=1 -v ./internal/install/dependencies/...` -> PASS (4/4 top-level tests, 4 subtests).
+- **Decisions made**:
+  - Strict fail-closed manifest validation rejects `:latest`, `latest` version strings, missing `@sha256:<64-hex>` digests, and invalid gVisor SHA-256 hex checksums.
+  - Ownership metadata (`app.kubernetes.io/managed-by=kubeclaw`, `kubeclaw.ai/install-owner=kubeclaw-installer`, version/digest annotations) stamped on every apply and persisted in `kubeclaw-system/kubeclaw-installed-dependencies` ConfigMap ledger.
+  - Foreign-owned components fail closed (`ErrForeignOwnership`); repeated installs with unchanged manifest converge with 0 applies.
+- **Unresolved risks**:
+  - Partial failure mid-install does not persist earlier applied components until `Save` runs at the end of `Install` (re-running `Install` is idempotent, so it will converge cleanly).
+- **Follow-up phase IDs**: `W7-P06`, `W7-P07`, `W7-P08`.
