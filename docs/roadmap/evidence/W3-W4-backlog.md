@@ -89,3 +89,4 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - W6-P03: generic node sysctl inspector (non-kind clusters exit 2); empty tenant worker namespace after `deploy --delete`; storage skipped until live HTTPS object store. Gateway access URL moved to W6-P05.
 - W6-P04: audit "applied" before write with no "failed" follow-up; hatch turn-off not audited, may leave empty `gateway: {}`; `credential remove --dry-run` no preview; `configedit.Load` mode stat race; `allow`/`deny` still drop comments (could use configedit).
 - W6-P06: `deploy.go` `load()` validates against `TargetKubernetes` before `promotion.Compare`, so local-only fields rejected by `configfile.Validate` exit 2 without rendering the `promotion.Format` gap report; no direct `!rep.Portable()` dry-run test in `deploy_test.go`.
+- W6-P08: `TestLiveProductionUXFlow` covers live `deploy --dry-run` (full apply/teardown UX exercised via fake cluster + separate cluster e2e suites).

@@ -2,7 +2,7 @@
 id: "W6-P08"
 wave: 6
 title: "UX acceptance gate"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W6-P04"
@@ -103,3 +103,7 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - Decisions: 0 steps requiring upstream knowledge; same `openclaw.yaml` from `kubeclaw dev --init` promotes local -> production without policy rewrite.
 - Unresolved risks: none.
 - Follow-ups: Wave 7.
+
+### Orchestrator acceptance (2026-11-28)
+
+Independent blocking-only review of `f9b9a0a`: PASS (0 blockers). Non-blocking carry-item recorded in `docs/roadmap/evidence/W3-W4-backlog.md` (`TestLiveProductionUXFlow` covers live `deploy --dry-run`; full live apply/teardown UX remains covered by cluster e2e suites). Wave 6 complete.
