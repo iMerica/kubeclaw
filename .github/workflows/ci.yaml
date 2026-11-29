@@ -3,7 +3,18 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "0 6 * * *"
   workflow_dispatch:
+    inputs:
+      run_live_local:
+        description: "Run live local sbx conformance gate (requires KVM runner)"
+        type: boolean
+        default: true
+      run_live_production:
+        description: "Run live production reference-cluster conformance gate"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -28,3 +39,89 @@ jobs:
             exit 0
           fi
           shellcheck -x "${files[@]}"
+
+  live-local-conformance:
+    name: Live Local Conformance (Scheduled)
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_live_local)
+    runs-on: ${{ vars.KUBECLAW_KVM_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Preflight KVM and sbx availability
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm is unavailable on this runner; configure vars.KUBECLAW_KVM_RUNNER with a KVM-capable host for live sbx conformance."
+            exit 1
+          fi
+          if ! command -v sbx >/dev/null 2>&1; then
+            echo "::error::sbx CLI is not installed on this runner; install pinned sbx v0.54.0."
+            exit 1
+          fi
+          sbx --version
+
+      - name: Run live local conformance suite
+        env:
+          KUBECLAW_LIVE_SBX: "1"
+        run: |
+          set -o pipefail
+          go test -v -count=1 ./test/e2e/local/... ./test/e2e/ux/... 2>&1 | tee "${RUNNER_TEMP}/live-local-conformance.log"
+
+      - name: Upload live local conformance logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-local-conformance-log
+          path: ${{ runner.temp }}/live-local-conformance.log
+          if-no-files-found: ignore
+
+  live-production-conformance:
+    name: Live Production Conformance (Scheduled)
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_live_production)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Configure reference cluster kubeconfig
+        env:
+          KUBECLAW_REF_KUBECONFIG_B64: ${{ secrets.KUBECLAW_REF_KUBECONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KUBECLAW_REF_KUBECONFIG_B64:-}" ]; then
+            echo "::error::secrets.KUBECLAW_REF_KUBECONFIG_B64 is not set; cannot run scheduled production reference-cluster conformance."
+            exit 1
+          fi
+          kc="${RUNNER_TEMP}/ref-kubeconfig"
+          umask 077
+          printf '%s' "${KUBECLAW_REF_KUBECONFIG_B64}" | base64 --decode > "${kc}"
+          echo "KUBECONFIG=${kc}" >> "${GITHUB_ENV}"
+
+      - name: Run live production conformance suite
+        env:
+          KUBECLAW_LIVE_KIND: "1"
+          KUBECLAW_KUBE_CONTEXT: ${{ vars.KUBECLAW_REF_KUBE_CONTEXT || 'kind-substrate' }}
+        run: |
+          set -o pipefail
+          go test -v -count=1 ./test/e2e/production/... ./test/e2e/ux/... 2>&1 | tee "${RUNNER_TEMP}/live-production-conformance.log"
+
+      - name: Upload live production conformance logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-production-conformance-log
+          path: ${{ runner.temp }}/live-production-conformance.log
+          if-no-files-found: ignore

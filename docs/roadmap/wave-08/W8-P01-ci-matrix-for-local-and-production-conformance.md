@@ -2,7 +2,7 @@
 id: "W8-P01"
 wave: 8
 title: "CI matrix for local and production conformance"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W7-P08"
@@ -68,8 +68,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Required PR gates are deterministic.
-- [ ] Expensive tests are scheduled but visible.
+- [x] Required PR gates are deterministic.
+- [x] Expensive tests are scheduled but visible.
 
 ## Verification
 
@@ -89,3 +89,29 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Repository drift recorded**:
+  - `.github/workflows/ci.yaml` previously ran only `shellcheck` with no conformance or scheduled live E2E jobs.
+  - `.github/workflows/ci-go.yaml` previously triggered only on `master` (omitting `platform-runtime-overhaul`) and lacked a conformance matrix and `kind`/controller PR job.
+  - `test/` already contained `test/conformance`, `test/security`, and `test/e2e/{local,production,ux,install}` with live suites gated by `KUBECLAW_LIVE_SBX=1` and `KUBECLAW_LIVE_KIND=1`.
+- **Changed files**:
+  - `.github/workflows/ci-go.yaml`
+  - `.github/workflows/ci.yaml`
+  - `test/conformance/kind_crd_test.go`
+  - `test/conformance/ci_workflow_test.go`
+  - `docs/roadmap/wave-08/W8-P01-ci-matrix-for-local-and-production-conformance.md`
+- **Pinned upstream versions/digests used**:
+  - `sigs.k8s.io/kind@v0.33.0`
+  - `kindest/node:v1.35.0@sha256:cf1d8a817f85226f8b256fca15fb0eebcb82ebc8598f496b9f9290f6cffb4688` (matching `COMPATIBILITY.md`)
+- **Commands run and results**:
+  - `git diff --check` -> PASS
+  - `go test -race -count=1 ./test/conformance/... ./test/security/... ./internal/controller/...` -> PASS (`test/conformance` 1.196s, `test/security` 1.431s, `internal/controller` 1.438s)
+- **Decisions made**:
+  - Kept PR gates (`build`, `lint`, `test`, `conformance` matrix for `local`/`kubernetes`, `kind-controller`, `security`, `goreleaser-check`, `shellcheck`) strictly deterministic and offline/ephemeral-kind only.
+  - Scheduled live `sbx` (`KUBECLAW_LIVE_SBX=1`) and live reference-cluster (`KUBECLAW_LIVE_KIND=1`) suites in `ci.yaml` (`0 6 * * *` + `workflow_dispatch`), failing closed when KVM/`sbx` or `KUBECLAW_REF_KUBECONFIG_B64` is absent and uploading logs as visible artifacts.
+  - Enforced least-privilege `permissions: contents: read` on both workflows and validated workflow structure via `test/conformance/ci_workflow_test.go`.
+- **Unresolved risks**:
+  - Standard GitHub-hosted `ubuntu-latest` runners lack `/dev/kvm`; `live-local-conformance` requires configuring `vars.KUBECLAW_KVM_RUNNER` to a KVM-capable runner, and `live-production-conformance` requires `secrets.KUBECLAW_REF_KUBECONFIG_B64`. Both fail closed with explicit errors rather than silently passing.
+- **Follow-up phase IDs**: `W8-P02` through `W8-P08`.

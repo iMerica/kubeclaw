@@ -2,21 +2,29 @@ name: Go CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, platform-runtime-overhaul]
     paths:
       - "**.go"
       - "go.mod"
       - "go.sum"
+      - "config/crd/bases/**"
+      - "examples/**"
       - ".github/workflows/ci-go.yaml"
       - ".goreleaser.yaml"
   pull_request:
-    branches: [master]
+    branches: [master, platform-runtime-overhaul]
     paths:
       - "**.go"
       - "go.mod"
       - "go.sum"
+      - "config/crd/bases/**"
+      - "examples/**"
       - ".github/workflows/ci-go.yaml"
       - ".goreleaser.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -37,8 +45,7 @@ jobs:
         run: go mod download
 
       - name: Verify go.mod is tidy
-        run: |
-          go mod tidy -diff
+        run: go mod tidy -diff
 
       - name: Build
         run: go build -v ./...
@@ -76,6 +83,71 @@ jobs:
 
       - name: Check coverage
         run: go tool cover -func=coverage.out
+
+  conformance:
+    name: Conformance (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [local, kubernetes]
+        include:
+          - target: local
+            e2e_pkg: "./test/e2e/local/... ./test/e2e/ux/... ./test/e2e/install/..."
+          - target: kubernetes
+            e2e_pkg: "./test/e2e/production/..."
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run deterministic conformance and security suites
+        run: |
+          go test -race -v -count=1 \
+            ./test/conformance/... \
+            ./test/security/... \
+            ${{ matrix.e2e_pkg }}
+
+  kind-controller:
+    name: Kind Controller & CRD Conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KIND_VERSION: "v0.33.0"
+      KIND_NODE_IMAGE: "kindest/node:v1.35.0@sha256:cf1d8a817f85226f8b256fca15fb0eebcb82ebc8598f496b9f9290f6cffb4688"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install pinned kind
+        run: |
+          go install sigs.k8s.io/kind@${KIND_VERSION}
+          kind version
+
+      - name: Create ephemeral kind cluster
+        run: |
+          kind create cluster --name kubeclaw-ci --image "${KIND_NODE_IMAGE}" --wait 120s
+          kubectl cluster-info
+
+      - name: Apply OpenClaw CRD
+        run: |
+          kubectl apply -f config/crd/bases/kubeclaw.ai_openclaws.yaml
+          kubectl wait --for=condition=Established --timeout=60s crd/openclaws.kubeclaw.ai
+
+      - name: Run controller and kind CRD conformance tests
+        env:
+          KUBECLAW_KIND_CRD_CHECK: "1"
+        run: |
+          go test -race -v -count=1 ./internal/controller/... ./test/conformance/...
+
+      - name: Delete ephemeral kind cluster
+        if: always()
+        run: kind delete cluster --name kubeclaw-ci
 
   security:
     name: Security
