@@ -2,7 +2,7 @@
 id: "W6-P03"
 wave: 6
 title: "Implement kubeclaw deploy"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W6-P01"
@@ -66,8 +66,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Production deploy uses same config model as dev.
-- [ ] Unsupported capability blocks before mutation where possible.
+- [x] Production deploy uses same config model as dev.
+- [x] Unsupported capability blocks before mutation where possible.
 
 ## Verification
 
@@ -112,3 +112,7 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - Decisions: see "Design decisions". Readiness = runtime Ready + sandbox verified (Agent Substrate gates on the `/healthz` wakeup probe); no URL is printed because production access goes through the control-plane proxy.
 - Unresolved risks: node proxy_arp is only verifiable on kind (docker exec); other clusters fail closed with exit 2 until a generic inspector exists. Tenant worker namespace (`kubeclaw-workers-<ns>`) is left empty after delete (runtime backend behavior). Storage backend skipped (durableDir only) until live HTTPS object store lands. ADR-013 all-target rejections from frozen v1alpha1 validation exit 1, not 2 (same as dev). Errors may include backend detail text (help stays clean). Requires RBAC to create TokenRequests in the control-plane namespace.
 - Follow-ups: W6-P05 (status/doctor for deployed workloads, gateway access), W6-P06 (dry-run diff), W6-P07.
+
+### Orchestrator acceptance (2026-11-28)
+
+Independent blocking-only review of 7cddca8..fb20b3c: FAIL (`--delete --dry-run` deleted; inline context label). Fixed in f11c320; re-review PASS. Non-blocking carry-items: generic node sysctl inspector (non-kind clusters exit 2); empty tenant worker namespace left after delete; storage skipped until live HTTPS object store; gateway access URL (W6-P05).
