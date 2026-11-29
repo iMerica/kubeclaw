@@ -2,7 +2,7 @@
 id: "W8-P06"
 wave: 8
 title: "Supply-chain and privilege regression suite"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W7-P05"
@@ -69,8 +69,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] No required image uses mutable tag without digest.
-- [ ] RBAC regression tests pass.
+- [x] No required image uses mutable tag without digest.
+- [x] RBAC regression tests pass.
 
 ## Verification
 
@@ -90,3 +90,24 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Repository drift recorded**:
+  - `test/security/supplychain/` and `test/security/rbac/` did not exist yet; created cleanly within W8-P06 ownership.
+  - Observed informational `docker.io/kindest/kindnetd:v20260820-69b56db7` entry in `deploy/dependencies/compatibility-manifest.yaml` lacks a `@sha256:` digest (not a required installed component; logged for W8-P07/backlog).
+- **Changed files**:
+  - `test/security/supplychain/supplychain_test.go`
+  - `test/security/rbac/rbac_test.go`
+  - `docs/roadmap/wave-08/W8-P06-supply-chain-and-privilege-regression-suite.md`
+- **Exact upstream versions/commits used**:
+  - Validates pinned digests in `deploy/dependencies/compatibility-manifest.yaml` and `deploy/**`.
+- **Commands run and results**:
+  - `git diff --check` -> PASS
+  - `go test -race -count=1 ./test/security/...` -> PASS (`test/security` 1.427s, `test/security/rbac` 1.113s, `test/security/supplychain` 1.376s)
+- **Decisions made**:
+  - Verified all required component images in `compatibility-manifest.yaml` and all Kubernetes manifests under `deploy/**` are pinned by `@sha256:<64hex>` with zero `:latest` tags and zero baseline security debt (`--no-sandbox`, `dangerouslyDisableDeviceAuth: true`, `changeme`).
+  - Verified release checksum/cosign/SBOM plumbing (`release/verify.sh`, `.goreleaser.yaml`) and least-privilege RBAC across `config/rbac/` and `deploy/` plus CI workflow permissions.
+- **Unresolved risks**:
+  - Live container-image CVE scanning (e.g., Trivy/Grype) runs in CI rather than offline `go test`.
+- **Follow-up phase IDs**: `W8-P07`, `W8-P08`.
