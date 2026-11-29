@@ -76,6 +76,10 @@ func (c *liveCluster) Ready(ctx context.Context, in *intent.OpenClawIntent) (boo
 
 func (c *liveCluster) Delete(ctx context.Context, in *intent.OpenClawIntent) error {
 	ref := backend.WorkloadRefFromIntent(in)
+	// A fresh process has no name mapping yet; teardown addresses the same names Up used.
+	if _, _, err := c.l.Stack.Directory.Register(in); err != nil {
+		return err
+	}
 	if err := c.l.Stack.Down(ctx, ref, backend.DeleteOptions{Force: true}); err != nil {
 		return err
 	}
@@ -84,7 +88,7 @@ func (c *liveCluster) Delete(ctx context.Context, in *intent.OpenClawIntent) err
 	if err := c.l.WaitActorGone(wctx, in); err != nil {
 		return err
 	}
-	return c.l.DeleteSupportNamespaces(ctx)
+	return c.l.DeleteProbeNamespace(ctx)
 }
 
 func (c *liveCluster) Close() { c.l.Close() }

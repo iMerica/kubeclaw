@@ -88,6 +88,7 @@ func RestConfig(cfg LiveConfig) (*rest.Config, error) {
 		return nil, fmt.Errorf("%w: kubeconfig: %v", ErrUnreachable, err)
 	}
 	rc.Timeout = 30 * time.Second
+	rc.WarningHandler = rest.NoWarnings{}
 	return rc, nil
 }
 
@@ -136,14 +137,12 @@ func Connect(ctx context.Context, cfg LiveConfig) (*Live, error) {
 		return nil, err
 	}
 	l.closers = append(l.closers, func() { _ = subClient.Close() })
-	none := false
+	// Persistence is the durableDir volume; snapshot fidelity keeps the runtime default
+	// (ADR-016.1 rejects NONE on Kubernetes), as in the W4-P10 gate.
 	subCfg := substrate.Config{
 		Client:             subClient,
 		SubstrateNamespace: SubstrateNamespace,
 		VolumeKind:         substrate.VolumeKindDurableDir,
-		// Persistence is durableDir only: no snapshots, so no object store is needed (W6-P03).
-		PreferredSnapshotFidelity: substrate.SnapshotFidelityNone,
-		GoldenSnapshots:           &none,
 	}
 	dir := NewActorDirectory(subCfg)
 	egress, err := network.NewGRPCEgressPolicyClient(network.GRPCEgressPolicyClientConfig{
@@ -218,16 +217,14 @@ func (l *Live) EnsureNamespaces(ctx context.Context) error {
 	return nil
 }
 
-// DeleteSupportNamespaces removes the gateway and probe namespaces (the workload namespace and
-// its user Secrets are kept).
-func (l *Live) DeleteSupportNamespaces(ctx context.Context) error {
-	var errs []error
-	for _, n := range []string{GatewayNamespace(l.cfg.Namespace), ProbeNamespace(l.cfg.Namespace)} {
-		if err := l.Clientset.CoreV1().Namespaces().Delete(ctx, n, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			errs = append(errs, err)
-		}
+// DeleteProbeNamespace removes the probe namespace. The workload and gateway namespaces hold
+// user-created Secrets and are kept.
+func (l *Live) DeleteProbeNamespace(ctx context.Context) error {
+	err := l.Clientset.CoreV1().Namespaces().Delete(ctx, ProbeNamespace(l.cfg.Namespace), metav1.DeleteOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
 	}
-	return errors.Join(errs...)
+	return err
 }
 
 // WaitActorGone waits until the runtime reports the workload gone.
@@ -301,6 +298,7 @@ func forwardAteapi(ctx context.Context, rc *rest.Config, cs kubernetes.Interface
 }
 
 var ctbGVRs = []schema.GroupVersionResource{
+	{Group: "certificates.k8s.io", Version: "v1", Resource: "clustertrustbundles"},
 	{Group: "certificates.k8s.io", Version: "v1beta1", Resource: "clustertrustbundles"},
 	{Group: "certificates.k8s.io", Version: "v1alpha1", Resource: "clustertrustbundles"},
 }
