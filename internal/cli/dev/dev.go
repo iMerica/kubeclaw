@@ -48,8 +48,9 @@ func fail(code int, msg string, err error) error { return &ExitError{Code: code,
 
 // Started is what a successful start reports.
 type Started struct {
-	URL     string
-	Healthy bool
+	URL       string
+	Healthy   bool
+	TokenFile string // host-only file holding the per-boot gateway token (never printed)
 }
 
 // Stack is the local backend as kubeclaw dev uses it. The real one wraps
@@ -162,7 +163,7 @@ func Run(ctx context.Context, out, errw io.Writer, o Options) error {
 		return fail(ExitFailure, ErrUnhealthy(o.Timeout.String()), nil)
 	}
 
-	fmt.Fprintln(out, Running(in.Name, s.URL, allowList(in), len(in.Credentials), in.Tools.Browser))
+	fmt.Fprintln(out, Running(in.Name, s.URL, s.TokenFile, allowList(in), len(in.Credentials), in.Tools.Browser))
 	if !o.Wait {
 		if err := st.Stop(context.WithoutCancel(ctx), in); err != nil {
 			return fail(ExitFailure, ErrStop(err), err)

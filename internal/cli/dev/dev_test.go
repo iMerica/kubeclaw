@@ -47,7 +47,9 @@ func (f *fakeStack) Down(context.Context, *intent.OpenClawIntent) error {
 }
 func (f *fakeStack) Close() {}
 
-func okStack() *fakeStack { return &fakeStack{preflight: backend.PreflightResult{Ready: true}, healthy: true} }
+func okStack() *fakeStack {
+	return &fakeStack{preflight: backend.PreflightResult{Ready: true}, healthy: true}
+}
 
 func setup(t *testing.T, f *fakeStack) (Options, *audit.Memory) {
 	t.Helper()

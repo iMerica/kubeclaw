@@ -22,7 +22,7 @@ const (
 	StepSmokeOK  = "OpenClaw started and passed its health check; stopped (--wait=false)."
 
 	NextSteps = `Next:
-  Open the URL above and sign in with your gateway token
+  Open the URL above and sign in with the gateway token
   kubeclaw status    Show health and policy
   kubeclaw doctor    Diagnose problems
   Ctrl-C             Stop OpenClaw`
@@ -35,7 +35,7 @@ const (
 func InitDone(path, env string) string { return fmt.Sprintf(InitWritten, path, env) }
 
 // Running prints the status block.
-func Running(name, url string, allow []string, creds int, browser bool) string {
+func Running(name, url, tokenFile string, allow []string, creds int, browser bool) string {
 	hosts := "none"
 	if len(allow) > 0 {
 		hosts = strings.Join(allow, ", ")
@@ -48,7 +48,8 @@ func Running(name, url string, allow []string, creds int, browser bool) string {
   URL          %s
   Egress       deny by default; allowed: %s
   Credentials  %d, injected on the way out (OpenClaw never holds them)
-  Browser      %s`, name, url, hosts, creds, b)
+  Browser      %s
+  Token        OPENCLAW_GATEWAY_TOKEN in %s (new on every start)`, name, url, hosts, creds, b, tokenFile)
 }
 
 // UnsafeAudit is printed whenever the unsafe direct model route is active.
