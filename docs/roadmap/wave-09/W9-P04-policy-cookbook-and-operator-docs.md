@@ -2,7 +2,7 @@
 id: "W9-P04"
 wave: 9
 title: "Policy cookbook and operator docs"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W5-P07"
@@ -66,8 +66,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Examples use only stable KubeClaw concepts.
-- [ ] Advanced backend docs are clearly separated.
+- [x] Examples use only stable KubeClaw concepts.
+- [x] Advanced backend docs are clearly separated.
 
 ## Verification
 
@@ -100,3 +100,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
   - Separated backend-specific details (`WorkerPool`, `ActorTemplate`, `atenet-egress`, `sbx` proxy) into `docs/operators/ADVANCED.md`.
 - **Unresolved risks:** None.
 - **Follow-up phase IDs:** `W9-P05`, `W9-P06`, `W9-P08`.
+
+### Orchestrator acceptance (2026-11-29)
+
+- Independent blocking-only review (`284d839b`): **PASS**.
+- Non-blocking carry-items logged in `docs/roadmap/evidence/W3-W4-backlog.md`: (1) phrase `Agentgateway` generically as "the model gateway" in `docs/policy/README.md` line 103; (2) add `--manifest <path>` (or `--rollback`) to the `kubeclaw upgrade` snippet in `docs/operators/README.md` line 40.
+- Status set to `complete`.

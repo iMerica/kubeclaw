@@ -112,3 +112,5 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - W8-P06: pin informational `docker.io/kindest/kindnetd:v20260820-69b56db7` entry in `deploy/dependencies/compatibility-manifest.yaml` by `@sha256:` digest; wire live container-image CVE scanning (Trivy/Grype) in CI.
 
 - **W9-P03 (non-blocking):** Tighten `docs/security/THREAT_MODEL.md` line 42 wording from "Every known gap from the independent security review (`W8-P07`) is listed below" to "Key accepted and tracked gaps" (Low items `SEC-08`, `SEC-11`, and `SEC-10`'s `verifyExisting` note live in `docs/roadmap/evidence/W8-P07-security-review.md`).
+- **W9-P04 (non-blocking):** In `docs/policy/README.md` line 103, phrase `Agentgateway` generically as "the model gateway" to keep upstream runtime names exclusively in `docs/operators/ADVANCED.md`.
+- **W9-P04 (non-blocking):** In `docs/operators/README.md` line 40, add `--manifest <path>` (or `--rollback`) to the `kubeclaw upgrade` snippet so it is directly runnable.
