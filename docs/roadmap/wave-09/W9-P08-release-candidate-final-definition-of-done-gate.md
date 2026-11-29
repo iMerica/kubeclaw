@@ -2,7 +2,7 @@
 id: "W9-P08"
 wave: 9
 title: "Release candidate final definition-of-done gate"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W9-P05"
@@ -69,9 +69,9 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Every final DoD item has evidence.
-- [ ] No critical known issue is hidden.
-- [ ] Release candidate is reproducible from documented artifacts.
+- [x] Every final DoD item has evidence.
+- [x] No critical known issue is hidden.
+- [x] Release candidate is reproducible from documented artifacts.
 
 ## Verification
 
@@ -106,3 +106,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
   - Recorded every `OVERVIEW.md` Final DoD item with exact support boundaries (`proven-smoke`, `pending-infra`, `harness-only`, ADR-017/019/020) and zero hidden critical issues.
 - **Unresolved risks:** Live GKE cluster validation and live session scale remain `pending-infra`; ADR-019 (`W4-P05`) and ADR-020 token delivery remain tracked in backlog.
 - **Follow-up phase IDs:** None (final phase of Wave 9).
+
+### Orchestrator acceptance (2026-11-29)
+
+- Independent release/security review (`b96bb786`): **PASS**.
+- Carry-items (already tracked): live GKE conformance & session scale (`pending-infra`), `W4-P05` production browser (ADR-019), SPIFFE token delivery (ADR-020), `SEC-08`–`SEC-11` in `docs/roadmap/evidence/W3-W4-backlog.md`.
+- Status set to `complete`. Wave 9 complete.
