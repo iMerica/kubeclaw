@@ -2,7 +2,7 @@
 id: "W6-P02"
 wave: 6
 title: "Implement kubeclaw dev"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W6-P01"
@@ -67,8 +67,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Fresh developer flow starts local OpenClaw.
-- [ ] Errors are actionable.
+- [x] Fresh developer flow starts local OpenClaw.
+- [x] Errors are actionable.
 
 ## Verification
 
@@ -104,3 +104,18 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 3. Foreground supervisor only; Ctrl-C/SIGTERM stops the gateway cleanly, keeps sandbox and state. `--wait=false` for CI smoke, `--down` full teardown, `--timeout`. `--detach` deferred (needs supervising kit).
 4. `--init` writes a minimal local config with `unsafeAllowDirectEgress: true` (commented as unsafe); `dev` prints an audit line when the hatch is set.
 5. Rerun: per-workload lock file; live holder exits 1, stale lock reclaimed, `Up` idempotent.
+
+### Implementation handoff (2026-11-28)
+
+- Changed files: `cmd/kubeclaw/dev.go` (new), `cmd/kubeclaw/main.go`, `cmd/kubeclaw/main_test.go`, `internal/cli/dev/{copy,dev,init,lock,sink,stack,dev_test}.go` (new), `internal/cli/surface/surface.go` (Dev stub removed), `internal/backend/docker/local/stack.go` (moved composer; helpers exported), `test/e2e/local/{composer,offline_test}.go` (aliases).
+- Upstream versions: unchanged (sbx v0.54.0, OpenClaw 2026.6.10 pinned digest).
+- Commands: `go vet` + `go test` on `./internal/cli/... ./cmd/kubeclaw/... ./internal/backend/docker/... ./test/e2e/local/...` ok; `make test-cli` ok; clean-worktree check ok before each commit.
+- Live smoke (KUBECLAW_LIVE_SBX=1, dummy model key, no model call): fresh `--init` then `dev --wait=false` rc 0; foreground `dev` health HTTP 200; second `dev` exits 1 naming the holder pid; SIGINT clean stop rc 0; `--down` rc 0, no sandbox left.
+- Unit tests (fake stack): smoke success + audit event, foreground stop on signal, invalid config 1, missing config points to `--init`, `--init` refuses overwrite, capability exit 2 (gateway without hatch, backend capability at start), runtime unavailable exit 3 without backend nouns, unhealthy stops + exit 1, rerun idempotent, rerun while running (child holder) + reclaim after holder exit, `--down`, non-local target, http model endpoint rejected.
+- Decisions: see "Design decisions". Gateway token is reported only as its host-only file path.
+- Unresolved risks: ADR-013 all-target rejections (udp, default allow, tls+mediated, query inject, hatch under strict) surface from frozen v1alpha1 validation as exit 1, not 2 (same as `kubeclaw policy`). `--detach` deferred (supervising kit). Browser sandbox is not stopped on Ctrl-C (removed by `--down`).
+- Follow-ups: W6-P03 (deploy), W6-P05 (status/doctor for dev workloads), W6-P07.
+
+### Orchestrator acceptance (2026-11-28)
+
+Independent blocking-only review of 52f6501..f55cdb2: PASS. Non-blocking carry-items: `CheckDirectProviderEgressAudited` drops Emit errors (pre-existing; consider fail closed); `--timeout` unvalidated (0 gives unclear error); `--model-endpoint` host not checked against network.allow up front; lock PID can read as 0 for a concurrent loser; verbose debug format strings outside copy.go.
