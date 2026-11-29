@@ -2,7 +2,7 @@
 id: "W8-P08"
 wave: 8
 title: "Scale and resilience publication gate"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W8-P02"
@@ -100,3 +100,8 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Live reference-cluster scale/chaos/upgrade runs remain `pending-infra` and are explicitly excluded from published claims.
 - **Follow-up phase IDs**: Wave 9 (`W9-P01`+).
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Independent review**: PASS (0 blockers, 0 non-blocking items).
+- **Status**: `complete` (Wave 8 complete).
