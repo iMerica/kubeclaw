@@ -2,7 +2,7 @@
 id: "W8-P08"
 wave: 8
 title: "Scale and resilience publication gate"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W8-P02"
@@ -65,8 +65,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Published claims match measured evidence.
-- [ ] Supported matrix is explicit.
+- [x] Published claims match measured evidence.
+- [x] Supported matrix is explicit.
 
 ## Verification
 
@@ -86,3 +86,17 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Changed files**:
+  - `docs/roadmap/evidence/W8-P08-scale-gate.md`
+  - `docs/roadmap/wave-08/W8-P08-scale-and-resilience-publication-gate.md`
+- **Commands run and results**:
+  - `go test -race -count=1 ./test/conformance/... ./test/perf/... ./test/stress/... ./test/failure/... ./test/upgrade/... ./test/security/...` -> PASS (all 8 packages)
+  - `git diff --check` -> PASS
+- **Decisions made**:
+  - Bounded Wave 9 publication claims strictly to measured evidence (`proven-smoke` for local `sbx` and `kind-substrate`; `pending-infra` for GKE reference cluster and numeric session scale).
+- **Unresolved risks**:
+  - Live reference-cluster scale/chaos/upgrade runs remain `pending-infra` and are explicitly excluded from published claims.
+- **Follow-up phase IDs**: Wave 9 (`W9-P01`+).
