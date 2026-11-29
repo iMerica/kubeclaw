@@ -2,7 +2,7 @@
 id: "W7-P05"
 wave: 7
 title: "Release signing, SBOM and immutable artifacts"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W7-P01"
@@ -124,3 +124,11 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - `goreleaser check` should be run in CI or on a host with `goreleaser` installed.
 - **Follow-up phase IDs**: `W7-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Review verdict**: PASS (independent blocking-only review, ADR-017; 0 blocking, 1 non-blocking).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`):
+  - `release/verify.sh` checks `--sbom` for non-empty presence rather than SPDX JSON schema validation.
+  - Run `goreleaser check` in CI (not installed locally).
+- **Status**: marked `complete`.
