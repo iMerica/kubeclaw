@@ -2,7 +2,7 @@
 id: "W8-P02"
 wave: 8
 title: "Session scale benchmark"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W8-P01"
@@ -109,3 +109,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Live 1/100/1000-session measurements require a provisioned GKE/reference cluster with Agent Substrate + gVisor; tracked as `pending-infra` in `docs/benchmarks/sessions.md` and gated before publication in `W8-P08`.
 - **Follow-up phase IDs**: `W8-P03`, `W8-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Independent review**: PASS (0 blockers).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`): wire `KUBECLAW_PERF_LIVE=1` driver selection in `TestSessionScaleProfiles_Reproducible` when live driver lands; short-circuit `runBounded` on `ctx.Done()`.
+- **Status**: `complete`.
