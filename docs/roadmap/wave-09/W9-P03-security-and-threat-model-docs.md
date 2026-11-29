@@ -2,7 +2,7 @@
 id: "W9-P03"
 wave: 9
 title: "Security and threat-model docs"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W8-P07"
@@ -90,3 +90,16 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-29)
+
+- **Repository drift recorded:** `SECURITY.md` still referenced the legacy Helm chart (`Helm chart templates/defaults`, `Latest chart release`); `docs/security/` did not exist. Updated `SECURITY.md` and created `docs/security/{THREAT_MODEL,POLICY,CREDENTIALS}.md` grounded in `W8-P07-security-review.md`, `W8-P08-scale-gate.md`, and `COMPATIBILITY.md`.
+- **Changed files:** `SECURITY.md`, `docs/security/THREAT_MODEL.md`, `docs/security/POLICY.md`, `docs/security/CREDENTIALS.md`, `docs/roadmap/wave-09/W9-P03-security-and-threat-model-docs.md`.
+- **Exact upstream versions/commits referenced:** `sbx v0.54.0`, Agent Substrate `v1.0.1`, gVisor `release-20261102.0`, Agentgateway `v1.7.0`.
+- **Commands run and results:**
+  - `git diff --check` — PASS (exit 0).
+- **Decisions made:**
+  - Published all `W8-P07` accepted/tracked gaps (`SEC-01` through `SEC-10`, ADR-013/015.3/017/019/020/021) explicitly with no unsupported security claims.
+  - Documented local `sbx` hostname/DNS-rebinding/SNI limitations alongside Kubernetes protocol/cache-TTL/UDP-probe/browser limitations.
+- **Unresolved risks:** None in documentation; underlying gaps remain tracked in `W8-P07` and `W3-W4-backlog.md`.
+- **Follow-up phase IDs:** `W9-P04`, `W9-P06`, `W9-P08`.

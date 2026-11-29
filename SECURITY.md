@@ -1,41 +1,38 @@
 # Security Policy
 
-KubeClaw is a production-focused project and we treat security reports seriously.
+KubeClaw treats security reports seriously. Do not open public GitHub issues for suspected vulnerabilities.
 
 ## Reporting a Vulnerability
 
-Please do not open public GitHub issues for vulnerabilities.
+Send reports privately:
 
-Report security issues privately:
-- Email: `security@kubeclaw.ai`
-- Subject: `KubeClaw security report`
-- Include: affected version, impact, reproduction steps, and any mitigations/workarounds
+- **Email:** `security@kubeclaw.ai`
+- **Subject:** `KubeClaw security report`
+- **Include:** affected version or commit, impact, reproduction steps, and any known mitigations.
 
-If encrypted communication is preferred, mention that in the email and we will coordinate a secure channel.
+If you prefer encrypted communication, mention that in the email and we will coordinate a secure channel.
 
-## What to Expect
+## Response Targets
 
-- Initial response target: within 3 business days
-- Triage and severity assessment: as quickly as possible based on impact
-- Fix and disclosure timeline: coordinated with reporter, with priority on user safety
+- **Initial response:** within 3 business days.
+- **Triage:** severity assessment based on exploitability and impact.
+- **Disclosure:** coordinated with the reporter, prioritizing user safety.
 
-We may ask for additional validation details during triage.
+## Supported Scope
 
-## Supported Versions
+Security fixes are prioritized for the latest `kubeclaw.ai/v1alpha1` CLI, controller, and reference adapters (`local` Docker Sandbox and `kubernetes` Agent Substrate + gVisor). Current support levels and known security gaps are tracked in:
 
-Security fixes are prioritized for:
-- Latest chart release
-- Previous minor release, when feasible
+- [Threat Model](docs/security/THREAT_MODEL.md)
+- [Egress & Policy Security](docs/security/POLICY.md)
+- [Credential Mediation](docs/security/CREDENTIALS.md)
+- [Compatibility Matrix](docs/roadmap/COMPATIBILITY.md)
+- [Independent Security Review (W8-P07)](docs/roadmap/evidence/W8-P07-security-review.md)
 
-Older releases may receive best-effort guidance instead of patch backports.
+When reporting, indicate whether the issue affects:
 
-## Scope Notes
+- the `kubeclaw` CLI or `internal/policy` compiler,
+- the local (`sbx`) or Kubernetes (`Agent Substrate` / `gVisor` / `Agentgateway`) adapter,
+- the installer (`scripts/web-install.sh`) or release verification (`release/verify.sh`),
+- documentation that could lead to an insecure configuration.
 
-When reporting, include whether the issue affects:
-- Helm chart templates/defaults
-- CI/release pipeline behavior
-- Documentation that could lead to insecure deployment
-
-For upstream runtime issues in OpenClaw itself, please also consider reporting to the upstream OpenClaw project.
-
-Thank you for helping keep KubeClaw users safe.
+For vulnerabilities in OpenClaw itself, Docker Sandboxes (`sbx`), Agent Substrate, gVisor, or Agentgateway, please also report them to the respective upstream project.
