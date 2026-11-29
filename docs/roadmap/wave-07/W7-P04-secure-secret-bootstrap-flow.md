@@ -2,7 +2,7 @@
 id: "W7-P04"
 wave: 7
 title: "Secure secret/bootstrap flow"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W7-P02"
@@ -66,9 +66,9 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Process inspection test does not reveal secrets.
-- [ ] Logs do not contain secrets.
-- [ ] Secret references, not values, persist in KubeClaw config.
+- [x] Process inspection test does not reveal secrets.
+- [x] Logs do not contain secrets.
+- [x] Secret references, not values, persist in KubeClaw config.
 
 ## Verification
 
@@ -88,3 +88,23 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Changed files**:
+  - `internal/install/secrets/types.go`
+  - `internal/install/secrets/bootstrap.go`
+  - `internal/install/secrets/secrets_test.go`
+- **Repository drift recorded**:
+  - `cmd/kubeclaw/install.go` (in `ownership.read`) was already deleted in `W6-P07` (obsolete Helm-first UX removal); `internal/install/secrets/` was greenfield.
+- **Exact upstream versions/commits used**:
+  - Existing `go.mod` `k8s.io/api`, `k8s.io/apimachinery`, `k8s.io/client-go` (no new dependencies).
+- **Commands run and results**:
+  - `go test -race -count=1 -v ./internal/install/secrets/...` -> PASS (3/3 tests).
+- **Decisions made**:
+  - Secret inputs accept ONLY `env`, `stdin`, `generated` (`crypto/rand`), or `existing` (pre-provisioned K8s Secret) — zero plaintext struct fields, zero CLI argv, zero temp key files.
+  - Rejects known insecure placeholders (`changeme`, `sk-changeme`, `password`, `secret`, `default`) fail-closed (`ErrInsecureDefault`).
+  - Zeroes intermediate `[]byte` buffers (`clear(val)`) after Kubernetes API upsert; logs only ref/namespace/secret/key metadata; returns `BootstrapResult{Refs []SecretRef}` containing zero secret material.
+- **Unresolved risks**:
+  - Go strings from `os.LookupEnv` / `strings.TrimRight` are immutable in Go heap until GC; `[]byte` buffers are cleared immediately after upsert.
+- **Follow-up phase IDs**: `W7-P07`, `W7-P08`.
