@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 
+	clicopy "github.com/iMerica/kubeclaw/internal/cli/copy"
+	"github.com/iMerica/kubeclaw/internal/cli/surface"
 	"github.com/iMerica/kubeclaw/internal/config"
 	"github.com/iMerica/kubeclaw/internal/tui"
 	"github.com/spf13/cobra"
@@ -19,8 +21,8 @@ var (
 
 var rootCmd = &cobra.Command{
 	Use:   "kubeclaw",
-	Short: "CLI for managing KubeClaw Helm chart installations",
-	Long:  tui.RenderLogo(),
+	Short: clicopy.RootShort,
+	Long:  tui.RenderLogo() + "\n" + clicopy.RootLong,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
 		if verbose {
 			fmt.Fprintf(os.Stderr, "%s kubeclaw %s (%s)\n",
@@ -36,16 +38,32 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&kubeconfig, "kubeconfig", "", "Path to kubeconfig (default: $KUBECONFIG or ~/.kube/config)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose output")
 
-	rootCmd.AddCommand(versionCmd)
-	rootCmd.AddCommand(installCmd)
-	rootCmd.AddCommand(updateCmd)
-	rootCmd.AddCommand(statusCmd)
-	rootCmd.AddCommand(doctorCmd)
-	rootCmd.AddCommand(destroyCmd)
-	rootCmd.AddCommand(logsCmd)
-	rootCmd.AddCommand(shellCmd)
-	rootCmd.AddCommand(skillstackCmd)
-	rootCmd.AddCommand(allowCmd, denyCmd, policyCmd)
+	rootCmd.AddGroup(
+		&cobra.Group{ID: clicopy.GroupCore, Title: clicopy.GroupCoreName},
+		&cobra.Group{ID: clicopy.GroupPolicy, Title: clicopy.GroupPolicyName},
+		&cobra.Group{ID: clicopy.GroupOps, Title: clicopy.GroupOpsName},
+	)
+
+	// KubeClaw command surface (W6-P01).
+	rootCmd.AddCommand(surface.Dev(), surface.Deploy())
+	for _, c := range []*cobra.Command{policyCmd, allowCmd, denyCmd} {
+		c.GroupID = clicopy.GroupPolicy
+	}
+	rootCmd.AddCommand(policyCmd, allowCmd, denyCmd, surface.Model(), surface.Credential())
+	statusCmd.Short, statusCmd.GroupID = clicopy.StatusShort, clicopy.GroupOps
+	doctorCmd.Short, doctorCmd.GroupID = clicopy.DoctorShort, clicopy.GroupOps
+	versionCmd.Short = clicopy.VersionShort
+	rootCmd.AddCommand(statusCmd, doctorCmd, versionCmd)
+
+	// Obsolete Helm-first commands: hidden, deleted by W6-P07.
+	for _, c := range obsoleteCommands() {
+		c.Hidden = true
+		c.Deprecated = clicopy.Deprecated(c.Name())
+		rootCmd.AddCommand(c)
+	}
+	for _, f := range []string{"namespace", "release", "kubeconfig"} {
+		_ = rootCmd.PersistentFlags().MarkHidden(f)
+	}
 
 	// Register colon-syntax aliases as top-level commands
 	rootCmd.AddCommand(&cobra.Command{
@@ -68,6 +86,11 @@ func init() {
 		Hidden: true,
 		RunE:   skillstackListRunE,
 	})
+}
+
+// obsoleteCommands lists the Helm-first commands marked for deletion (W6-P07).
+func obsoleteCommands() []*cobra.Command {
+	return []*cobra.Command{installCmd, updateCmd, destroyCmd, logsCmd, shellCmd, skillstackCmd}
 }
 
 func main() {
