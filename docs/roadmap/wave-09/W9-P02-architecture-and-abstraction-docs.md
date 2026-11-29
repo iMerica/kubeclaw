@@ -2,7 +2,7 @@
 id: "W9-P02"
 wave: 9
 title: "Architecture and abstraction docs"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W8-P08"
@@ -66,8 +66,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Docs distinguish contract from backend clearly.
-- [ ] Backend replacement criterion is documented.
+- [x] Docs distinguish contract from backend clearly.
+- [x] Backend replacement criterion is documented.
 
 ## Verification
 
@@ -101,3 +101,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
   - Enforced `W8-P08-scale-gate.md` support boundaries and ADR-017/019/020/021 gaps.
 - **Unresolved risks:** None.
 - **Follow-up phase IDs:** `W9-P03`, `W9-P04`, `W9-P06`.
+
+### Orchestrator acceptance (2026-11-29)
+
+- Independent blocking-only review (`79e42ddc`): **PASS**.
+- Carry-items: none.
+- Status set to `complete`.
