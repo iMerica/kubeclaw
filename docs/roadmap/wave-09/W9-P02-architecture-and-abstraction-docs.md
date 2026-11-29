@@ -2,7 +2,7 @@
 id: "W9-P02"
 wave: 9
 title: "Architecture and abstraction docs"
-status: "pending"
+status: "review"
 priority: "high"
 dependencies:
   - "W8-P08"
@@ -87,3 +87,17 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-29)
+
+- **Repository drift recorded:** `docs/architecture/` did not exist in the working tree. Created `docs/architecture/{README,ABSTRACTION,RUNTIMES}.md` grounded in the actual `internal/policy`, `internal/backend/{docker,kubernetes}`, `internal/controller`, and `docs/roadmap/COMPATIBILITY.md` implementation.
+- **Changed files:** `docs/architecture/README.md`, `docs/architecture/ABSTRACTION.md`, `docs/architecture/RUNTIMES.md`, `docs/roadmap/wave-09/W9-P02-architecture-and-abstraction-docs.md`.
+- **Exact upstream versions/commits referenced:** `sbx v0.54.0`, Agent Substrate `v1.0.1`, gVisor `release-20261102.0`, Agentgateway `v1.7.0`.
+- **Commands run and results:**
+  - `git diff --check` — PASS (exit 0).
+- **Decisions made:**
+  - Updated OVERVIEW Mermaid diagrams to match implemented packages (`internal/policy`, `internal/backend/docker`, `internal/backend/kubernetes`, `internal/controller`, `atenet-egress`, `Agentgateway`).
+  - Documented the 4-point backend replacement criterion and fail-closed `ErrCapabilityUnsupported` negotiation.
+  - Enforced `W8-P08-scale-gate.md` support boundaries and ADR-017/019/020/021 gaps.
+- **Unresolved risks:** None.
+- **Follow-up phase IDs:** `W9-P03`, `W9-P04`, `W9-P06`.
