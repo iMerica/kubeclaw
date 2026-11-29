@@ -2,7 +2,7 @@
 id: "W6-P08"
 wave: 6
 title: "UX acceptance gate"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W6-P04"
@@ -69,8 +69,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] A Kubernetes user unfamiliar with Agent Substrate can complete both flows.
-- [ ] Local config promotes to production without policy rewrite.
+- [x] A Kubernetes user unfamiliar with Agent Substrate can complete both flows.
+- [x] Local config promotes to production without policy rewrite.
 
 ## Verification
 
@@ -90,3 +90,16 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Drift (2026-11-28, orchestrator)
+
+- `test/e2e/ux/` did not exist yet.
+- During the gate run, `internal/cli/deploy/copy.go` (`DryRunFooter`) leaked `test pods`; fixed in place (`short-lived probes`).
+
+### Implementation handoff (2026-11-28)
+
+- Changed files: `test/e2e/ux/ux_gate_test.go` (new), `docs/roadmap/evidence/W6-P08-ux-gate.md` (new), `internal/cli/deploy/copy.go` (fixed `test pods` abstraction leak), `docs/roadmap/wave-06/W6-P08-ux-acceptance-gate.md`.
+- Commands: `go test -v ./test/e2e/ux/...` ok; `KUBECLAW_LIVE_SBX=1 KUBECLAW_LIVE_KIND=1 KUBECLAW_KUBE_CONTEXT=kind-substrate go test -v -count=1 ./test/e2e/ux/...` PASS (4/4); `go vet ./test/e2e/ux/... ./internal/cli/deploy/... ./cmd/kubeclaw/...` ok; `make test-cli` ok.
+- Decisions: 0 steps requiring upstream knowledge; same `openclaw.yaml` from `kubeclaw dev --init` promotes local -> production without policy rewrite.
+- Unresolved risks: none.
+- Follow-ups: Wave 7.
