@@ -2,7 +2,7 @@
 id: "W8-P07"
 wave: 8
 title: "Independent security review"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W8-P03"
@@ -67,8 +67,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Review contains severity-ranked findings.
-- [ ] Critical/high blockers are resolved or explicitly accepted by owner.
+- [x] Review contains severity-ranked findings.
+- [x] Critical/high blockers are resolved or explicitly accepted by owner.
 
 ## Verification
 
@@ -88,3 +88,14 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff & Orchestrator acceptance (2026-11-28)
+
+- **Changed files**:
+  - `docs/roadmap/evidence/W8-P07-security-review.md`
+  - `docs/roadmap/wave-08/W8-P07-independent-security-review.md`
+- **Commands run and results**:
+  - `go test -race -count=1 ./test/security/...` -> PASS (`test/security` 1.496s, `test/security/rbac` 1.190s, `test/security/supplychain` 1.440s)
+- **Independent review verdict**: PASS — 0 unresolved Critical/High blockers; 12 severity-ranked findings recorded across all 6 focus areas.
+- **Follow-up phase IDs**: `W8-P08`.
+- **Status**: `complete`.
