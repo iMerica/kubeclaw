@@ -2,7 +2,7 @@
 id: "W7-P04"
 wave: 7
 title: "Secure secret/bootstrap flow"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W7-P02"
@@ -108,3 +108,11 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Go strings from `os.LookupEnv` / `strings.TrimRight` are immutable in Go heap until GC; `[]byte` buffers are cleared immediately after upsert.
 - **Follow-up phase IDs**: `W7-P07`, `W7-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Review verdict**: PASS (independent blocking-only review, ADR-017; 0 blocking, 2 non-blocking).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`):
+  - `verifyExisting` does not run `rejectForbiddenDefault` on pre-existing cluster Secret values.
+  - `upsertSecret` leaves copied `[]byte` in `sec.Data`/`updated.Data` un-cleared after `Create`/`Update`.
+- **Status**: marked `complete`.
