@@ -2,7 +2,7 @@
 id: "W9-P01"
 wave: 9
 title: "Rewrite VISION and README"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W8-P08"
@@ -66,8 +66,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] README describes actual implemented behavior only.
-- [ ] Architecture value is understandable in under five minutes.
+- [x] README describes actual implemented behavior only.
+- [x] Architecture value is understandable in under five minutes.
 
 ## Verification
 
@@ -102,3 +102,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
   - Applied direct, non-AI-trope prose (`humanizer` style).
 - **Unresolved risks:** None in owned docs; deeper architecture, security, policy cookbook, and compatibility docs follow in `W9-P02` through `W9-P06`.
 - **Follow-up phase IDs:** `W9-P02`, `W9-P03`, `W9-P04`, `W9-P05`, `W9-P06`.
+
+### Orchestrator acceptance (2026-11-29)
+
+- Independent blocking-only review (`bd0b909e`): **PASS** after fixing `kubeclaw destroy` -> `kubeclaw uninstall` and tightening `kubeclaw policy` description.
+- Carry-items: none.
+- Status set to `complete`.
