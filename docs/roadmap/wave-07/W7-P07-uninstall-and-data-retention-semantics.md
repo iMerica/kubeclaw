@@ -2,7 +2,7 @@
 id: "W7-P07"
 wave: 7
 title: "Uninstall and data-retention semantics"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W7-P03"
@@ -108,3 +108,11 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Live cluster component remover / durable-data cleaner wiring lands in `W7-P08`.
 - **Follow-up phase IDs**: `W7-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Review verdict**: PASS (independent blocking-only review, ADR-017; 0 blocking, 2 non-blocking).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`):
+  - Check `u.cleaner == nil` up front when `DeleteDurableData: true` and keep `DurableDataRetained: true` until deletion succeeds.
+  - Add unit tests for `DryRun: true` and nil-dependency error paths.
+- **Status**: marked `complete`.
