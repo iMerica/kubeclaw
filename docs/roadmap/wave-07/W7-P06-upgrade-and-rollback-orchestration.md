@@ -2,7 +2,7 @@
 id: "W7-P06"
 wave: 7
 title: "Upgrade and rollback orchestration"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W7-P03"
@@ -111,3 +111,11 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - `cmd/kubeclaw/upgrade.go` currently supports manifest validation / `--dry-run`; live cluster applier wiring lands in `W7-P08`.
 - **Follow-up phase IDs**: `W7-P07`, `W7-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Review verdict**: PASS (independent blocking-only review, ADR-017; 0 blocking, 2 non-blocking).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`):
+  - If `store.Save` or `history.SaveCurrent` fails after apply, `protector.Resume` is skipped (leaving workloads suspended).
+  - `ErrIncompatibleUpgrade` sentinel is declared but unused.
+- **Status**: marked `complete`.

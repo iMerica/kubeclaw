@@ -98,3 +98,4 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - W7-P03: `validateDigestRef` accepts empty `parts[0]` (bare `@sha256:...`); `Components()` hardcodes `atecontroller`/`arm64` keys for top-level `Digest`; `Install()` allows empty `existing.ManagedBy` in ledger; partial apply failure does not flush earlier applied records.
 - W7-P04: `verifyExisting` does not run `rejectForbiddenDefault` on pre-existing cluster Secret values; `upsertSecret` leaves copied `[]byte` in `sec.Data`/`updated.Data` un-cleared after `Create`/`Update`.
 - W7-P05: `release/verify.sh` checks `--sbom` for non-empty presence rather than SPDX JSON structure; run `goreleaser check` in CI.
+- W7-P06: `Orchestrator.Upgrade` skips `protector.Resume` if `store.Save`/`history.SaveCurrent` fails after apply; `ErrIncompatibleUpgrade` unused.
