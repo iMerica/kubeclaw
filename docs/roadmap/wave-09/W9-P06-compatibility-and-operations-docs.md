@@ -2,7 +2,7 @@
 id: "W9-P06"
 wave: 9
 title: "Compatibility and operations docs"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W8-P08"
@@ -67,8 +67,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Support matrix matches test evidence.
-- [ ] Upgrade/uninstall docs match commands.
+- [x] Support matrix matches test evidence.
+- [x] Upgrade/uninstall docs match commands.
 
 ## Verification
 
@@ -101,3 +101,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
   - Matched `UPGRADE.md` and `UNINSTALL.md` flags verbatim to `cmd/kubeclaw/upgrade.go` (`--manifest`, `--dry-run`, `--rollback`) and `cmd/kubeclaw/destroy.go` (`--dry-run`, `--delete-data`, `--confirm-delete-data=DELETE-DURABLE-DATA`).
 - **Unresolved risks:** None.
 - **Follow-up phase IDs:** `W9-P07`, `W9-P08`.
+
+### Orchestrator acceptance (2026-11-29)
+
+- Independent blocking-only review (`ea63c0ee`): **PASS**.
+- Carry-items: none.
+- Status set to `complete`.
