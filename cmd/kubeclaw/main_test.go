@@ -2,11 +2,9 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"regexp"
 	"testing"
 
-	"github.com/iMerica/kubeclaw/internal/cli/surface"
 	"github.com/iMerica/kubeclaw/internal/config"
 	"github.com/spf13/cobra"
 )
@@ -78,19 +76,11 @@ func TestBackendNounDetector(t *testing.T) {
 	}
 }
 
-func TestUnimplementedCommandsFailClosed(t *testing.T) {
-	for _, name := range []string{"model", "credential"} {
-		c, _, err := rootCmd.Find([]string{name})
-		if err != nil {
-			t.Fatalf("find %q: %v", name, err)
-		}
-		err = c.RunE(c, nil)
-		if !errors.Is(err, surface.ErrNotAvailable) {
-			t.Errorf("%q: err = %v, want ErrNotAvailable", name, err)
-		}
-		var ec interface{ ExitCode() int }
-		if !errors.As(err, &ec) || ec.ExitCode() == 0 {
-			t.Errorf("%q: want non-zero exit code", name)
+func TestModelCredentialCommandsWired(t *testing.T) {
+	for _, path := range [][]string{{"model", "set"}, {"credential", "list"}, {"credential", "show"}, {"credential", "set"}, {"credential", "remove"}} {
+		c, _, err := rootCmd.Find(path)
+		if err != nil || c.Name() != path[1] {
+			t.Errorf("find %v: %v", path, err)
 		}
 	}
 }

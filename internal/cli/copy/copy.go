@@ -46,19 +46,6 @@ with "kubeclaw dev".
 The cluster is checked first. If it cannot enforce your isolation, egress or
 credential policy, nothing is changed and the command exits with code 2.`
 
-	ModelUse   = "model"
-	ModelShort = "Show or change the model OpenClaw uses"
-	ModelLong  = `Manage the model provider and model in your KubeClaw config.
-
-Model calls go through the model gateway. Provider keys stay out of the
-OpenClaw sandbox.`
-
-	CredentialUse   = "credential"
-	CredentialShort = "Manage credential references"
-	CredentialLong  = `Manage the credentials OpenClaw may use.
-
-The config stores references only. Secret values are never written to the
-config file and never printed.`
 
 	StatusShort  = "Show OpenClaw health and policy status"
 	DoctorShort  = "Diagnose problems and suggest fixes"
@@ -70,7 +57,3 @@ func Deprecated(name string) string {
 	return fmt.Sprintf("%s is obsolete and will be removed. Use kubeclaw dev or kubeclaw deploy.", name)
 }
 
-// ErrNotAvailable reports a command whose implementation is not in this build.
-func ErrNotAvailable(name string) string {
-	return fmt.Sprintf("kubeclaw %s is not available in this build yet; nothing was changed", name)
-}

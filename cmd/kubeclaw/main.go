@@ -6,7 +6,6 @@ import (
 	"os"
 
 	clicopy "github.com/iMerica/kubeclaw/internal/cli/copy"
-	"github.com/iMerica/kubeclaw/internal/cli/surface"
 	"github.com/iMerica/kubeclaw/internal/config"
 	"github.com/iMerica/kubeclaw/internal/tui"
 	"github.com/spf13/cobra"
@@ -49,7 +48,7 @@ func init() {
 	for _, c := range []*cobra.Command{policyCmd, allowCmd, denyCmd} {
 		c.GroupID = clicopy.GroupPolicy
 	}
-	rootCmd.AddCommand(policyCmd, allowCmd, denyCmd, surface.Model(), surface.Credential())
+	rootCmd.AddCommand(policyCmd, allowCmd, denyCmd, modelCmd, credentialCmd)
 	statusCmd.Short, statusCmd.GroupID = clicopy.StatusShort, clicopy.GroupOps
 	doctorCmd.Short, doctorCmd.GroupID = clicopy.DoctorShort, clicopy.GroupOps
 	versionCmd.Short = clicopy.VersionShort
