@@ -109,3 +109,4 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - W8-P03: execute suspend/resume lifecycle storm against live Agent Substrate + gVisor reference cluster when provisioned (`W8-P08`).
 - W8-P04: execute live pod/node/egress/credential/model-gateway chaos fault injection against a provisioned reference cluster (`W8-P08`).
 - W8-P05: execute live cluster upgrade-under-load against a provisioned Agent Substrate + gVisor reference cluster (`W8-P08`).
+- W8-P06: pin informational `docker.io/kindest/kindnetd:v20260820-69b56db7` entry in `deploy/dependencies/compatibility-manifest.yaml` by `@sha256:` digest; wire live container-image CVE scanning (Trivy/Grype) in CI.

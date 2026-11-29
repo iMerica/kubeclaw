@@ -2,7 +2,7 @@
 id: "W8-P06"
 wave: 8
 title: "Supply-chain and privilege regression suite"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W7-P05"
@@ -111,3 +111,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Live container-image CVE scanning (e.g., Trivy/Grype) runs in CI rather than offline `go test`.
 - **Follow-up phase IDs**: `W8-P07`, `W8-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Independent review**: PASS (0 blockers).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`): pin informational `kindnetd` entry by digest; wire live container-image CVE scanning in CI.
+- **Status**: `complete`.
