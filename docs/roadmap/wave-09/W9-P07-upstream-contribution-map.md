@@ -2,7 +2,7 @@
 id: "W9-P07"
 wave: 9
 title: "Upstream contribution map"
-status: "pending"
+status: "rejected"
 priority: "medium"
 dependencies:
   - "W9-P02"
@@ -84,3 +84,7 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Orchestrator disposition (2026-11-29)
+
+- **Status:** `rejected` (user decision: upstream contribution map is scope creep; skipped).
