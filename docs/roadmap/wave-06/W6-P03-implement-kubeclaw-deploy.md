@@ -87,3 +87,17 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Drift (2026-11-28, orchestrator)
+
+- `kubeclaw deploy` is a fail-closed stub in `internal/cli/surface` (exit 1).
+- The production composer is `test/e2e/production/composer.go` (test package). Live client wiring (ateapi port-forward, ServiceAccount TokenRequest, servicedns trust bundle, kind node inspector, credential/model appliers) exists only in `_test.go` files.
+- No live storage client: HTTPS object store gap (ADR-016.5). W4-P10 used a fake storage client and substrate durableDir.
+- `bootstrap.ReconcileEnvironment` mutates nodes (proxy_arp) and the egress DNS ConfigMap; the live gate ran it before deploy.
+
+### Design decisions (user, 2026-11-28)
+
+1. Composer moves to `internal/backend/kubernetes/production` with a kubeconfig-based live client builder (in-process port-forward to ateapi); `test/e2e/production` imports it through aliases. Ownership expanded.
+2. Persistence uses substrate durableDir; config that needs object-store snapshots exits 2 with an actionable error.
+3. Deploy never mutates cluster infrastructure. Missing cluster prep fails preflight with exit 2 naming the fix; `--dry-run` shows it.
+4. Same config file as dev; placement overridden in memory to kubernetes (`--context`, `--namespace`). Order: load/validate, capability check (exit 2, before mutation), cluster reachable (exit 3), preflight (exit 2), `--dry-run` (zero writes, exit 0), idempotent apply, health wait (`--wait`, `--timeout`), status and next steps. `--delete` tears down. Non-interactive. Exit 0/1/2/3 as dev.

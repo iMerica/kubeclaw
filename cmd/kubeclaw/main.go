@@ -45,7 +45,7 @@ func init() {
 	)
 
 	// KubeClaw command surface (W6-P01).
-	rootCmd.AddCommand(devCmd, surface.Deploy())
+	rootCmd.AddCommand(devCmd, deployCmd)
 	for _, c := range []*cobra.Command{policyCmd, allowCmd, denyCmd} {
 		c.GroupID = clicopy.GroupPolicy
 	}

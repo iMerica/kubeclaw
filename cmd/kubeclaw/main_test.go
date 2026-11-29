@@ -79,7 +79,7 @@ func TestBackendNounDetector(t *testing.T) {
 }
 
 func TestUnimplementedCommandsFailClosed(t *testing.T) {
-	for _, name := range []string{"deploy", "model", "credential"} {
+	for _, name := range []string{"model", "credential"} {
 		c, _, err := rootCmd.Find([]string{name})
 		if err != nil {
 			t.Fatalf("find %q: %v", name, err)
