@@ -2,7 +2,7 @@
 id: "W6-P05"
 wave: 6
 title: "Status, doctor and logs redesign"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W6-P01"
@@ -75,8 +75,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Default output contains no required Actor/Worker/RuntimeClass knowledge.
-- [ ] Advanced flag exposes implementation IDs when needed.
+- [x] Default output contains no required Actor/Worker/RuntimeClass knowledge.
+- [x] Advanced flag exposes implementation IDs when needed.
 
 ## Verification
 
@@ -96,3 +96,12 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Implementation handoff (2026-11-28)
+
+- Changed files: `cmd/kubeclaw/{status,doctor,logs,connect,main,main_test}.go`, `internal/cli/diag/**`, `internal/cli/dev/{copy,diagnostics,gatewaylog,gatewaylog_test,stack}.go`, `internal/cli/copy/copy.go`, `internal/doctor/logtext/**`, `internal/doctor/production/**`, `internal/backend/kubernetes/network/{backend,installed_test}.go`, `internal/backend/kubernetes/production/{live,access,access_test}.go`, `internal/backend/kubernetes/substrate/{ateapi_client,types}.go`.
+- Behavior: `kubeclaw status`, `kubeclaw doctor`, `kubeclaw logs`, and `kubeclaw connect` report KubeClaw-level health by default without exposing Actor/Worker/RuntimeClass internals; `--advanced` reveals implementation IDs. Fresh CLI processes verify installed network policy read-only without relying on in-process memory, redact secrets in logs/advanced diagnostics, and handle log rotation.
+- Upstream versions: none.
+- Verification: `go test -count=1 ./internal/doctor/... ./cmd/kubeclaw/... ./internal/cli/diag/... ./internal/cli/dev/... ./internal/backend/kubernetes/network/... ./internal/backend/kubernetes/production/...` ok; `make test-cli` ok.
+- Unresolved risks: none blocking.
+- Follow-ups: W6-P06, W6-P08.

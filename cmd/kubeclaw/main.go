@@ -49,10 +49,8 @@ func init() {
 		c.GroupID = clicopy.GroupPolicy
 	}
 	rootCmd.AddCommand(policyCmd, allowCmd, denyCmd, modelCmd, credentialCmd)
-	statusCmd.Short, statusCmd.GroupID = clicopy.StatusShort, clicopy.GroupOps
-	doctorCmd.Short, doctorCmd.GroupID = clicopy.DoctorShort, clicopy.GroupOps
 	versionCmd.Short = clicopy.VersionShort
-	rootCmd.AddCommand(statusCmd, doctorCmd, versionCmd)
+	rootCmd.AddCommand(statusCmd, doctorCmd, logsCmd, connectCmd, versionCmd)
 
 	// Obsolete Helm-first commands: hidden, deleted by W6-P07.
 	for _, c := range obsoleteCommands() {
@@ -89,7 +87,7 @@ func init() {
 
 // obsoleteCommands lists the Helm-first commands marked for deletion (W6-P07).
 func obsoleteCommands() []*cobra.Command {
-	return []*cobra.Command{installCmd, updateCmd, destroyCmd, logsCmd, shellCmd, skillstackCmd}
+	return []*cobra.Command{installCmd, updateCmd, destroyCmd, shellCmd, skillstackCmd}
 }
 
 func main() {

@@ -138,3 +138,5 @@ func ErrLock(err error) string {
 func ErrStop(err error) string {
 	return fmt.Sprintf("OpenClaw did not stop cleanly: %v. Run kubeclaw dev --down to clean up.", err)
 }
+
+const MsgOversizeLogLine = "[oversized log line omitted]"

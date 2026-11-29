@@ -19,12 +19,12 @@ func TestRootCommandSurface(t *testing.T) {
 			visible[c.Name()] = true
 		}
 	}
-	for _, name := range []string{"dev", "deploy", "policy", "allow", "deny", "model", "credential", "status", "doctor", "version"} {
+	for _, name := range []string{"dev", "deploy", "policy", "allow", "deny", "model", "credential", "status", "doctor", "logs", "connect", "version"} {
 		if !visible[name] {
 			t.Errorf("expected visible command %q", name)
 		}
 	}
-	for _, name := range []string{"install", "update", "destroy", "logs", "shell", "skillstack", "skillstack:add", "skillstack:remove", "skillstack:list"} {
+	for _, name := range []string{"install", "update", "destroy", "shell", "skillstack", "skillstack:add", "skillstack:remove", "skillstack:list"} {
 		if !hidden[name] {
 			t.Errorf("expected obsolete command %q to be hidden", name)
 		}

@@ -259,6 +259,7 @@ type Actor struct {
 	SandboxClass            string
 	WorkerPoolName          string
 	WorkerNamespace         string
+	WorkerPod               string
 	Volumes                 []ActorVolume
 	OpenClawConfigJSON      []byte
 	OpenClawConfigSHA256    string

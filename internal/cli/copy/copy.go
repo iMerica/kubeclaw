@@ -46,9 +46,6 @@ with "kubeclaw dev".
 The cluster is checked first. If it cannot enforce your isolation, egress or
 credential policy, nothing is changed and the command exits with code 2.`
 
-
-	StatusShort  = "Show OpenClaw health and policy status"
-	DoctorShort  = "Diagnose problems and suggest fixes"
 	VersionShort = "Print the KubeClaw version"
 )
 
@@ -56,4 +53,3 @@ credential policy, nothing is changed and the command exits with code 2.`
 func Deprecated(name string) string {
 	return fmt.Sprintf("%s is obsolete and will be removed. Use kubeclaw dev or kubeclaw deploy.", name)
 }
-

@@ -557,6 +557,37 @@ func (b *Backend) DeletePolicy(ctx context.Context, ref backend.WorkloadRef, opt
 	return nil
 }
 
+// CheckInstalledPolicy compares the deployed rules and selectors with the selected
+// config. It only reads policy resources and needs no previous ApplyPolicy in
+// this process. Matching configuration does not prove data-plane enforcement.
+func (b *Backend) CheckInstalledPolicy(ctx context.Context, desired *intent.OpenClawIntent) error {
+	compiled, err := CompileEgressPolicy(desired, b.cfg, backend.ApplyOptions{})
+	if err != nil {
+		return err
+	}
+	live, err := b.egressClient.GetEgressPolicy(ctx, compiled.Atespace, compiled.PolicyName)
+	if err != nil {
+		return err
+	}
+	if !policiesEqual(live.Policy, compiled.EgressPolicy) {
+		return fmt.Errorf("%w: installed egress rules differ from the selected config", backend.ErrPolicyViolation)
+	}
+	bundle, err := BuildCNIBundle(desired, compiled, b.cfg, backend.ApplyOptions{})
+	if err != nil {
+		return err
+	}
+	for _, want := range bundle.AllPolicies() {
+		got, err := b.cniApplier.Get(ctx, want.Namespace, want.Name)
+		if err != nil {
+			return err
+		}
+		if err := verifyNetworkPolicyMatches(want.Name, got, want); err != nil {
+			return fmt.Errorf("%w: %v", backend.ErrPolicyViolation, err)
+		}
+	}
+	return nil
+}
+
 // VerifyEnforcement verifies fail-closed that:
 //  1. Live CNI NetworkPolicy enforcement is active (C-06 / NT-01).
 //  2. atenet-egress dns_lookup_family is compatible with the cluster IP family.

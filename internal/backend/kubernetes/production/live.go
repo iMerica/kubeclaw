@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	authv1 "k8s.io/api/authentication/v1"
@@ -67,6 +68,10 @@ type Live struct {
 	Env       bootstrap.EnvironmentOptions
 	cfg       LiveConfig
 	closers   []func()
+
+	rest *rest.Config
+	dyn  dynamic.Interface
+	sub  substrate.SubstrateClient
 }
 
 // Close releases the control-plane tunnel and clients.
@@ -110,7 +115,7 @@ func Connect(ctx context.Context, cfg LiveConfig) (*Live, error) {
 	if _, err := cs.Discovery().ServerVersion(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
-	l := &Live{Clientset: cs, cfg: cfg}
+	l := &Live{Clientset: cs, cfg: cfg, rest: rc, dyn: dyn}
 	ok := false
 	defer func() {
 		if !ok {
@@ -137,6 +142,7 @@ func Connect(ctx context.Context, cfg LiveConfig) (*Live, error) {
 		return nil, err
 	}
 	l.closers = append(l.closers, func() { _ = subClient.Close() })
+	l.sub = subClient
 	// Persistence is the durableDir volume; snapshot fidelity keeps the runtime default
 	// (ADR-016.1 rejects NONE on Kubernetes), as in the W4-P10 gate.
 	subCfg := substrate.Config{
@@ -250,49 +256,63 @@ func forwardAteapi(ctx context.Context, rc *rest.Config, cs kubernetes.Interface
 		return 0, nil, fmt.Errorf("%w: control plane: %v", ErrUnreachable, err)
 	}
 	sel := metav1.FormatLabelSelector(dep.Spec.Selector)
-	pods, err := cs.CoreV1().Pods(SubstrateNamespace).List(ctx, metav1.ListOptions{LabelSelector: sel})
+	pod, err := runningPod(ctx, cs, SubstrateNamespace, sel)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: control plane pods: %v", ErrUnreachable, err)
+		return 0, nil, fmt.Errorf("%w: control plane: %v", ErrUnreachable, err)
 	}
-	var pod string
+	port, stop, err := forwardPod(rc, SubstrateNamespace, pod, 443)
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: control plane tunnel: %v", ErrUnreachable, err)
+	}
+	return port, stop, nil
+}
+
+// runningPod returns a running, non-terminating pod matching sel.
+func runningPod(ctx context.Context, cs kubernetes.Interface, ns, sel string) (string, error) {
+	pods, err := cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		return "", err
+	}
 	for _, p := range pods.Items {
 		if p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil {
-			pod = p.Name
-			break
+			return p.Name, nil
 		}
 	}
-	if pod == "" {
-		return 0, nil, fmt.Errorf("%w: no running control plane pod", ErrUnreachable)
-	}
+	return "", errors.New("no running pod")
+}
+
+// forwardPod opens an in-process port-forward from a free loopback port to pod:remote.
+func forwardPod(rc *rest.Config, ns, pod string, remote int) (int, func(), error) {
 	tr, up, err := spdy.RoundTripperFor(rc)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+		return 0, nil, err
 	}
-	u, err := url.Parse(strings.TrimRight(rc.Host, "/") + fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/portforward", SubstrateNamespace, pod))
+	u, err := url.Parse(strings.TrimRight(rc.Host, "/") + fmt.Sprintf("/api/v1/namespaces/%s/pods/%s/portforward", ns, pod))
 	if err != nil {
 		return 0, nil, err
 	}
 	dialer := spdy.NewDialer(up, &http.Client{Transport: tr}, http.MethodPost, u)
 	stopCh, readyCh := make(chan struct{}), make(chan struct{})
-	fw, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{"0:443"}, stopCh, readyCh, io.Discard, io.Discard)
+	fw, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{fmt.Sprintf("0:%d", remote)}, stopCh, readyCh, io.Discard, io.Discard)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+		return 0, nil, err
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- fw.ForwardPorts() }()
-	stop := func() { close(stopCh) }
+	var once sync.Once
+	stop := func() { once.Do(func() { close(stopCh) }) }
 	select {
 	case <-readyCh:
 	case err := <-errCh:
-		return 0, nil, fmt.Errorf("%w: control plane tunnel: %v", ErrUnreachable, err)
+		return 0, nil, err
 	case <-time.After(30 * time.Second):
 		stop()
-		return 0, nil, fmt.Errorf("%w: control plane tunnel timed out", ErrUnreachable)
+		return 0, nil, errors.New("tunnel timed out")
 	}
 	ports, err := fw.GetPorts()
 	if err != nil || len(ports) == 0 {
 		stop()
-		return 0, nil, fmt.Errorf("%w: control plane tunnel: %v", ErrUnreachable, err)
+		return 0, nil, fmt.Errorf("tunnel ports: %v", err)
 	}
 	return int(ports[0].Local), stop, nil
 }

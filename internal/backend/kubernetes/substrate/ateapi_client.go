@@ -919,6 +919,7 @@ func (c *GRPCSubstrateClient) actorFromProto(ctx context.Context, atespace, name
 	if wa := p.GetStatus().GetWorkerAssignment(); wa != nil {
 		out.WorkerNamespace = wa.GetWorkerNamespace()
 		out.WorkerPoolName = wa.GetWorkerPool()
+		out.WorkerPod = wa.GetWorkerPod()
 	}
 	out.SnapshotCount = len(p.GetStatus().GetSnapshots())
 	if cr := p.GetStatus().GetCrash(); cr != nil {
