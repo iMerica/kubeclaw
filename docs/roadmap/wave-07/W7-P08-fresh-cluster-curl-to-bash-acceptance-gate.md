@@ -2,7 +2,7 @@
 id: "W7-P08"
 wave: 7
 title: "Fresh-cluster curl-to-bash acceptance gate"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W7-P02"
@@ -112,3 +112,11 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Live cluster curl-to-bash run against a real GKE/kind cluster with published GitHub Releases + Cosign bundles requires a tagged release (Wave 8/9).
 - **Follow-up phase IDs**: Wave 8 (`W8-P01`).
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Review verdict**: PASS (independent blocking-only review, ADR-017; 0 blocking, 2 non-blocking).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`):
+  - Clarify in evidence that `kubeclaw version` is executed by `web-install.sh` itself rather than directly by `install_gate_test.go`.
+  - Add positive confirmed `--delete-data` assertion to `install_gate_test.go` (already covered by `internal/uninstall` unit tests).
+- **Status**: marked `complete`. Wave 7 complete (8/8).
