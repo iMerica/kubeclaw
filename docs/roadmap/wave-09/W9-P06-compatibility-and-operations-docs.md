@@ -2,7 +2,7 @@
 id: "W9-P06"
 wave: 9
 title: "Compatibility and operations docs"
-status: "pending"
+status: "review"
 priority: "high"
 dependencies:
   - "W8-P08"
@@ -88,3 +88,16 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-29)
+
+- **Repository drift recorded:** `docs/operations/` did not exist in the working tree. Created `docs/operations/{COMPATIBILITY,UPGRADE,UNINSTALL}.md` grounded in `docs/roadmap/COMPATIBILITY.md`, `docs/roadmap/evidence/W8-P08-scale-gate.md`, `cmd/kubeclaw/upgrade.go`, and `cmd/kubeclaw/destroy.go`.
+- **Changed files:** `docs/operations/COMPATIBILITY.md`, `docs/operations/UPGRADE.md`, `docs/operations/UNINSTALL.md`, `docs/roadmap/wave-09/W9-P06-compatibility-and-operations-docs.md`.
+- **Exact upstream versions/commits referenced:** OpenClaw `2026.6.10`, `sbx v0.54.0`, Agent Substrate `v1.0.1`, gVisor `release-20261102.0`, Agentgateway `v1.7.0`, Chromium `159.0.8154.13`, `kind v0.33.0` / `v1.37.0`.
+- **Commands run and results:**
+  - `git diff --check` — PASS (exit 0).
+- **Decisions made:**
+  - Published exact pinned digests with zero floating `latest` language.
+  - Matched `UPGRADE.md` and `UNINSTALL.md` flags verbatim to `cmd/kubeclaw/upgrade.go` (`--manifest`, `--dry-run`, `--rollback`) and `cmd/kubeclaw/destroy.go` (`--dry-run`, `--delete-data`, `--confirm-delete-data=DELETE-DURABLE-DATA`).
+- **Unresolved risks:** None.
+- **Follow-up phase IDs:** `W9-P07`, `W9-P08`.
