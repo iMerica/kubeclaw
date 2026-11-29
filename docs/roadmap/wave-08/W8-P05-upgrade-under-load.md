@@ -2,7 +2,7 @@
 id: "W8-P05"
 wave: 8
 title: "Upgrade under load"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W7-P06"
@@ -103,3 +103,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Live cluster upgrade under load against a real Agent Substrate + gVisor reference cluster is tracked for `W8-P08`.
 - **Follow-up phase IDs**: `W8-P06`, `W8-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Independent review**: PASS (0 blockers).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`): execute live cluster upgrade-under-load when reference cluster is provisioned (`W8-P08`).
+- **Status**: `complete`.

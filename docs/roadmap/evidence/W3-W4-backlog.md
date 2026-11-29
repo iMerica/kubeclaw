@@ -108,3 +108,4 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - W8-P02: wire `KUBECLAW_PERF_LIVE=1` driver selection in `TestSessionScaleProfiles_Reproducible` when the live reference-cluster driver lands (`W8-P08`); short-circuit `runBounded` on `ctx.Done()` while acquiring `sem`.
 - W8-P03: execute suspend/resume lifecycle storm against live Agent Substrate + gVisor reference cluster when provisioned (`W8-P08`).
 - W8-P04: execute live pod/node/egress/credential/model-gateway chaos fault injection against a provisioned reference cluster (`W8-P08`).
+- W8-P05: execute live cluster upgrade-under-load against a provisioned Agent Substrate + gVisor reference cluster (`W8-P08`).
