@@ -2,7 +2,7 @@
 id: "W8-P02"
 wave: 8
 title: "Session scale benchmark"
-status: "pending"
+status: "review"
 priority: "high"
 dependencies:
   - "W8-P01"
@@ -66,8 +66,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Benchmark is reproducible.
-- [ ] Claims include cluster shape and exact versions.
+- [x] Benchmark is reproducible.
+- [x] Claims include cluster shape and exact versions.
 
 ## Verification
 
@@ -87,3 +87,25 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Repository drift recorded**:
+  - `test/perf/` and `docs/benchmarks/` did not exist yet; created cleanly within W8-P02 ownership.
+- **Changed files**:
+  - `test/perf/sessions/harness.go`
+  - `test/perf/sessions/benchmark_test.go`
+  - `docs/benchmarks/sessions.md`
+  - `docs/roadmap/wave-08/W8-P02-session-scale-benchmark.md`
+- **Exact upstream versions/commits used**:
+  - Recorded from `docs/roadmap/COMPATIBILITY.md`: OpenClaw `2026.6.10`, Agent Substrate `v1.0.1`, gVisor `release-20261102.0`, Agentgateway `v1.7.0`.
+- **Commands run and results**:
+  - `go test -race -count=1 -v ./test/perf/...` -> PASS (`single`, `team-100`, `target-1000`, `TestLiveDriver_FailsClosedWithoutPrerequisites`; 1.217s)
+  - `git diff --check` -> PASS
+- **Decisions made**:
+  - Kept `SessionDriver` strictly intent-level (`Start`, `Suspend`, `Resume`, `Delete`, `ResourceSnapshot`); no `WorkerPool` internals exposed.
+  - Separated deterministic in-process harness measurements from live reference-cluster measurements (`pending-infra`) so no live scale numbers are fabricated.
+  - Made `NewLiveDriver()` fail closed when `KUBECLAW_PERF_LIVE=1` or `KUBECLAW_KUBE_CONTEXT` is missing.
+- **Unresolved risks**:
+  - Live 1/100/1000-session measurements require a provisioned GKE/reference cluster with Agent Substrate + gVisor; tracked as `pending-infra` in `docs/benchmarks/sessions.md` and gated before publication in `W8-P08`.
+- **Follow-up phase IDs**: `W8-P03`, `W8-P08`.
