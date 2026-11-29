@@ -8,10 +8,10 @@ import (
 // User-facing copy for kubeclaw deploy. Every string a user reads lives here.
 
 const (
-	FlagContext   = "Kubernetes context to deploy to (default: the current context)"
-	FlagWait      = "Wait until OpenClaw is ready (false: apply and exit)"
-	FlagTimeout   = "How long to wait for OpenClaw to become ready"
-	FlagDelete    = "Delete OpenClaw from the cluster, then exit (Secrets you created are kept)"
+	FlagContext = "Kubernetes context to deploy to (default: the current context)"
+	FlagWait    = "Wait until OpenClaw is ready (false: apply and exit)"
+	FlagTimeout = "How long to wait for OpenClaw to become ready"
+	FlagDelete  = "Delete OpenClaw from the cluster, then exit (Secrets you created are kept)"
 
 	StepCheckConfig  = "Checking the config for Kubernetes..."
 	StepConnect      = "Connecting to the cluster..."
@@ -27,6 +27,9 @@ const (
   kubeclaw doctor           Diagnose problems
   kubeclaw deploy           Apply config changes (safe to rerun)
   kubeclaw deploy --delete  Remove it from the cluster`
+
+	CurrentContext  = "the current context"
+	ErrDeleteDryRun = "--delete and --dry-run cannot be combined; nothing was changed. Run kubeclaw deploy --dry-run to see the plan, or --delete to remove OpenClaw."
 
 	DryRunFooter = "Dry run: nothing was changed. Cluster checks that start short-lived test pods run on a real deploy, before anything else changes."
 )

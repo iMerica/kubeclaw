@@ -98,6 +98,9 @@ type Options struct {
 
 // Run executes kubeclaw deploy.
 func Run(ctx context.Context, out, errw io.Writer, o Options) error {
+	if o.Delete && o.DryRun {
+		return fail(ExitFailure, ErrDeleteDryRun, nil)
+	}
 	if o.Timeout <= 0 {
 		return fail(ExitFailure, ErrBadTimeout(o.Timeout.String()), nil)
 	}
@@ -114,7 +117,7 @@ func Run(ctx context.Context, out, errw io.Writer, o Options) error {
 	}
 	cluster := o.Context
 	if cluster == "" {
-		cluster = "the current context"
+		cluster = CurrentContext
 	}
 
 	fmt.Fprintln(out, StepConnect)

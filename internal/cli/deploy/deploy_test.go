@@ -327,3 +327,12 @@ func TestUnsafeHatchIsAudited(t *testing.T) {
 		t.Fatalf("unsafe hatch not audited: %q %v", errw, sink.Events())
 	}
 }
+
+func TestDeleteDryRunRejected(t *testing.T) {
+	f := newFake()
+	o := opts(t, f, localExample)
+	o.Delete, o.DryRun = true, true
+	if _, _, err := run(t, o); code(err) != ExitFailure || len(f.calls) != 0 {
+		t.Fatalf("exit %d calls %v", code(err), f.calls)
+	}
+}

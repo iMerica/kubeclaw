@@ -2,7 +2,7 @@
 id: "W6-P03"
 wave: 6
 title: "Implement kubeclaw deploy"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W6-P01"
@@ -101,3 +101,14 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 2. Persistence uses substrate durableDir; config that needs object-store snapshots exits 2 with an actionable error.
 3. Deploy never mutates cluster infrastructure. Missing cluster prep fails preflight with exit 2 naming the fix; `--dry-run` shows it.
 4. Same config file as dev; placement overridden in memory to kubernetes (`--context`, `--namespace`). Order: load/validate, capability check (exit 2, before mutation), cluster reachable (exit 3), preflight (exit 2), `--dry-run` (zero writes, exit 0), idempotent apply, health wait (`--wait`, `--timeout`), status and next steps. `--delete` tears down. Non-interactive. Exit 0/1/2/3 as dev.
+
+### Implementation handoff (2026-11-28)
+
+- Changed files: `cmd/kubeclaw/deploy.go` (new), `cmd/kubeclaw/main.go`, `cmd/kubeclaw/main_test.go`, `internal/cli/deploy/{copy,deploy,cluster,sink,deploy_test}.go` (new), `internal/cli/surface/surface.go` (Deploy stub removed), `internal/backend/kubernetes/production/stack.go` (moved composer; `SkipStorage`), `internal/backend/kubernetes/production/live.go` (new: kubeconfig loader, in-process port-forward to the control plane, trust bundle, TokenRequest, kind node inspector, namespaces), `test/e2e/production/composer.go` (aliases), `go.mod`/`go.sum` (client-go portforward indirect deps: gorilla/websocket, moby/spdystream, mxk/go-flowrate).
+- Upstream versions: unchanged (Agent Substrate v1.0.1, OpenClaw 2026.6.10 pinned digest, client-go v0.35.3).
+- Commands: `go vet` + `go test` on `./cmd/kubeclaw/... ./internal/cli/... ./internal/backend/kubernetes/production/... ./test/e2e/production/...` ok; `make test-cli` ok; clean-worktree check before each commit.
+- Unit tests (fake cluster): success from the dev config (examples/openclaw.local.yaml, target switched), dry-run changes nothing, dry-run shows cluster prep, prep needed exits 2 before mutation, invalid config, missing config, bad timeout, preflight capability exit 2 (no apply), apply capability exit 2, cluster unavailable exit 3 (connect and dry-run), rerun idempotent (plan says already deployed), not ready exit 1, `--wait=false`, `--delete`, `--namespace`/`--context`, unsafe hatch audited + warning.
+- Live smoke (kind-substrate, dummy Secrets, no model call): dry-run rc 0 with zero namespaces created; missing gateway Secret gives an actionable rc 1; deploy rc 0 in about 2m; OpenClaw `/healthz` HTTP 200 through the actor proxy; rerun rc 0 (plan: already deployed); `--delete` rc 0, actor gone, user Secrets kept. Fixed during smoke: ADR-016.1 rejects snapshot fidelity NONE (now runtime default, as W4-P10); fresh-process delete needed name registration; gateway namespace (holds user Secrets) is no longer deleted.
+- Decisions: see "Design decisions". Readiness = runtime Ready + sandbox verified (Agent Substrate gates on the `/healthz` wakeup probe); no URL is printed because production access goes through the control-plane proxy.
+- Unresolved risks: node proxy_arp is only verifiable on kind (docker exec); other clusters fail closed with exit 2 until a generic inspector exists. Tenant worker namespace (`kubeclaw-workers-<ns>`) is left empty after delete (runtime backend behavior). Storage backend skipped (durableDir only) until live HTTPS object store lands. ADR-013 all-target rejections from frozen v1alpha1 validation exit 1, not 2 (same as dev). Errors may include backend detail text (help stays clean). Requires RBAC to create TokenRequests in the control-plane namespace.
+- Follow-ups: W6-P05 (status/doctor for deployed workloads, gateway access), W6-P06 (dry-run diff), W6-P07.
