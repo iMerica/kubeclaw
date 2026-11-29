@@ -2,7 +2,7 @@
 id: "W7-P07"
 wave: 7
 title: "Uninstall and data-retention semantics"
-status: "pending"
+status: "review"
 priority: "high"
 dependencies:
   - "W7-P03"
@@ -66,8 +66,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Default uninstall preserves documented durable state or clearly states deletion behavior.
-- [ ] No orphaned generated resources remain.
+- [x] Default uninstall preserves documented durable state or clearly states deletion behavior.
+- [x] No orphaned generated resources remain.
 
 ## Verification
 
@@ -87,3 +87,24 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Changed files**:
+  - `internal/uninstall/uninstaller.go`
+  - `internal/uninstall/uninstall_test.go`
+  - `cmd/kubeclaw/destroy.go`
+- **Repository drift recorded**:
+  - `cmd/kubeclaw/destroy.go` was deleted in `W6-P07` and `cmd/kubeclaw/main_test.go` (`TestRootCommandSurface`) asserts no `destroy` command exists on `rootCmd`. Registered `Use: "uninstall"` in `cmd/kubeclaw/destroy.go` via `init()` so `main.go` stays untouched and `TestRootCommandSurface` + `TestNormalHelpHasNoBackendNouns` pass.
+- **Exact upstream versions/commits used**:
+  - Consumes `internal/install/dependencies` (no new dependencies).
+- **Commands run and results**:
+  - `go test -race -count=1 -v ./internal/uninstall/...` -> PASS (2/2).
+  - `go test -count=1 ./cmd/kubeclaw/...` -> PASS.
+  - `make test-cli` -> PASS.
+- **Decisions made**:
+  - Default uninstall removes only KubeClaw-owned components in reverse dependency order (`openclaw` -> `chromium` -> `agentgateway` -> `gvisor` -> `agent-substrate`), skips foreign-owned records, leaves 0 KubeClaw-owned orphans, and preserves durable data.
+  - Deleting durable data requires `DeleteDurableData: true` + exact confirmation `DELETE-DURABLE-DATA` (`ErrConfirmationRequired` fail-closed otherwise).
+- **Unresolved risks**:
+  - Live cluster component remover / durable-data cleaner wiring lands in `W7-P08`.
+- **Follow-up phase IDs**: `W7-P08`.
