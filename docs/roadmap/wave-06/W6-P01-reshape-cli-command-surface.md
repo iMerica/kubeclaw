@@ -2,7 +2,7 @@
 id: "W6-P01"
 wave: 6
 title: "Reshape CLI command surface"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W5-P07"
@@ -100,3 +100,7 @@ Drift from roadmap baseline `3a6e417`: CLI was still Helm-first (root "Helm char
 - Tests added: `TestNormalHelpHasNoBackendNouns` (walks every visible command's help; fails on sbx, Substrate, Actor, atespace, EgressPolicy, Helm, release, WorkerPool, RuntimeClass, gVisor, kubectl, StatefulSet, pod), `TestBackendNounDetector`, `TestUnimplementedCommandsFailClosed`, `TestRootCommandSurface`.
 - Unresolved risks: `kubeclaw version` still prints a `chart:` line (version.go, W6-P07). Obsolete commands still run when invoked explicitly (deprecation warning only) until W6-P07. Stub `-f` flags are per-command (no root `--file`) to avoid shorthand clashes with policy commands.
 - Follow-ups: W6-P02, W6-P03, W6-P04, W6-P05, W6-P07.
+
+### Orchestrator acceptance (2026-11-28)
+
+Independent blocking-only review of a751e09: PASS. Both acceptance items met. Carry-items (non-blocking): deploy help promises exit 2 while stub exits 1 (W6-P03 must implement exit 2); obsolete commands still runnable and `version` prints `chart:` (W6-P07); no package tests in `internal/cli/surface` (W6-P02..P04 replace stubs).
