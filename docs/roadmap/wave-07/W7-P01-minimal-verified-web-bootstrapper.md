@@ -2,7 +2,7 @@
 id: "W7-P01"
 wave: 7
 title: "Minimal verified web bootstrapper"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W6-P08"
@@ -115,3 +115,11 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
   - Cosign verification defaults to off (`0`) until `W7-P05` enables release signing in `.goreleaser.yaml` and flips the default to `1`.
   - `scripts/install.sh` still contains legacy Helm-first logic and `changeme` defaults; track removal in `W7-P08` or cleanup.
 - **Follow-up phase IDs**: `W7-P02`, `W7-P05`, `W7-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Review verdict**: PASS (independent blocking-only review, ADR-017; 0 blocking, 2 non-blocking).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`):
+  - Tighten `VERSION` regex to reject `.` / `..` path segments.
+  - Guard `sudo mkdir -p` when `INSTALL_DIR` does not exist and `sudo` is absent so `~/.local/bin` fallback is reached.
+- **Status**: marked `complete`.

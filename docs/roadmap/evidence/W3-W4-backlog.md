@@ -90,3 +90,7 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - W6-P04: audit "applied" before write with no "failed" follow-up; hatch turn-off not audited, may leave empty `gateway: {}`; `credential remove --dry-run` no preview; `configedit.Load` mode stat race; `allow`/`deny` still drop comments (could use configedit).
 - W6-P06: `deploy.go` `load()` validates against `TargetKubernetes` before `promotion.Compare`, so local-only fields rejected by `configfile.Validate` exit 2 without rendering the `promotion.Format` gap report; no direct `!rep.Portable()` dry-run test in `deploy_test.go`.
 - W6-P08: `TestLiveProductionUXFlow` covers live `deploy --dry-run` (full apply/teardown UX exercised via fake cluster + separate cluster e2e suites).
+
+## W7 carry-items (2026-11-28)
+
+- W7-P01: `VERSION` regex `^[A-Za-z0-9._-]+$` permits `.` / `..` in download URL path; when `INSTALL_DIR` does not exist and `sudo` is absent, `sudo mkdir -p` exits before reaching `~/.local/bin` fallback.
