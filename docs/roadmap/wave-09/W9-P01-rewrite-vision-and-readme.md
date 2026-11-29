@@ -90,7 +90,7 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 
 ### Handoff (2026-11-29)
 
-- **Repository drift recorded:** Prior `VISION.md` and `README.md` still described the baseline `3a6e4171` Helm-first chart (`charts/kubeclaw`, LiteLLM, Blocky, ClickStack, Tailscale, QMD, SkillStacks, `kubeclaw install`, `--set` secrets). Rewritten to match the implemented `kubeclaw.ai/v1alpha1` contract, Go CLI (`dev`, `deploy`, `status`, `logs`, `connect`, `doctor`, `allow`, `deny`, `policy`, `credential`, `model`, `upgrade`, `destroy`, `version`), local `sbx v0.54.0` microVM backend, and production Kubernetes + Agent Substrate `v1.0.1` + gVisor `release-20261102.0` + Agentgateway `v1.7.0` backend.
+- **Repository drift recorded:** Prior `VISION.md` and `README.md` still described the baseline `3a6e4171` Helm-first chart (`charts/kubeclaw`, LiteLLM, Blocky, ClickStack, Tailscale, QMD, SkillStacks, `kubeclaw install`, `--set` secrets). Rewritten to match the implemented `kubeclaw.ai/v1alpha1` contract, Go CLI (`dev`, `deploy`, `status`, `logs`, `connect`, `doctor`, `allow`, `deny`, `policy`, `credential`, `model`, `upgrade`, `uninstall`, `version`), local `sbx v0.54.0` microVM backend, and production Kubernetes + Agent Substrate `v1.0.1` + gVisor `release-20261102.0` + Agentgateway `v1.7.0` backend.
 - **Changed files:** `VISION.md`, `README.md`, `docs/roadmap/wave-09/W9-P01-rewrite-vision-and-readme.md`.
 - **Exact upstream versions/commits referenced:** `sbx v0.54.0`, Agent Substrate `v1.0.1`, gVisor `release-20261102.0`, Agentgateway `v1.7.0` (matching `docs/roadmap/COMPATIBILITY.md`).
 - **Commands run and results:**

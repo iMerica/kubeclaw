@@ -131,11 +131,11 @@ Backend-specific concepts (`WorkerPool`, `ActorTemplate`, `RuntimeClass`, `Egres
 | `kubeclaw connect` | Attach to a running OpenClaw instance |
 | `kubeclaw doctor` | Run preflight and capability checks |
 | `kubeclaw allow` / `kubeclaw deny` | Add or remove allowed egress hosts in intent |
-| `kubeclaw policy` | Validate, diff, and inspect compiled policy |
+| `kubeclaw policy` | List and check egress policy |
 | `kubeclaw credential` | Manage mediated credential bindings |
 | `kubeclaw model` | Inspect and configure model routing policy |
 | `kubeclaw upgrade` | Run pinned upgrades with rollback support |
-| `kubeclaw destroy` | Tear down local or cluster resources |
+| `kubeclaw uninstall` | Tear down local or cluster resources (retaining state by default) |
 | `kubeclaw version` | Print CLI version and build metadata |
 
 ## Architecture
