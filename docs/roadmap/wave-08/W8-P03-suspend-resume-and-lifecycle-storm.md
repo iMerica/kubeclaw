@@ -2,7 +2,7 @@
 id: "W8-P03"
 wave: 8
 title: "Suspend/resume and lifecycle storm"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W8-P01"
@@ -103,3 +103,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - In-process stress harness validates concurrency/isolation/cleanup semantics; live cluster storm execution against Agent Substrate + gVisor is gated on reference-cluster availability (`W8-P08`).
 - **Follow-up phase IDs**: `W8-P04`, `W8-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Independent review**: PASS (0 blockers).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`): execute live cluster storm when reference cluster is provisioned (`W8-P08`).
+- **Status**: `complete`.

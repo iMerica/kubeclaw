@@ -106,3 +106,4 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 
 - W8-P01: `ci-go.yaml` `conformance` matrix runs `./test/conformance/...` and `./test/security/...` twice (once per matrix target); deduplicate if runtime becomes a concern.
 - W8-P02: wire `KUBECLAW_PERF_LIVE=1` driver selection in `TestSessionScaleProfiles_Reproducible` when the live reference-cluster driver lands (`W8-P08`); short-circuit `runBounded` on `ctx.Done()` while acquiring `sem`.
+- W8-P03: execute suspend/resume lifecycle storm against live Agent Substrate + gVisor reference cluster when provisioned (`W8-P08`).
