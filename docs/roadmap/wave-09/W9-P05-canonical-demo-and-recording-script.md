@@ -2,7 +2,7 @@
 id: "W9-P05"
 wave: 9
 title: "Canonical demo and recording script"
-status: "pending"
+status: "rejected"
 priority: "high"
 dependencies:
   - "W9-P01"
@@ -90,3 +90,7 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Orchestrator disposition (2026-11-29)
+
+- **Status:** `rejected` (user decision: canonical demo script is scope creep; skipped).
