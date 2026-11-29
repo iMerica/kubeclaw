@@ -2,7 +2,7 @@
 id: "W7-P02"
 wave: 7
 title: "Production preflight and capability detection"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W7-P01"
@@ -106,3 +106,10 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Read-only CNI detection inspects `kube-system` DaemonSets; custom CNI namespaces or managed CNIs without a recognized DaemonSet name will fail closed until live active CNI probe (W4-P01) runs.
 - **Follow-up phase IDs**: `W7-P03`, `W7-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Review verdict**: PASS (independent blocking-only review, ADR-017; 0 blocking, 1 non-blocking).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`):
+  - `Checker.Run` evaluates `c.opts.now()` before `if c == nil` guard (nil `*Checker` receiver panic).
+- **Status**: marked `complete`.
