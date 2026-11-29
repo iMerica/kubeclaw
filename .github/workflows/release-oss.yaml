@@ -13,6 +13,8 @@ permissions:
   contents: write
   packages: write
   pages: write
+  id-token: write
+  attestations: write
 
 jobs:
   release-oss:
@@ -86,7 +88,21 @@ jobs:
           tags: |
             ${{ steps.image_meta.outputs.repository }}:${{ steps.image_meta.outputs.release_tag }}
             ${{ steps.image_meta.outputs.repository }}:${{ steps.image_meta.outputs.sha_tag }}
-            ${{ steps.image_meta.outputs.repository }}:latest
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign immutable image digest with Cosign
+        env:
+          IMAGE_REF: ${{ steps.image_meta.outputs.repository }}@${{ steps.image_build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE_REF"
+
+      - name: Attest image build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.image_meta.outputs.repository }}
+          subject-digest: ${{ steps.image_build.outputs.digest }}
+          push-to-registry: true
 
       - name: Pin chart image to release artifact
         env:

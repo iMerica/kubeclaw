@@ -2,7 +2,7 @@
 id: "W7-P05"
 wave: 7
 title: "Release signing, SBOM and immutable artifacts"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W7-P01"
@@ -73,8 +73,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Release artifact can be independently verified.
-- [ ] Image/chart/controller references are immutable in compatibility manifest.
+- [x] Release artifact can be independently verified.
+- [x] Image/chart/controller references are immutable in compatibility manifest.
 
 ## Verification
 
@@ -97,3 +97,30 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Changed files**:
+  - `.goreleaser.yaml`
+  - `.github/workflows/release-cli.yaml`
+  - `.github/workflows/release-oss.yaml`
+  - `release/verify.sh`
+  - `release/README.md`
+- **Repository drift recorded**:
+  - `release/` did not exist (greenfield).
+  - `goreleaser` CLI is not installed on the local host; `.goreleaser.yaml` was validated for YAML syntax and GoReleaser v2 schema structure, and `release-cli.yaml` runs GoReleaser v2 in CI.
+- **Exact upstream versions/commits used**:
+  - `sigstore/cosign-installer@v3`, `anchore/sbom-action/download-syft@v0`, `actions/attest-build-provenance@v2`, `goreleaser/goreleaser-action@v6` (`~> v2`).
+- **Commands run and results**:
+  - `shellcheck release/verify.sh` -> PASS (0 warnings).
+  - `git diff --check` -> PASS.
+  - `go test -count=1 ./internal/install/dependencies/...` -> PASS (compatibility manifest immutability verified).
+  - Python `yaml.safe_load` on `.goreleaser.yaml`, `.github/workflows/release-cli.yaml`, `.github/workflows/release-oss.yaml` -> PASS.
+  - `goreleaser check` -> NOT RUN (`goreleaser` binary not installed on host).
+- **Decisions made**:
+  - Added SPDX JSON SBOMs (`syft`) and keyless Cosign bundle signing (`checksums.txt.bundle`) to `.goreleaser.yaml` and `release-cli.yaml`, matching `scripts/install-cli.sh` and `scripts/web-install.sh`.
+  - Removed mutable `:latest` image tag from `release-oss.yaml`, added keyless Cosign digest signing and GitHub build provenance attestation (`actions/attest-build-provenance@v2`).
+  - Added `release/verify.sh` and `release/README.md` for independent offline/online verification.
+- **Unresolved risks**:
+  - `goreleaser check` should be run in CI or on a host with `goreleaser` installed.
+- **Follow-up phase IDs**: `W7-P08`.
