@@ -2,7 +2,7 @@
 id: "W7-P06"
 wave: 7
 title: "Upgrade and rollback orchestration"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W7-P03"
@@ -67,8 +67,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Upgrade path is tested from previous release fixture.
-- [ ] Failed upgrade does not silently corrupt state.
+- [x] Upgrade path is tested from previous release fixture.
+- [x] Failed upgrade does not silently corrupt state.
 
 ## Verification
 
@@ -88,3 +88,26 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Changed files**:
+  - `internal/upgrade/orchestrator.go`
+  - `internal/upgrade/upgrade_test.go`
+  - `cmd/kubeclaw/upgrade.go`
+- **Repository drift recorded**:
+  - `internal/upgrade/` and `cmd/kubeclaw/upgrade.go` were greenfield. Wired `upgradeCmd` via `init()` in `cmd/kubeclaw/upgrade.go` to keep `cmd/kubeclaw/main.go` untouched.
+- **Exact upstream versions/commits used**:
+  - Consumes `internal/install/dependencies` and `deploy/dependencies/compatibility-manifest.yaml` (no new dependencies).
+- **Commands run and results**:
+  - `go test -race -count=1 -v ./internal/upgrade/...` -> PASS (3/3).
+  - `go test -count=1 ./cmd/kubeclaw/...` -> PASS (including `TestNormalHelpHasNoBackendNouns`).
+  - `make test-cli` -> PASS.
+- **Decisions made**:
+  - Ordered upgrade follows `dependencies.Manifest.Components()` (`agent-substrate` -> `gvisor` -> `agentgateway` -> `chromium` -> `openclaw`).
+  - Persistent state protected via `StateProtector.CheckpointAndSuspend` before any apply and `Resume` afterward.
+  - Mid-upgrade failure automatically rolls back all previously mutated components in reverse order and leaves the ownership ledger unmodified (no silent state corruption).
+  - `KubeHistoryStore` persists previous compatible manifest for explicit `Rollback(ctx)`.
+- **Unresolved risks**:
+  - `cmd/kubeclaw/upgrade.go` currently supports manifest validation / `--dry-run`; live cluster applier wiring lands in `W7-P08`.
+- **Follow-up phase IDs**: `W7-P07`, `W7-P08`.
