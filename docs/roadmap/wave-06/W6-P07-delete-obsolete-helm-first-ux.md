@@ -2,7 +2,7 @@
 id: "W6-P07"
 wave: 6
 title: "Delete obsolete Helm-first UX"
-status: "review"
+status: "complete"
 priority: "high"
 dependencies:
   - "W6-P02"
@@ -112,3 +112,7 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - Decisions: ownership expanded with user approval to delete dead `internal/skillstack/**` and root `internal/doctor/*.go` so `internal/helm/**` could be completely removed.
 - Unresolved risks: none.
 - Follow-ups: W6-P08.
+
+### Orchestrator acceptance (2026-11-28)
+
+Independent blocking-only review of `c61a83d`: PASS (0 blockers, 0 carry-items).
