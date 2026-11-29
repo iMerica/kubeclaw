@@ -1,5 +1,5 @@
 // Package surface defines the KubeClaw top-level commands whose behavior lands
-// in later phases (dev, deploy, model, credential). Until then each command
+// in later phases (deploy, model, credential). Until then each command
 // fails closed: it changes nothing and exits non-zero.
 package surface
 
@@ -36,11 +36,6 @@ func stub(use, short, long, group string, dryRun bool) *cobra.Command {
 		c.Flags().Bool("dry-run", false, clicopy.FlagDryRun)
 	}
 	return c
-}
-
-// Dev returns the kubeclaw dev command.
-func Dev() *cobra.Command {
-	return stub(clicopy.DevUse, clicopy.DevShort, clicopy.DevLong, clicopy.GroupCore, false)
 }
 
 // Deploy returns the kubeclaw deploy command.

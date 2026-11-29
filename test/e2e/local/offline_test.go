@@ -126,11 +126,11 @@ func TestOfflineComposerWiring(t *testing.T) {
 	s, _ := newOfflineStack(t)
 	desired := e2eIntent(t, "dry", true)
 	ref := backend.WorkloadRefFromIntent(desired)
-	env, err := s.gatewayPlaceholderEnv(ref)
+	env, err := s.GatewayPlaceholderEnv(ref)
 	if err != nil || len(env) != 0 {
 		t.Fatalf("placeholder env before bind = %v %v", env, err)
 	}
-	bi, err := s.browserPolicyIntent(desired)
+	bi, err := s.BrowserPolicyIntent(desired)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestOfflineComposerWiring(t *testing.T) {
 	// A name long enough that the browser sandbox name is truncated must fail closed.
 	long := *desired
 	long.Name = strings.Repeat("a", 50)
-	if _, err := s.browserPolicyIntent(&long); err == nil {
+	if _, err := s.BrowserPolicyIntent(&long); err == nil {
 		t.Fatal("mismatched browser sandbox target accepted")
 	}
 }
@@ -158,8 +158,8 @@ func TestOfflineBrowserIntentNeedsToolsFirst(t *testing.T) {
 		t.Fatal("launcher rendered a browser config before tools reconcile")
 	}
 	// The pre-tools policy pass must not need the broker endpoint.
-	if withoutBrowser(desired).Tools.Browser || !desired.Tools.Browser {
-		t.Fatal("withoutBrowser must copy, not mutate")
+	if WithoutBrowser(desired).Tools.Browser || !desired.Tools.Browser {
+		t.Fatal("WithoutBrowser must copy, not mutate")
 	}
 }
 

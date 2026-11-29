@@ -88,3 +88,19 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Drift (2026-11-28, orchestrator)
+
+- `kubeclaw dev` is a fail-closed stub in `internal/cli/surface` (W6-P01); `cmd/kubeclaw/dev.go` and `internal/cli/dev/` do not exist. Help copy lives in `internal/cli/copy`.
+- The only composition of the local backends (runtime, storage, network, credential, tools, launcher, doctor) is `test/e2e/local/composer.go` (`Stack.Up/Down`), a test package. Production code has no composed local backend (backlog: "No composed local `backend.Backend`").
+- The gateway runs as a host child (`sbx exec ... gateway`, `execProcessStarter`); the supervising v3 kit is opt-in (`SupervisingKit`, default off). The gateway lives only while the starting process lives.
+- Secrets resolve via `dockercred.EnvResolver` (`KUBECLAW_SECRET_<NAME>_<KEY>`); no host secret store is wired.
+- No local Model Gateway: `expose: gateway` model credentials (as in `examples/openclaw.local.yaml`) fail closed locally unless `spec.model.unsafeAllowDirectEgress: true` (ADR-021.3).
+
+### Design decisions (user, 2026-11-28)
+
+1. Composer moves from `test/e2e/local/composer.go` to `internal/backend/docker/local` (ownership expanded); the e2e gate imports it unchanged.
+2. Exit codes: 0 ok, 1 config/runtime/health, 2 capability (ADR-013/021), 3 local runtime unavailable.
+3. Foreground supervisor only; Ctrl-C/SIGTERM stops the gateway cleanly, keeps sandbox and state. `--wait=false` for CI smoke, `--down` full teardown, `--timeout`. `--detach` deferred (needs supervising kit).
+4. `--init` writes a minimal local config with `unsafeAllowDirectEgress: true` (commented as unsafe); `dev` prints an audit line when the hatch is set.
+5. Rerun: per-workload lock file; live holder exits 1, stale lock reclaimed, `Up` idempotent.
