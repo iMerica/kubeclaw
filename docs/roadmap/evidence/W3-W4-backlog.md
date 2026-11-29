@@ -101,3 +101,7 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 - W7-P06: `Orchestrator.Upgrade` skips `protector.Resume` if `store.Save`/`history.SaveCurrent` fails after apply; `ErrIncompatibleUpgrade` unused.
 - W7-P07: Check `u.cleaner == nil` up front when `DeleteDurableData: true` and keep `DurableDataRetained: true` until deletion succeeds; add unit tests for `DryRun: true` and nil-dependency error paths.
 - W7-P08: `kubeclaw version` is executed inside `web-install.sh` (not directly in `install_gate_test.go`); add positive confirmed `--delete-data` assertion in `install_gate_test.go`.
+
+## W8 carry-items (2026-11-28)
+
+- W8-P01: `ci-go.yaml` `conformance` matrix runs `./test/conformance/...` and `./test/security/...` twice (once per matrix target); deduplicate if runtime becomes a concern.

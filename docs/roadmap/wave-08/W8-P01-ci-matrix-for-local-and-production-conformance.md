@@ -2,7 +2,7 @@
 id: "W8-P01"
 wave: 8
 title: "CI matrix for local and production conformance"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W7-P08"
@@ -115,3 +115,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Standard GitHub-hosted `ubuntu-latest` runners lack `/dev/kvm`; `live-local-conformance` requires configuring `vars.KUBECLAW_KVM_RUNNER` to a KVM-capable runner, and `live-production-conformance` requires `secrets.KUBECLAW_REF_KUBECONFIG_B64`. Both fail closed with explicit errors rather than silently passing.
 - **Follow-up phase IDs**: `W8-P02` through `W8-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Independent review**: PASS (0 blockers).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`): `ci-go.yaml` `conformance` matrix runs `./test/conformance/...` and `./test/security/...` twice (once per target).
+- **Status**: `complete`.
