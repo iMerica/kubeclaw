@@ -2,7 +2,7 @@
 id: "W9-P03"
 wave: 9
 title: "Security and threat-model docs"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W8-P07"
@@ -69,8 +69,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] No unsupported security claim remains.
-- [ ] Known limitations are explicit.
+- [x] No unsupported security claim remains.
+- [x] Known limitations are explicit.
 
 ## Verification
 
@@ -103,3 +103,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
   - Documented local `sbx` hostname/DNS-rebinding/SNI limitations alongside Kubernetes protocol/cache-TTL/UDP-probe/browser limitations.
 - **Unresolved risks:** None in documentation; underlying gaps remain tracked in `W8-P07` and `W3-W4-backlog.md`.
 - **Follow-up phase IDs:** `W9-P04`, `W9-P06`, `W9-P08`.
+
+### Orchestrator acceptance (2026-11-29)
+
+- Independent blocking-only review (`94348250`): **PASS**.
+- Non-blocking carry-item logged in `docs/roadmap/evidence/W3-W4-backlog.md`: tighten `docs/security/THREAT_MODEL.md` line 42 wording ("Every known gap" -> "Key accepted and tracked gaps", since Low items `SEC-08`/`SEC-11`/`SEC-10` `verifyExisting` remain in `W8-P07-security-review.md`).
+- Status set to `complete`.
