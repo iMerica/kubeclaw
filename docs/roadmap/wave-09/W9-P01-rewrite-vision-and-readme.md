@@ -2,7 +2,7 @@
 id: "W9-P01"
 wave: 9
 title: "Rewrite VISION and README"
-status: "pending"
+status: "review"
 priority: "high"
 dependencies:
   - "W8-P08"
@@ -87,3 +87,18 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-29)
+
+- **Repository drift recorded:** Prior `VISION.md` and `README.md` still described the baseline `3a6e4171` Helm-first chart (`charts/kubeclaw`, LiteLLM, Blocky, ClickStack, Tailscale, QMD, SkillStacks, `kubeclaw install`, `--set` secrets). Rewritten to match the implemented `kubeclaw.ai/v1alpha1` contract, Go CLI (`dev`, `deploy`, `status`, `logs`, `connect`, `doctor`, `allow`, `deny`, `policy`, `credential`, `model`, `upgrade`, `destroy`, `version`), local `sbx v0.54.0` microVM backend, and production Kubernetes + Agent Substrate `v1.0.1` + gVisor `release-20261102.0` + Agentgateway `v1.7.0` backend.
+- **Changed files:** `VISION.md`, `README.md`, `docs/roadmap/wave-09/W9-P01-rewrite-vision-and-readme.md`.
+- **Exact upstream versions/commits referenced:** `sbx v0.54.0`, Agent Substrate `v1.0.1`, gVisor `release-20261102.0`, Agentgateway `v1.7.0` (matching `docs/roadmap/COMPATIBILITY.md`).
+- **Commands run and results:**
+  - `git diff --check` — PASS (exit 0, no whitespace/conflict issues).
+  - Relative file link existence check across all 12 referenced repo files — PASS (0 missing).
+- **Decisions made:**
+  - Enforced `W8-P08-scale-gate.md` publication boundaries: explicit `proven-smoke` vs `pending-infra` vs `harness-only` vs `rejected` table, explicit ADR-019/ADR-020 gaps, no unmeasured numeric production session capacity claims.
+  - Preserved the single `KubeClaw Enterprise` marketing line in `README.md` per repo `AGENTS.md`.
+  - Applied direct, non-AI-trope prose (`humanizer` style).
+- **Unresolved risks:** None in owned docs; deeper architecture, security, policy cookbook, and compatibility docs follow in `W9-P02` through `W9-P06`.
+- **Follow-up phase IDs:** `W9-P02`, `W9-P03`, `W9-P04`, `W9-P05`, `W9-P06`.
