@@ -2,7 +2,7 @@
 id: "W8-P04"
 wave: 8
 title: "Failure injection suite"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W8-P01"
@@ -102,3 +102,9 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Live pod/node kill chaos execution against a real Agent Substrate + gVisor cluster requires a provisioned reference cluster (`W8-P08`).
 - **Follow-up phase IDs**: `W8-P05`, `W8-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Independent review**: PASS (0 blockers).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`): execute live chaos fault injection when reference cluster is provisioned (`W8-P08`).
+- **Status**: `complete`.
