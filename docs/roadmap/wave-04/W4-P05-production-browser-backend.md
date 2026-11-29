@@ -2,7 +2,7 @@
 id: "W4-P05"
 wave: 4
 title: "Production browser backend"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W4-P02"
@@ -284,3 +284,10 @@ Existing tests: actor-specific cases removed from `TestNT10StaticAuditRejectsEve
 - The capability crosses the pod network in cleartext (no PodCertificate issuer yet). Exposure is limited by the ingress NetworkPolicy and per-pod rotation. Pass `--tls-dir` once issuers exist (Wave 5).
 - The capability is lost on controller restart. The next `Ensure` recreates the broker Pod, which kills the browser session.
 - Still open: `PinnedBrokerImageDigest` and Dockerfile `GO_IMAGE` pins (C-10); CDP events not forwarded; issuers for the PodCertificate signers.
+
+### Orchestrator acceptance (Revision 4, 2026-11-29)
+
+- Independent blocking-only review (`31ed559e`): **PASS** (0 blockers).
+- Verified `go test -race -count=1 ./internal/backend/kubernetes/browser/...` and `go vet ./internal/backend/kubernetes/browser/...` PASS.
+- Non-blocking carry-items (already tracked): live `runsc` `RuntimeClass: gvisor` proof on `kind-substrate`, non-actor client identity + `--proxy-server` for `atenet-egress`, `PinnedBrokerImageDigest`/`GO_IMAGE` pins (C-10), and PodCertificate issuers.
+- Status set to `complete` (per user override of ADR-019 pause).
