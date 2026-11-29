@@ -2,7 +2,7 @@
 id: "W9-P08"
 wave: 9
 title: "Release candidate final definition-of-done gate"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W9-P05"
@@ -94,3 +94,15 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-29)
+
+- **Repository drift recorded:** `W9-P05` and `W9-P07` were marked `rejected` by user decision (scope creep). Local verification only per user instruction (not pushing yet).
+- **Changed files:** `docs/roadmap/evidence/W9-P08-final-gate.md`, `docs/roadmap/wave-09/W9-P08-release-candidate-final-definition-of-done-gate.md`.
+- **Commands run and results:**
+  - `go test ./...` — PASS (exit 0, all packages pass).
+  - `git diff --check` — PASS (exit 0).
+- **Decisions made:**
+  - Recorded every `OVERVIEW.md` Final DoD item with exact support boundaries (`proven-smoke`, `pending-infra`, `harness-only`, ADR-017/019/020) and zero hidden critical issues.
+- **Unresolved risks:** Live GKE cluster validation and live session scale remain `pending-infra`; ADR-019 (`W4-P05`) and ADR-020 token delivery remain tracked in backlog.
+- **Follow-up phase IDs:** None (final phase of Wave 9).
