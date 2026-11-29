@@ -2,7 +2,7 @@
 id: "W8-P04"
 wave: 8
 title: "Failure injection suite"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W8-P01"
@@ -62,8 +62,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Failure outcomes match security and durability promises.
-- [ ] Recovery is automated where promised.
+- [x] Failure outcomes match security and durability promises.
+- [x] Recovery is automated where promised.
 
 ## Verification
 
@@ -83,3 +83,22 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Repository drift recorded**:
+  - `test/failure/` did not exist yet; created cleanly within W8-P04 ownership.
+- **Changed files**:
+  - `test/failure/injector.go`
+  - `test/failure/failure_test.go`
+  - `docs/roadmap/wave-08/W8-P04-failure-injection-suite.md`
+- **Exact upstream versions/commits used**:
+  - None added (standard Go library only; Go `1.27.3`).
+- **Commands run and results**:
+  - `git diff --check` -> PASS
+  - `go test -race -count=1 -v ./test/failure/...` -> PASS (all 6 component fault-injection cases, 1.072s)
+- **Decisions made**:
+  - Enforced fail-closed semantics for security planes (`egress-enforcer`, `credential-provider`, `model-gateway`) and automated recovery with durable-state preservation for control/compute planes (`controller`, `runtime-worker`, `node`).
+- **Unresolved risks**:
+  - Live pod/node kill chaos execution against a real Agent Substrate + gVisor cluster requires a provisioned reference cluster (`W8-P08`).
+- **Follow-up phase IDs**: `W8-P05`, `W8-P08`.
