@@ -2,7 +2,7 @@
 id: "W7-P02"
 wave: 7
 title: "Production preflight and capability detection"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W7-P01"
@@ -63,8 +63,8 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Missing required isolation/policy produces hard failure.
-- [ ] Preflight is read-only.
+- [x] Missing required isolation/policy produces hard failure.
+- [x] Preflight is read-only.
 
 ## Verification
 
@@ -84,3 +84,25 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Changed files**:
+  - `internal/install/preflight/types.go`
+  - `internal/install/preflight/probe.go`
+  - `internal/install/preflight/kube_probe.go`
+  - `internal/install/preflight/checker.go`
+  - `internal/install/preflight/preflight_test.go`
+- **Repository drift recorded**:
+  - `internal/install/` did not exist (greenfield). `internal/backend/kubernetes/bootstrap/` (W4-P01) handles post-install/runtime preflight with active CNI probes; `internal/install/preflight/` provides the strictly read-only fresh-cluster installer preflight.
+- **Exact upstream versions/commits used**:
+  - Existing `go.mod` `k8s.io/api`, `k8s.io/apimachinery`, `k8s.io/client-go` (no new dependencies).
+- **Commands run and results**:
+  - `go test -race -count=1 -v ./internal/install/preflight/...` -> PASS (8/8 tests).
+- **Decisions made**:
+  - Read-only enforcement: uses only `get`/`list` + `SelfSubjectAccessReview` (`create` on `selfsubjectaccessreviews` only); verified by `TestHealthyClusterPassesAndIsReadOnly`.
+  - Fail-closed blocking checks: K8s `< 1.34`, unsupported node OS/arch (non-linux or non-`amd64`/`arm64`), missing `certificates.k8s.io/v1beta1` (`PodCertificateRequest`/`ClusterTrustBundle`), missing `networking.k8s.io/v1` `NetworkPolicy` or non-enforcing/unknown CNI, missing gVisor (`RuntimeClass` `gvisor`/`runsc` and `ate.dev/v1` `SandboxConfig` both absent), and missing `Gateway` API when `RequireGatewayAPI=true`.
+  - Remediable classification: missing default `StorageClass`, missing privileged install RBAC (`SelfSubjectAccessReview` denied), and 0 Ready nodes.
+- **Unresolved risks**:
+  - Read-only CNI detection inspects `kube-system` DaemonSets; custom CNI namespaces or managed CNIs without a recognized DaemonSet name will fail closed until live active CNI probe (W4-P01) runs.
+- **Follow-up phase IDs**: `W7-P03`, `W7-P08`.
