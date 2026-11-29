@@ -2,7 +2,7 @@
 id: "W7-P01"
 wave: 7
 title: "Minimal verified web bootstrapper"
-status: "pending"
+status: "review"
 priority: "critical"
 dependencies:
   - "W6-P08"
@@ -69,9 +69,9 @@ If the repository has drifted, record the drift in the phase handoff and adapt o
 
 ## Acceptance checklist
 
-- [ ] Bootstrapper is small enough for manual audit.
-- [ ] Tampered artifact test fails.
-- [ ] No secret value is accepted by bootstrapper.
+- [x] Bootstrapper is small enough for manual audit.
+- [x] Tampered artifact test fails.
+- [x] No secret value is accepted by bootstrapper.
 
 ## Verification
 
@@ -91,3 +91,27 @@ Before requesting review, append:
 - follow-up phase IDs
 
 Set front matter `status: review`. The orchestrator, not the implementation subagent, marks the phase `complete`.
+
+### Handoff (2026-11-28)
+
+- **Changed files**:
+  - `scripts/install-cli.sh` (139 lines; replaced 88-line unpinned, unverified installer)
+  - `scripts/web-install.sh` (149 lines; replaced 1,040-line interactive Helm-first installer)
+- **Repository drift recorded**:
+  - `site/install/**` (in `ownership.read`) does not exist in this repo.
+  - `scripts/install.sh` (221-line legacy Helm-first installer with `changeme`/`sk-changeme` defaults) is outside W7-P01 `ownership.write` and left untouched.
+  - `.goreleaser.yaml` currently emits `checksums.txt` without cosign bundles; cosign signing lands in `W7-P05`.
+- **Exact upstream versions/commits used**:
+  - Local `shellcheck` (`/opt/homebrew/bin/shellcheck`); no new runtime dependencies added.
+- **Commands run and results**:
+  - `shellcheck scripts/web-install.sh scripts/install-cli.sh` -> PASS (0 warnings).
+  - Local `file://` mock release verification suite (6 cases: valid `install-cli.sh`, valid `web-install.sh --preflight`, tampered archive fails closed with `checksum mismatch` and no binary installed, `--version latest` rejected, `--token` secret flag rejected, `--verify-signature` fails closed without bundle/cosign) -> PASS (6/6).
+- **Decisions made**:
+  - Pinned `DEFAULT_VERSION="v0.1.0"` and rejected `latest` (no `/releases/latest` API resolution).
+  - SHA-256 verification against `checksums.txt` is unconditional and fail-closed (`sha256sum` or `shasum -a 256`; macOS bash 3.2 compatible via `tr`).
+  - Added `--verify-signature` / `KUBECLAW_VERIFY_SIGNATURE=1` cosign bundle verification hook (default `0` until `W7-P05` ships signed bundles).
+  - Zero secrets, zero `changeme` defaults, zero `helm`/`kubectl` calls.
+- **Unresolved risks**:
+  - Cosign verification defaults to off (`0`) until `W7-P05` enables release signing in `.goreleaser.yaml` and flips the default to `1`.
+  - `scripts/install.sh` still contains legacy Helm-first logic and `changeme` defaults; track removal in `W7-P08` or cleanup.
+- **Follow-up phase IDs**: `W7-P02`, `W7-P05`, `W7-P08`.
