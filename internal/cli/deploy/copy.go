@@ -29,6 +29,7 @@ const (
   kubeclaw deploy --delete  Remove it from the cluster`
 
 	CurrentContext  = "the current context"
+	ErrNotPortable  = "this config has local-only settings that production cannot enforce (see above). Fix them and rerun. Nothing was changed."
 	ErrDeleteDryRun = "--delete and --dry-run cannot be combined; nothing was changed. Run kubeclaw deploy --dry-run to see the plan, or --delete to remove OpenClaw."
 
 	DryRunFooter = "Dry run: nothing was changed. Cluster checks that start short-lived test pods run on a real deploy, before anything else changes."

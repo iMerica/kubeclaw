@@ -336,3 +336,27 @@ func TestDeleteDryRunRejected(t *testing.T) {
 		t.Fatalf("exit %d calls %v", code(err), f.calls)
 	}
 }
+
+func TestDryRunShowsSemanticDiff(t *testing.T) {
+	f := newFake()
+	o := opts(t, f, localExample)
+	o.DryRun = true
+	out, _, err := run(t, o)
+	if code(err) != ExitOK {
+		t.Fatalf("exit %d: %v", code(err), err)
+	}
+	if f.mutated() {
+		t.Fatalf("dry-run mutated: %v", f.calls)
+	}
+	for _, want := range []string{
+		"Local -> Production differences",
+		"local microVM sandbox -> isolated cluster sandbox",
+		"local volume (20Gi) -> cluster volume",
+		"local direct route -> model gateway",
+		"deny by default",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry-run output missing %q:\n%s", want, out)
+		}
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/iMerica/kubeclaw/internal/intent"
 	"github.com/iMerica/kubeclaw/internal/policy"
 	"github.com/iMerica/kubeclaw/internal/policy/schema"
+	"github.com/iMerica/kubeclaw/internal/promotion"
 )
 
 // Exit codes (ADR-013; aligned with kubeclaw dev).
@@ -115,6 +116,12 @@ func Run(ctx context.Context, out, errw io.Writer, o Options) error {
 	if err := modelPolicy(errw, in, &o); err != nil {
 		return err
 	}
+	if o.DryRun {
+		if rep := promotion.Compare(in, nil); !rep.Portable() {
+			fmt.Fprintln(out, promotion.Format(rep))
+			return fail(ExitCapability, ErrNotPortable, backend.ErrCapabilityUnsupported)
+		}
+	}
 	cluster := o.Context
 	if cluster == "" {
 		cluster = CurrentContext
@@ -146,6 +153,9 @@ func Run(ctx context.Context, out, errw io.Writer, o Options) error {
 	}
 	if o.DryRun {
 		fmt.Fprintln(out, PlanText(in.Name, in.Namespace, cluster, p.Exists, allowList(in), len(in.Credentials), p.Prep))
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, promotion.Format(promotion.Compare(in, nil)))
+		fmt.Fprintln(out)
 		fmt.Fprintln(out, DryRunFooter)
 		return nil
 	}
