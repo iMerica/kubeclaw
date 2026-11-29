@@ -2,7 +2,7 @@
 id: "W7-P03"
 wave: 7
 title: "Pinned dependency installer"
-status: "review"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W7-P02"
@@ -109,3 +109,13 @@ Set front matter `status: review`. The orchestrator, not the implementation suba
 - **Unresolved risks**:
   - Partial failure mid-install does not persist earlier applied components until `Save` runs at the end of `Install` (re-running `Install` is idempotent, so it will converge cleanly).
 - **Follow-up phase IDs**: `W7-P06`, `W7-P07`, `W7-P08`.
+
+### Orchestrator acceptance (2026-11-28)
+
+- **Review verdict**: PASS (independent blocking-only review, ADR-017; 0 blocking, 4 non-blocking).
+- **Carry-items** (logged in `docs/roadmap/evidence/W3-W4-backlog.md`):
+  - `validateDigestRef` should reject empty `parts[0]` (bare `@sha256:...`).
+  - `Components()` hardcodes `atecontroller`/`arm64` map keys for top-level `Digest`.
+  - `Install()` should fail closed on empty `existing.ManagedBy` in ledger.
+  - Partial apply failure does not flush earlier applied records before returning.
+- **Status**: marked `complete`.

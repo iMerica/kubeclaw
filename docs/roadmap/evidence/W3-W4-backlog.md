@@ -95,3 +95,4 @@ Non-blocking review findings and deferred items. Not required for W3/W4 completi
 
 - W7-P01: `VERSION` regex `^[A-Za-z0-9._-]+$` permits `.` / `..` in download URL path; when `INSTALL_DIR` does not exist and `sudo` is absent, `sudo mkdir -p` exits before reaching `~/.local/bin` fallback.
 - W7-P02: `Checker.Run` (`internal/install/preflight/checker.go:34`) evaluates `c.opts.now()` before `if c == nil` guard.
+- W7-P03: `validateDigestRef` accepts empty `parts[0]` (bare `@sha256:...`); `Components()` hardcodes `atecontroller`/`arm64` keys for top-level `Digest`; `Install()` allows empty `existing.ManagedBy` in ledger; partial apply failure does not flush earlier applied records.
