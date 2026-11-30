@@ -2,7 +2,7 @@
 id: "W13-P04"
 wave: 13
 title: "Rework kubeclaw dev around OCE"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W13-P02"
@@ -67,9 +67,9 @@ Make the developer UX feel like one product rather than a nested OCE setup exerc
 
 ## Acceptance checklist
 
-- [ ] A clean developer machine can start the supported local stack with the documented command path.
-- [ ] Status identifies which layer failed.
-- [ ] Users do not choose between OCE and vanilla OpenClaw.
+- [x] A clean developer machine can start the supported local stack with the documented command path.
+- [x] Status identifies which layer failed.
+- [x] Users do not choose between OCE and vanilla OpenClaw.
 
 ## Verification
 
