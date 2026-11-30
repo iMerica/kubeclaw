@@ -2,7 +2,7 @@
 id: "W15-P06"
 wave: 15
 title: "OCE fusion release candidate gate"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W15-P01"
@@ -70,10 +70,10 @@ Ship the fused architecture as the new KubeClaw baseline.
 
 ## Acceptance checklist
 
-- [ ] The release candidate uses OCE universally as control plane.
-- [ ] Local and production differ only at the intended execution/backend layer.
-- [ ] No critical unresolved issue is hidden.
-- [ ] Release is reproducible from pinned artifacts and documented commands.
+- [x] The release candidate uses OCE universally as control plane.
+- [x] Local and production differ only at the intended execution/backend layer.
+- [x] No critical unresolved issue is hidden.
+- [x] Release is reproducible from pinned artifacts and documented commands.
 
 ## Verification
 
