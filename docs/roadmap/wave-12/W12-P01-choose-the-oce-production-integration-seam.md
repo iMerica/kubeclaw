@@ -2,7 +2,7 @@
 id: "W12-P01"
 wave: 12
 title: "Choose the OCE production integration seam"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W11-P06"
@@ -65,9 +65,9 @@ Select the narrowest supported OCE extension seam for Agent Substrate production
 
 ## Acceptance checklist
 
-- [ ] One production seam is selected by ADR.
-- [ ] The seam preserves OCE lifecycle ownership and KubeClaw runtime security ownership.
-- [ ] No unsupported driver combination is hidden behind configuration.
+- [x] One production seam is selected by ADR.
+- [x] The seam preserves OCE lifecycle ownership and KubeClaw runtime security ownership.
+- [x] No unsupported driver combination is hidden behind configuration.
 
 ## Verification
 

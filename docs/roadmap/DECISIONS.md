@@ -704,3 +704,35 @@ If an OCE driver contract (`ComputeDriver` / `SandboxDriver`) lacks a required h
 
 Revisit trigger:
 Any Wave 11-12 implementation finding where OCE's `ComputeDriver` or `SandboxDriver` contract cannot carry KubeClaw's fail-closed policy or non-spoofable identity without an upstream contract extension.
+
+## ADR-023 OCE Production Integration Seam: Custom `ComputeDriver` (`kubeclaw-agent-substrate`) Without Redundant `SandboxDriver`
+
+Status: accepted
+Date: 2026-11-29
+Phase: W12-P01
+
+Context:
+OCE (`139c81c2b30a4f5aa157afec986947cc7e58ec85`) provides `ComputeDriver` (namespace infrastructure + revision lifecycle) and optional `SandboxDriver` (secondary harness containment, e.g., OpenShell). KubeClaw's production backend (ADR-006, ADR-008, ADR-009, ADR-010, ADR-011) already runs OpenClaw Actors inside Agent Substrate `v1.0.1` + gVisor `20261102.0` (`runsc`) with `atunnel`/`atenet-egress` + CNI `NetworkPolicy` + `k8s-credential-provider` + Agentgateway `v1.7.0`.
+
+Decision:
+Select a **single custom OCE `ComputeDriver` (`kubeclaw-agent-substrate`)** as the production integration seam, driving KubeClaw's `internal/oce` + `internal/backend/kubernetes/production` stack directly. Do **not** stack OCE's bundled Kubernetes `ComputeDriver` or a redundant `SandboxDriver` (e.g., OpenShell) on top of Agent Substrate. Any unsupported driver combination (such as pairing `kubeclaw-agent-substrate` with an incompatible external `SandboxDriver`) MUST fail closed at installation admission.
+
+Evidence:
+- `docs/roadmap/evidence/W10-P02-handoff.md` (`ComputeDriver` required methods in `packages/occ/src/driver-contract.ts`, `InstalledDriver` registration).
+- `docs/roadmap/evidence/W12-P01-handoff.md`.
+
+Alternatives rejected:
+- OCE bundled Kubernetes `ComputeDriver` + KubeClaw as a `SandboxDriver` (forces OCE's raw Pod/Service topology, conflicts with Agent Substrate `Actor`/`WorkerPool` lifecycle and `atenet-router`).
+- Stacking OpenShell `SandboxDriver` alongside Agent Substrate (redundant containment boundary, dual lifecycle ownership, unnecessary dependency violating `OCE-FUSION.md` rule #9).
+
+Security impact:
+Positive. Preserves single-owner confinement (gVisor Sentry + `atunnel`/`atenet-egress` + CNI `NetworkPolicy`) with zero silent fallback to `runc`.
+
+Maintenance impact:
+Low. Zero OCE fork required; implements OCE's stable `ComputeDriver` contract.
+
+Fallback:
+If a future OCE revision requires a `SandboxDriver` view for policy inspection, expose a thin read-only `SandboxDriver` facade from the same `InstalledDriver` registration without introducing a second runtime.
+
+Revisit trigger:
+Upstream OCE changing `ComputeDriver` required methods or requiring `SandboxDriver` for a mandatory control-plane feature.
