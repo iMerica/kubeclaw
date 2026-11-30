@@ -2,7 +2,7 @@
 id: "W13-P02"
 wave: 13
 title: "Bind OCE revisions to Docker Sandbox"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W13-P01"
@@ -67,9 +67,9 @@ Drive the existing Docker Sandbox backend from OCE revisions.
 
 ## Acceptance checklist
 
-- [ ] kubeclaw dev launches through OCE into Docker Sandbox.
-- [ ] Repeated reconciliation is idempotent.
-- [ ] No direct vanilla OpenClaw launcher is required for the supported path.
+- [x] kubeclaw dev launches through OCE into Docker Sandbox.
+- [x] Repeated reconciliation is idempotent.
+- [x] No direct vanilla OpenClaw launcher is required for the supported path.
 
 ## Verification
 
