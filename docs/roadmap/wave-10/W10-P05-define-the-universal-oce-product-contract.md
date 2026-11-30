@@ -2,7 +2,7 @@
 id: "W10-P05"
 wave: 10
 title: "Define the universal OCE product contract"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W10-P03"
@@ -66,9 +66,9 @@ Make OCE the universal control plane without creating OCE-versus-vanilla product
 
 ## Acceptance checklist
 
-- [ ] No user-facing OCE versus vanilla OpenClaw fork remains.
-- [ ] Local and production share OCE control-plane semantics.
-- [ ] Execution backend remains the only intentional fork.
+- [x] No user-facing OCE versus vanilla OpenClaw fork remains.
+- [x] Local and production share OCE control-plane semantics.
+- [x] Execution backend remains the only intentional fork.
 
 ## Verification
 
