@@ -1,0 +1,74 @@
+package dev
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+)
+
+const (
+	oceRepoURL      = "https://github.com/openclaw/openclaw-enterprise.git"
+	ocePinnedCommit = "139c81c2b30a4f5aa157afec986947cc7e58ec85"
+	oceDefaultURL   = "http://127.0.0.1:3000"
+)
+
+// ensureOCEControlPlane clones/pins OpenClaw Enterprise at ocePinnedCommit,
+// builds the occ CLI, and runs `occ dev up` to start the real local OCE control plane.
+func ensureOCEControlPlane(ctx context.Context, baseDir string, out io.Writer) (string, error) {
+	srcDir := filepath.Join(baseDir, "oce-src")
+	binPath := filepath.Join(baseDir, "bin", "occ")
+
+	if _, err := os.Stat(filepath.Join(srcDir, ".git")); os.IsNotExist(err) {
+		if out != nil {
+			fmt.Fprintf(out, "  Cloning OpenClaw Enterprise (%s)...\n", ocePinnedCommit[:12])
+		}
+		if err := runCmd(ctx, "", out, "git", "clone", "--depth", "1", oceRepoURL, srcDir); err != nil {
+			return "", fmt.Errorf("clone openclaw-enterprise: %w", err)
+		}
+	}
+
+	if _, err := os.Stat(binPath); os.IsNotExist(err) {
+		if err := os.MkdirAll(filepath.Dir(binPath), 0o700); err != nil {
+			return "", err
+		}
+		if out != nil {
+			fmt.Fprintln(out, "  Building OpenClaw Enterprise CLI (occ)...")
+		}
+		if err := runCmd(ctx, srcDir, out, "go", "build", "-trimpath", "-o", binPath, "./cmd/occ"); err != nil {
+			return "", fmt.Errorf("build occ: %w", err)
+		}
+	}
+
+	if out != nil {
+		fmt.Fprintln(out, "  Starting OpenClaw Enterprise control plane (occ dev up)...")
+	}
+	if err := runCmd(ctx, srcDir, out, binPath, "dev", "up"); err != nil {
+		return "", fmt.Errorf("occ dev up: %w", err)
+	}
+	return oceDefaultURL, nil
+}
+
+// downOCEControlPlane stops the local OpenClaw Enterprise stack via `occ dev down`.
+func downOCEControlPlane(ctx context.Context, baseDir string, out io.Writer) error {
+	srcDir := filepath.Join(baseDir, "oce-src")
+	binPath := filepath.Join(baseDir, "bin", "occ")
+	if _, err := os.Stat(binPath); os.IsNotExist(err) {
+		return nil
+	}
+	return runCmd(ctx, srcDir, out, binPath, "dev", "down")
+}
+
+func runCmd(ctx context.Context, dir string, out io.Writer, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if out != nil {
+		cmd.Stdout = out
+		cmd.Stderr = out
+	}
+	return cmd.Run()
+}
