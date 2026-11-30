@@ -66,6 +66,10 @@ func runCmd(ctx context.Context, dir string, out io.Writer, name string, args ..
 	if dir != "" {
 		cmd.Dir = dir
 	}
+	cmd.Env = append(os.Environ(),
+		"OCC_DEVELOPMENT_CONTROL_PLANE=compose",
+		"OCC_DEVELOPMENT_COMPUTE_DRIVER=docker",
+	)
 	if out != nil {
 		cmd.Stdout = out
 		cmd.Stderr = out
