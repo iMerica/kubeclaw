@@ -2,7 +2,7 @@
 id: "W12-P02"
 wave: 12
 title: "Implement OCE to Agent Substrate execution adapter"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W12-P01"
@@ -66,9 +66,9 @@ Connect OCE revision execution to the proven Agent Substrate backend.
 
 ## Acceptance checklist
 
-- [ ] OCE can prepare, activate, stop and retire production revisions through Agent Substrate.
-- [ ] Repeated reconciliation creates no duplicate runtimes.
-- [ ] Runtime identity cannot be confused across tenants or revisions.
+- [x] OCE can prepare, activate, stop and retire production revisions through Agent Substrate.
+- [x] Repeated reconciliation creates no duplicate runtimes.
+- [x] Runtime identity cannot be confused across tenants or revisions.
 
 ## Verification
 
