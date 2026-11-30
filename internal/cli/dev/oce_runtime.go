@@ -43,6 +43,19 @@ func ensureOCEControlPlane(ctx context.Context, baseDir string, out io.Writer) (
 		}
 	}
 
+	runtimeImg := os.Getenv("OCC_DOCKER_RUNTIME_IMAGE")
+	if runtimeImg == "" {
+		runtimeImg = oceDefaultRuntimeImage
+	}
+	if err := runCmd(ctx, "", nil, "docker", "image", "inspect", runtimeImg); err != nil {
+		if out != nil {
+			fmt.Fprintf(out, "  Pulling OpenClaw runtime image (%s)...\n", runtimeImg)
+		}
+		if pullErr := runCmd(ctx, "", out, "docker", "pull", runtimeImg); pullErr != nil {
+			return "", fmt.Errorf("pull runtime image %s: %w", runtimeImg, pullErr)
+		}
+	}
+
 	if out != nil {
 		fmt.Fprintln(out, "  Starting OpenClaw Enterprise control plane (occ dev up)...")
 	}
