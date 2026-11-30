@@ -19,7 +19,7 @@ const (
 // builds the occ CLI, and runs `occ dev up` to start the real local OCE control plane.
 func ensureOCEControlPlane(ctx context.Context, baseDir string, out io.Writer) (string, error) {
 	srcDir := filepath.Join(baseDir, "oce-src")
-	binPath := filepath.Join(baseDir, "bin", "occ")
+	binPath := filepath.Join(srcDir, "bin", "occ")
 
 	if _, err := os.Stat(filepath.Join(srcDir, ".git")); os.IsNotExist(err) {
 		if out != nil {
@@ -54,7 +54,7 @@ func ensureOCEControlPlane(ctx context.Context, baseDir string, out io.Writer) (
 // downOCEControlPlane stops the local OpenClaw Enterprise stack via `occ dev down`.
 func downOCEControlPlane(ctx context.Context, baseDir string, out io.Writer) error {
 	srcDir := filepath.Join(baseDir, "oce-src")
-	binPath := filepath.Join(baseDir, "bin", "occ")
+	binPath := filepath.Join(srcDir, "bin", "occ")
 	if _, err := os.Stat(binPath); os.IsNotExist(err) {
 		return nil
 	}
