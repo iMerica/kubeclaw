@@ -2,7 +2,7 @@
 id: "W11-P06"
 wave: 11
 title: "Control-plane fusion end-to-end gate"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W11-P01"
@@ -70,9 +70,9 @@ Prove OCE is the universal control-plane path before backend-specific work conti
 
 ## Acceptance checklist
 
-- [ ] End-to-end OCE control-plane flow passes.
-- [ ] No duplicate enterprise control plane remains reachable in supported UX.
-- [ ] Failures are surfaced without silent downgrade.
+- [x] End-to-end OCE control-plane flow passes.
+- [x] No duplicate enterprise control plane remains reachable in supported UX.
+- [x] Failures are surfaced without silent downgrade.
 
 ## Verification
 
