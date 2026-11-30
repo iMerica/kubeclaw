@@ -2,7 +2,7 @@
 id: "W14-P04"
 wave: 14
 title: "Test upgrades and version skew across OCE and KubeClaw"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W14-P01"
@@ -68,9 +68,9 @@ Make OCE dependency upgrades boring and reversible.
 
 ## Acceptance checklist
 
-- [ ] Version skew outside the supported window fails preflight.
-- [ ] Supported upgrades preserve active and suspended workload semantics.
-- [ ] Rollback procedure is documented and tested.
+- [x] Version skew outside the supported window fails preflight.
+- [x] Supported upgrades preserve active and suspended workload semantics.
+- [x] Rollback procedure is documented and tested.
 
 ## Verification
 
