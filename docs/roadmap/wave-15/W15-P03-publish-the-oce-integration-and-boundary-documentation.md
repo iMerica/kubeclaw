@@ -2,7 +2,7 @@
 id: "W15-P03"
 wave: 15
 title: "Publish the OCE integration and boundary documentation"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W15-P02"
@@ -66,9 +66,9 @@ Explain exactly why KubeClaw exists on top of OCE.
 
 ## Acceptance checklist
 
-- [ ] Architecture docs match code and ADRs.
-- [ ] A reader can identify OCE-owned versus KubeClaw-owned behavior.
-- [ ] The value proposition does not depend on generic Kubernetes novelty.
+- [x] Architecture docs match code and ADRs.
+- [x] A reader can identify OCE-owned versus KubeClaw-owned behavior.
+- [x] The value proposition does not depend on generic Kubernetes novelty.
 
 ## Verification
 
