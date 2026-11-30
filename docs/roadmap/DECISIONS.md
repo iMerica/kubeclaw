@@ -662,3 +662,45 @@ Decision:
 2. `kubeclaw deny <host>` removes the matching allow from intent. Default deny is the only portable deny. Explicit deny rules stay a local-only extension and fail with ErrCapability (exit 2) on kubernetes/portable (ADR-013).
 3. Model gateway-required fails closed on every backend. Local has no Model Gateway, so a local direct provider call requires the explicit unsafe direct-egress escape hatch, which is audited. No backend exemption.
 4. W5-P05 delivers the audit schema and redaction plus emit hooks in the P01-P04 packages; backend, controller and CLI wiring goes to the W5 backlog.
+
+## ADR-022 OpenClaw Enterprise (OCE) Control-Plane Fusion and Ownership Boundary (amends ADR-001)
+
+Status: accepted
+Date: 2026-11-29
+Phase: W10-P06
+
+Context:
+Waves 0-9 proved KubeClaw's backend-neutral runtime policy (`internal/policy`), local Docker Sandbox (`sbx v0.54.0`) execution, production Agent Substrate (`v1.0.1`) + gVisor (`20261102.0`) + Agentgateway (`v1.7.0`) execution, 4-tier persistence, and fail-closed capability negotiation. OpenClaw Enterprise (`openclaw/openclaw-enterprise`, pinned at `139c81c2b30a4f5aa157afec986947cc7e58ec85`, MIT License) provides canonical enterprise control-plane semantics (`IAMDriver`, `Namespace`, `Agent`, immutable `AgentRevision`, `SecretDriver`, `InstalledDriver`, `ComputeDriver`, `SandboxDriver`). Running a standalone KubeClaw Kubernetes lifecycle controller alongside OCE would create a dual control plane and double reconciliation of desired state.
+
+Decision:
+1. **Universal Control Plane**: Adopt OpenClaw Enterprise (`139c81c2b30a4f5aa157afec986947cc7e58ec85`) as the sole, universal control plane for KubeClaw across both local and production environments. There is no user-facing OCE-versus-vanilla OpenClaw mode.
+2. **Single-Owner Boundary**:
+   - **OCE owns**: Identity (`IAMDriver`), authorization, `Namespace`, `Agent`, immutable `AgentRevision`, control-plane audit, `SecretDriver` storage/scoping, and installation-level driver selection (`InstalledDriver`).
+   - **KubeClaw owns**: Backend-neutral runtime policy compilation (`internal/policy`), fail-closed capability negotiation (`ErrCapability`), default-deny egress (`NetworkPolicyBackend`), runtime credential mediation (`CredentialBackend`), model governance (`ModelGatewayBackend` / Agentgateway `v1.7.0`), 4-tier persistence (`StorageBackend`), isolated browser sandboxes, and the local (`sbx`) and production (Agent Substrate + gVisor) execution adapters.
+   - **No Dual Reconciliation**: `kubeclaw.ai/v1alpha1` `OpenClaw` is retained as KubeClaw's portable runtime-policy and CLI intent schema (`openclaw.yaml`), admitted into OCE revisions. The standalone `kubeclaw-controller` K8s lifecycle reconciliation loop (`cmd/controller`) is deprecated and scheduled for removal in Wave 14 once OCE's `ComputeDriver` / worker drives revision lifecycle directly.
+3. **Preserved Security & Parity Invariants**: All Waves 0-9 security invariants (ADR-004 through ADR-021) remain mandatory—including fail-closed `ErrCapability`, default-deny egress, zero raw `expose: env` credentials in production (`ADR-016.1`), zero secrets in snapshots (`ADR-011`), and non-spoofable OCE identity propagation into runtime policy.
+
+Evidence:
+- `docs/roadmap/evidence/W10-P01-handoff.md` (implemented branch inventory)
+- `docs/roadmap/evidence/W10-P02-handoff.md` (pinned OCE `139c81c2b30a4f5aa157afec986947cc7e58ec85`, MIT license, source-verified driver contracts)
+- `docs/roadmap/evidence/W10-P03-handoff.md` (18-row capability & ownership map)
+- `docs/roadmap/evidence/W10-P04-handoff.md` (7-item CRD/API/reconciliation collision dispositions)
+- `docs/roadmap/evidence/W10-P05-handoff.md` (universal OCE product contract)
+- `docs/roadmap/evidence/W10-P06-handoff.md` (architecture gate review)
+
+Alternatives rejected:
+- Maintaining an OCE-versus-vanilla product fork (doubles control-plane maintenance and fractures UX).
+- Keeping `kubeclaw-controller` reconciling `OpenClaw` CRs in parallel with OCE `ComputeDriver` (causes dual desired-state reconciliation and split-brain lifecycle).
+- Reimplementing IAM, RBAC, namespaces, or revision history inside KubeClaw (duplicates OCE).
+
+Security impact:
+Positive. Eliminates split-brain desired state, replaces ADR-020 per-boot random tokens with OCE-authorized runtime credential delivery over a non-spoofable trust path (Waves 11-12), and preserves every fail-closed runtime boundary.
+
+Maintenance impact:
+Positive. Shrinks KubeClaw's control-plane surface to a narrow, testable OCE-to-KubeClaw execution bridge while reusing OCE's enterprise control plane.
+
+Fallback:
+If an OCE driver contract (`ComputeDriver` / `SandboxDriver`) lacks a required hook at `139c81c2b30a`, prefer an upstreamable minimal patch over a permanent fork.
+
+Revisit trigger:
+Any Wave 11-12 implementation finding where OCE's `ComputeDriver` or `SandboxDriver` contract cannot carry KubeClaw's fail-closed policy or non-spoofable identity without an upstream contract extension.

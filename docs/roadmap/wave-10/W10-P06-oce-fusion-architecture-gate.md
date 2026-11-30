@@ -2,7 +2,7 @@
 id: "W10-P06"
 wave: 10
 title: "OCE fusion architecture gate"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W10-P02"
@@ -68,9 +68,9 @@ Approve the ownership boundary before implementation begins.
 
 ## Acceptance checklist
 
-- [ ] Architecture ADR is accepted.
-- [ ] All unresolved collisions are explicitly blocking or deferred.
-- [ ] The implementation path requires no dual control plane.
+- [x] Architecture ADR is accepted.
+- [x] All unresolved collisions are explicitly blocking or deferred.
+- [x] The implementation path requires no dual control plane.
 
 ## Verification
 
