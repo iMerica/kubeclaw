@@ -2,7 +2,7 @@
 id: "W11-P02"
 wave: 11
 title: "Implement OCE identity and resource translation"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W11-P01"
@@ -67,9 +67,9 @@ Translate KubeClaw intent into OCE-owned identity and agent resources without du
 
 ## Acceptance checklist
 
-- [ ] One OCE resource graph is produced per KubeClaw deployment intent.
-- [ ] Identity propagation is deterministic and authorization-safe.
-- [ ] No KubeClaw controller directly mutates OCE-owned observed state.
+- [x] One OCE resource graph is produced per KubeClaw deployment intent.
+- [x] Identity propagation is deterministic and authorization-safe.
+- [x] No KubeClaw controller directly mutates OCE-owned observed state.
 
 ## Verification
 
