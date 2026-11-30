@@ -2,7 +2,7 @@
 id: "W14-P02"
 wave: 14
 title: "Migrate existing KubeClaw resources into OCE ownership"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W10-P04"
@@ -67,9 +67,9 @@ Provide a safe migration for existing local state if the implemented branch alre
 
 ## Acceptance checklist
 
-- [ ] Migration is either proven unnecessary or implemented with evidence.
-- [ ] No tenant, policy or durable state is silently reassigned.
-- [ ] Interrupted migration can resume or roll back safely.
+- [x] Migration is either proven unnecessary or implemented with evidence.
+- [x] No tenant, policy or durable state is silently reassigned.
+- [x] Interrupted migration can resume or roll back safely.
 
 ## Verification
 
