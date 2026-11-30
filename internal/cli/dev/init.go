@@ -23,7 +23,7 @@ spec:
     target: local
   model:
     provider: openai
-    model: gpt-4o-mini
+    model: gpt-5.4-mini
     gateway:
       # UNSAFE: local runs have no model gateway, so model calls go straight to the
       # provider with no model policy (allowed models, rate limits). Audited. The key
@@ -61,10 +61,11 @@ spec:
     git: true
 `
 
-func writeInit(out io.Writer, path string) error {
+func writeInit(out, errw io.Writer, path string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		return fail(ExitFailure, ErrConfigExists(path), err)
+		fmt.Fprintln(errw, WarnConfigExists(path))
+		return nil
 	}
 	if err != nil {
 		return fail(ExitFailure, ErrWriteConfig(path, err), err)

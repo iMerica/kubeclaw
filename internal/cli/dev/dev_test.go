@@ -55,7 +55,7 @@ func setup(t *testing.T, f *fakeStack) (Options, *audit.Memory) {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "openclaw.yaml")
-	if err := writeInit(&bytes.Buffer{}, cfg); err != nil {
+	if err := writeInit(&bytes.Buffer{}, &bytes.Buffer{}, cfg); err != nil {
 		t.Fatal(err)
 	}
 	sink := &audit.Memory{}
@@ -134,11 +134,39 @@ func TestMissingConfigPointsToInit(t *testing.T) {
 	}
 }
 
-func TestInitRefusesOverwrite(t *testing.T) {
+func TestInitWarnsOnExistingConfig(t *testing.T) {
 	o, _ := setup(t, okStack())
 	o.Init = true
-	if err := Run(context.Background(), &bytes.Buffer{}, &bytes.Buffer{}, o); code(err) != ExitFailure {
-		t.Fatalf("err=%v", err)
+	orig, err := os.ReadFile(o.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errw bytes.Buffer
+	if err := Run(context.Background(), &out, &errw, o); err != nil {
+		t.Fatalf("expected warning without error, got err=%v", err)
+	}
+	if !strings.Contains(errw.String(), "warning:") || !strings.Contains(errw.String(), "already exists") {
+		t.Fatalf("expected warning on stderr, got %q", errw.String())
+	}
+	after, err := os.ReadFile(o.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(orig, after) {
+		t.Fatalf("existing config was modified")
+	}
+}
+
+func TestReadGatewayToken(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "gateway.env")
+	if err := os.WriteFile(p, []byte("FOO=bar\nOPENCLAW_GATEWAY_TOKEN=tok-123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGatewayToken(p); got != "tok-123" {
+		t.Fatalf("got %q, want %q", got, "tok-123")
+	}
+	if got := readGatewayToken(""); got != "" {
+		t.Fatalf("expected empty token for empty path, got %q", got)
 	}
 }
 

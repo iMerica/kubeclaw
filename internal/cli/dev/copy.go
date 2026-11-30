@@ -3,6 +3,8 @@ package dev
 import (
 	"fmt"
 	"strings"
+
+	"github.com/iMerica/kubeclaw/internal/tui"
 )
 
 // User-facing copy for kubeclaw dev. Every string a user reads lives here.
@@ -34,27 +36,48 @@ const (
 // InitDone reports the starter config path and the env var holding the model key.
 func InitDone(path, env string) string { return fmt.Sprintf(InitWritten, path, env) }
 
-// Running prints the status block.
+// Running prints the styled status block.
 func Running(name, url, tokenFile string, allow []string, creds int, browser bool) string {
 	hosts := "none"
 	if len(allow) > 0 {
 		hosts = strings.Join(allow, ", ")
 	}
-	b := "off"
+	b := tui.Muted.Render("off")
 	if browser {
-		b = "on"
+		b = tui.Success.Render("on")
 	}
-	return fmt.Sprintf(`OpenClaw %q is running.
-  URL          %s
-  Egress       deny by default; allowed: %s
-  Credentials  %d, injected on the way out (OpenClaw never holds them)
-  Browser      %s
-  Token        OPENCLAW_GATEWAY_TOKEN in %s (new on every start)`, name, url, hosts, creds, b, tokenFile)
+	label := func(s string) string { return tui.Muted.Render(fmt.Sprintf("%-13s", s)) }
+	var out strings.Builder
+	fmt.Fprintln(&out, tui.RenderSection(fmt.Sprintf("OpenClaw %q", name), 50))
+	fmt.Fprintf(&out, "  %s %s\n\n", tui.BadgePass, tui.Bold.Render(fmt.Sprintf("OpenClaw %q is running.", name)))
+	fmt.Fprintf(&out, "  %s %s\n", label("URL"), tui.Primary.Render(url))
+	fmt.Fprintf(&out, "  %s deny by default; allowed: %s\n", label("Egress"), tui.White.Render(hosts))
+	fmt.Fprintf(&out, "  %s %d, injected on the way out %s\n", label("Credentials"), creds, tui.Muted.Render("(OpenClaw never holds them)"))
+	fmt.Fprintf(&out, "  %s %s\n", label("Browser"), b)
+	fmt.Fprintf(&out, "  %s %s", label("Token"), tui.Muted.Render(fmt.Sprintf("OPENCLAW_GATEWAY_TOKEN in %s (new on every start)", tokenFile)))
+	return out.String()
+}
+
+// RenderNextSteps prints the styled next-steps section.
+func RenderNextSteps() string {
+	cmd := func(s string) string { return tui.Bold.Render(fmt.Sprintf("%-18s", s)) }
+	var out strings.Builder
+	fmt.Fprintln(&out, tui.RenderSection("Next", 50))
+	fmt.Fprintf(&out, "  %s %s\n", tui.Primary.Render("▸"), "Open the URL above in your browser (auto-signs in)")
+	fmt.Fprintf(&out, "  %s %s\n", cmd("kubeclaw status"), tui.Muted.Render("Show health and policy"))
+	fmt.Fprintf(&out, "  %s %s\n", cmd("kubeclaw doctor"), tui.Muted.Render("Diagnose problems"))
+	fmt.Fprintf(&out, "  %s %s", cmd("Ctrl-C"), tui.Muted.Render("Stop OpenClaw"))
+	return out.String()
+}
+
+// Step formats a styled progress step line.
+func Step(msg string) string {
+	return fmt.Sprintf("  %s %s", tui.Primary.Render("▸"), msg)
 }
 
 // UnsafeAudit is printed whenever the unsafe direct model route is active.
 func UnsafeAudit(name string) string {
-	return fmt.Sprintf("warning: %q uses model.gateway.unsafeAllowDirectEgress: model calls go straight to the provider with no model policy (allowed models, rate limits). This was recorded in the audit log.", name)
+	return fmt.Sprintf("  %s %s", tui.BadgeWarn, tui.Warning.Render(fmt.Sprintf("warning: %q uses model.gateway.unsafeAllowDirectEgress: model calls go straight to the provider with no model policy (allowed models, rate limits). This was recorded in the audit log.", name)))
 }
 
 // Errors. Each says what failed and what to do.
@@ -63,8 +86,8 @@ func ErrNoConfig(path string) string {
 	return fmt.Sprintf("no config at %s. Run kubeclaw dev --init to write a starter config, or pass -f <path>.", path)
 }
 
-func ErrConfigExists(path string) string {
-	return fmt.Sprintf("%s already exists; nothing was written. Remove it or pass -f <new path> with --init.", path)
+func WarnConfigExists(path string) string {
+	return fmt.Sprintf("warning: %s already exists; nothing was written. Run kubeclaw dev to start, or pass -f <new path> with --init.", path)
 }
 
 func ErrWriteConfig(path string, err error) string {

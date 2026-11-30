@@ -359,7 +359,7 @@ func (l *Launcher) Launch(ctx context.Context, desired *intent.OpenClawIntent, o
 	configPath := filepath.Join(stateDir, DefaultConfigFileName)
 	endpoint := fmt.Sprintf("http://%s:%d", DefaultHostBindIP, l.cfg.HostPort)
 
-	envArgs, envSHA, err := l.resolvePlaceholderEnv(ref)
+	envArgs, envSHA, err := l.resolvePlaceholderEnvForProvider(ref, desired.Model.Provider)
 	if err != nil {
 		return GatewayStatus{}, err
 	}
@@ -458,6 +458,13 @@ func (e gatewayEnv) execPrefix(sandboxName string) []string {
 }
 
 func (l *Launcher) resolvePlaceholderEnv(ref backend.WorkloadRef) ([]string, string, error) {
+	return l.resolvePlaceholderEnvForProvider(ref, "")
+}
+
+// resolvePlaceholderEnvForProvider resolves mediated kc-ph-* placeholder env vars and, when
+// KUBECLAW_MODEL_GATEWAY_TOKEN is bound, mirrors the same non-secret placeholder to the model
+// provider's native env var (e.g. OPENAI_API_KEY for OpenClaw's codex app-server harness).
+func (l *Launcher) resolvePlaceholderEnvForProvider(ref backend.WorkloadRef, provider intent.ModelProvider) ([]string, string, error) {
 	if l.cfg.GatewayPlaceholderEnvFunc == nil {
 		return nil, "", nil
 	}
@@ -477,7 +484,32 @@ func (l *Launcher) resolvePlaceholderEnv(ref backend.WorkloadRef) ([]string, str
 			}
 		}
 	}
+	if alias := providerNativeAPIKeyEnv(provider); alias != "" {
+		if ph, ok := env[coreopenclaw.DefaultModelGatewayTokenEnvVar]; ok && ph != "" {
+			if _, exists := env[alias]; !exists {
+				cloned := make(map[string]string, len(env)+1)
+				for k, v := range env {
+					cloned[k] = v
+				}
+				cloned[alias] = ph
+				env = cloned
+			}
+		}
+	}
 	return placeholderEnvArgs(env)
+}
+
+func providerNativeAPIKeyEnv(provider intent.ModelProvider) string {
+	switch provider {
+	case intent.ModelProviderOpenAI:
+		return "OPENAI_API_KEY"
+	case intent.ModelProviderAnthropic:
+		return "ANTHROPIC_API_KEY"
+	case intent.ModelProviderGemini:
+		return "GEMINI_API_KEY"
+	default:
+		return ""
+	}
 }
 
 // DeleteGatewaySecrets removes the host-only gateway token env file for ref (call on workload delete).

@@ -17,6 +17,7 @@ import (
 	dockeropenclaw "github.com/iMerica/kubeclaw/internal/backend/docker/openclaw"
 	dockerruntime "github.com/iMerica/kubeclaw/internal/backend/docker/runtime"
 	"github.com/iMerica/kubeclaw/internal/doctor/logtext"
+	"github.com/iMerica/kubeclaw/internal/tui"
 )
 
 // GatewayLogName is the per-workload file under the workload state dir that holds the
@@ -29,8 +30,9 @@ const (
 // logStarter starts the gateway process (argv only, no shell: C-01) and writes its output to
 // the current workload's log file.
 type logStarter struct {
-	mu   sync.Mutex
-	path string
+	mu     sync.Mutex
+	path   string
+	errOut io.Writer
 }
 
 func (s *logStarter) setPath(p string) {
@@ -45,8 +47,9 @@ func (s *logStarter) Start(ctx context.Context, spec dockerruntime.CommandSpec) 
 	}
 	s.mu.Lock()
 	path := s.path
+	errOut := s.errOut
 	s.mu.Unlock()
-	w, err := openGatewayLog(path, secretValues(spec.Env))
+	w, err := openGatewayLogWithMirror(path, secretValues(spec.Env), errOut)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +144,10 @@ type redactingLog struct {
 }
 
 func openGatewayLog(path string, secrets []string) (io.WriteCloser, error) {
+	return openGatewayLogWithMirror(path, secrets, nil)
+}
+
+func openGatewayLogWithMirror(path string, secrets []string, errOut io.Writer) (io.WriteCloser, error) {
 	if path == "" {
 		return nopWC{io.Discard}, nil
 	}
@@ -179,10 +186,36 @@ func openGatewayLog(path string, secrets []string) (io.WriteCloser, error) {
 				}
 			}
 			_, _ = fmt.Fprintln(f, line)
+			if errOut != nil && isGatewayErrorLine(line) {
+				_, _ = fmt.Fprintf(errOut, "  %s %s\n", tui.BadgeFail, line)
+			}
 		}
 		_, _ = io.Copy(io.Discard, pr)
 	}()
 	return l, nil
+}
+
+// isGatewayErrorLine matches runtime errors worth surfacing immediately in kubeclaw dev,
+// while filtering out expected background pricing-fetch 403s under default-deny egress.
+func isGatewayErrorLine(line string) bool {
+	if strings.Contains(line, "[model-pricing]") {
+		return false
+	}
+	for _, needle := range []string{
+		"Embedded agent failed",
+		"SecretRefResolutionError",
+		"Startup failed:",
+		"unexpected status 401",
+		"unexpected status 403",
+		"unexpected status 429",
+		"unexpected status 500",
+		"FATAL",
+	} {
+		if strings.Contains(line, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *redactingLog) Write(p []byte) (int, error) { return l.pw.Write(p) }

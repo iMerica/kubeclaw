@@ -9,15 +9,18 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
 	"github.com/iMerica/kubeclaw/internal/audit"
 	"github.com/iMerica/kubeclaw/internal/backend"
+	"github.com/iMerica/kubeclaw/internal/cli/keycheck"
 	"github.com/iMerica/kubeclaw/internal/configfile"
 	"github.com/iMerica/kubeclaw/internal/intent"
 	"github.com/iMerica/kubeclaw/internal/policy"
 	"github.com/iMerica/kubeclaw/internal/policy/schema"
+	"github.com/iMerica/kubeclaw/internal/tui"
 )
 
 // Exit codes (ADR-013, W6-P02 design).
@@ -67,6 +70,7 @@ type Stack interface {
 type StackConfig struct {
 	BaseDir       string
 	ModelEndpoint string
+	ErrOut        io.Writer
 }
 
 // Options are the command flags and injected dependencies.
@@ -79,9 +83,10 @@ type Options struct {
 	ModelEndpoint string
 	Verbose       bool
 
-	BaseDir  string                           // default ~/.kubeclaw/dev
-	NewStack func(StackConfig) (Stack, error) // default: real local stack
-	Sink     audit.Sink                       // default: JSON lines under BaseDir
+	BaseDir  string                                                            // default ~/.kubeclaw/dev
+	NewStack func(StackConfig) (Stack, error)                                  // default: real local stack
+	Sink     audit.Sink                                                        // default: JSON lines under BaseDir
+	KeyCheck func(context.Context, *intent.OpenClawIntent, string) keycheck.Result
 }
 
 // defaultEndpoints are the provider APIs for the direct local route.
@@ -92,7 +97,7 @@ var defaultEndpoints = map[v1alpha1.ModelProvider]string{
 // Run executes kubeclaw dev.
 func Run(ctx context.Context, out, errw io.Writer, o Options) error {
 	if o.Init {
-		return writeInit(out, o.File)
+		return writeInit(out, errw, o.File)
 	}
 	if _, err := os.Stat(o.File); errors.Is(err, os.ErrNotExist) {
 		return fail(ExitFailure, ErrNoConfig(o.File), err)
@@ -130,27 +135,42 @@ func Run(ctx context.Context, out, errw io.Writer, o Options) error {
 	if newStack == nil {
 		newStack = newLocalStack
 	}
-	st, err := newStack(StackConfig{BaseDir: o.BaseDir, ModelEndpoint: endpoint})
+	st, err := newStack(StackConfig{BaseDir: o.BaseDir, ModelEndpoint: endpoint, ErrOut: errw})
 	if err != nil {
 		return fail(ExitFailure, ErrStart(err), err)
 	}
 	defer st.Close()
 
 	if o.Down {
-		fmt.Fprintln(out, StepStopping)
+		fmt.Fprintln(out, Step(StepStopping))
 		if err := st.Down(context.WithoutCancel(ctx), in); err != nil {
 			return fail(ExitFailure, ErrStop(err), err)
 		}
-		fmt.Fprintln(out, StepDown)
+		fmt.Fprintf(out, "  %s %s\n", tui.BadgePass, StepDown)
 		return nil
 	}
 
-	fmt.Fprintln(out, StepCheck)
+	fmt.Fprintln(out, tui.RenderLogo())
+	fmt.Fprintln(out, Step(StepCheck))
 	if res, err := st.Preflight(ctx); err != nil || !res.Ready {
 		return unavailable(errw, o.Verbose, res, err)
 	}
 
-	fmt.Fprintln(out, StepStart)
+	if checkFn := resolveKeyCheck(o); checkFn != nil {
+		kr := checkFn(ctx, in, endpoint)
+		switch kr.Status {
+		case keycheck.StatusMissing, keycheck.StatusInvalid:
+			msg := kr.Message
+			if kr.Remediation != "" {
+				msg += " " + kr.Remediation
+			}
+			return fail(ExitFailure, msg, nil)
+		case keycheck.StatusRateLimited:
+			fmt.Fprintf(errw, "  %s %s %s\n", tui.BadgeWarn, kr.Message, kr.Remediation)
+		}
+	}
+
+	fmt.Fprintln(out, Step(StepStart))
 	sctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	s, err := st.Start(sctx, in)
 	cancel()
@@ -163,24 +183,28 @@ func Run(ctx context.Context, out, errw io.Writer, o Options) error {
 		return fail(ExitFailure, ErrUnhealthy(o.Timeout.String()), nil)
 	}
 
-	fmt.Fprintln(out, Running(in.Name, s.URL, s.TokenFile, allowList(in), len(in.Credentials), in.Tools.Browser))
+	displayURL := s.URL
+	if tok := readGatewayToken(s.TokenFile); tok != "" {
+		displayURL = strings.TrimRight(s.URL, "/") + "/#token=" + tok
+	}
+	fmt.Fprintln(out, Running(in.Name, displayURL, s.TokenFile, allowList(in), len(in.Credentials), in.Tools.Browser))
 	if !o.Wait {
 		if err := st.Stop(context.WithoutCancel(ctx), in); err != nil {
 			return fail(ExitFailure, ErrStop(err), err)
 		}
-		fmt.Fprintln(out, StepSmokeOK)
+		fmt.Fprintf(out, "\n  %s %s\n", tui.BadgePass, StepSmokeOK)
 		return nil
 	}
-	fmt.Fprintln(out, NextSteps)
+	fmt.Fprintln(out, RenderNextSteps())
 
 	<-ctx.Done() // Ctrl-C or SIGTERM
-	fmt.Fprintln(out, StepStopping)
+	fmt.Fprintln(out, "\n"+Step(StepStopping))
 	stopCtx, c := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer c()
 	if err := st.Stop(stopCtx, in); err != nil {
 		return fail(ExitFailure, ErrStop(err), err)
 	}
-	fmt.Fprintln(out, StepStopped)
+	fmt.Fprintf(out, "  %s %s\n", tui.BadgePass, StepStopped)
 	return nil
 }
 
@@ -188,6 +212,34 @@ func stopQuietly(ctx context.Context, st Stack, in *intent.OpenClawIntent) {
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	_ = st.Stop(c, in)
+}
+
+func resolveKeyCheck(o Options) func(context.Context, *intent.OpenClawIntent, string) keycheck.Result {
+	if o.KeyCheck != nil {
+		return o.KeyCheck
+	}
+	if o.NewStack != nil {
+		return nil // unit tests inject a fake stack and stay offline
+	}
+	return func(ctx context.Context, in *intent.OpenClawIntent, endpoint string) keycheck.Result {
+		return keycheck.Check(ctx, in, keycheck.Options{Endpoint: endpoint})
+	}
+}
+
+func readGatewayToken(path string) string {
+	if path == "" {
+		return ""
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "OPENCLAW_GATEWAY_TOKEN="); ok {
+			return strings.Trim(v, `"'`)
+		}
+	}
+	return ""
 }
 
 // load reads, validates and normalizes the config for the local target.

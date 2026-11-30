@@ -41,6 +41,8 @@ The bootstrap script downloads a release binary and verifies its checksum before
 ### 2. Run locally in a Docker Sandbox microVM
 
 ```bash
+kubeclaw dev --init
+export OPENAI_API_KEY="sk-..."
 kubeclaw dev
 ```
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/iMerica/kubeclaw/api/v1alpha1"
 	"github.com/iMerica/kubeclaw/internal/backend"
+	"github.com/iMerica/kubeclaw/internal/cli/keycheck"
 	"github.com/iMerica/kubeclaw/internal/configfile"
 	doctordocker "github.com/iMerica/kubeclaw/internal/doctor/docker"
 	doctorprod "github.com/iMerica/kubeclaw/internal/doctor/production"
@@ -111,6 +112,8 @@ type Options struct {
 	NewCluster func(ClusterConfig) (Cluster, error)
 	// Listen opens the connect listener (default: 127.0.0.1:Port).
 	Listen func(port int) (net.Listener, error)
+	// KeyCheck overrides provider API key verification in local doctor (nil uses live check when NewLocal is nil).
+	KeyCheck func(context.Context, *intent.OpenClawIntent) keycheck.Result
 }
 
 func (o *Options) target() string {

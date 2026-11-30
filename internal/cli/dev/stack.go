@@ -21,7 +21,7 @@ type localStack struct {
 }
 
 func newLocalStack(c StackConfig) (Stack, error) {
-	ls := &logStarter{}
+	ls := &logStarter{errOut: c.ErrOut}
 	return &localStack{base: c.BaseDir, logs: ls, s: dockerlocal.NewStack(dockerlocal.StackConfig{
 		BaseDir:              c.BaseDir,
 		ModelGatewayEndpoint: c.ModelEndpoint,

@@ -180,10 +180,11 @@ type ModelsConfig struct {
 
 // ModelProviderConfig is one provider entry routed to the Model Gateway or an explicit base URL.
 type ModelProviderConfig struct {
-	BaseURL string            `json:"baseUrl,omitempty"`
-	API     string            `json:"api"`
-	APIKey  *SecretRef        `json:"apiKey,omitempty"`
-	Models  []ModelDefinition `json:"models"`
+	BaseURL    string            `json:"baseUrl,omitempty"`
+	API        string            `json:"api"`
+	APIKey     *SecretRef        `json:"apiKey,omitempty"`
+	AuthHeader bool              `json:"authHeader,omitempty"`
+	Models     []ModelDefinition `json:"models"`
 }
 
 // ModelDefinition is a provider model entry (schema requires id and name).
@@ -441,6 +442,7 @@ func renderModels(in *intent.OpenClawIntent, gatewayEndpoint string) (*ModelsCon
 		pc.API = providerAPI[p]
 		pc.BaseURL = base
 		pc.APIKey = key
+		pc.AuthHeader = key != nil
 		for _, d := range pc.Models {
 			if d.ID == model {
 				providers[string(p)] = pc

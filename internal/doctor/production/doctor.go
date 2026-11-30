@@ -12,6 +12,7 @@ import (
 	"github.com/iMerica/kubeclaw/internal/backend"
 	"github.com/iMerica/kubeclaw/internal/doctor/logtext"
 	"github.com/iMerica/kubeclaw/internal/intent"
+	"github.com/iMerica/kubeclaw/internal/tui"
 )
 
 // Health is a check or report verdict.
@@ -236,13 +237,31 @@ func (d *Doctor) checkPlacement(ctx context.Context) Check {
 	return Check{ID: "placement", Title: TitlePlacement, Health: HealthHealthy, Message: MsgPlacement, Details: ids}
 }
 
-// Render writes a human-readable report; details only in advanced mode.
+// Render writes a styled, human-readable report using the KubeClaw TUI palette;
+// details appear only in advanced mode.
 func Render(w io.Writer, rep Report) {
-	fmt.Fprintf(w, "%s: %s\n", rep.Workload, rep.Overall)
+	const renderWidth = 50
+	fmt.Fprintln(w, tui.RenderLogo())
+	header := "KubeClaw Doctor"
+	if rep.Workload != "" {
+		header += " (" + rep.Workload + ")"
+	}
+	fmt.Fprintln(w, tui.RenderSection(header, renderWidth))
+
+	var passed, failed, warned int
 	for _, c := range rep.Checks {
-		fmt.Fprintf(w, "[%s] %s: %s\n", c.Health, c.Title, c.Message)
+		switch c.Health {
+		case HealthHealthy:
+			passed++
+		case HealthUnhealthy:
+			failed++
+		default:
+			warned++
+		}
+		fmt.Fprintln(w, tui.RenderSection(c.Title, renderWidth))
+		fmt.Fprintf(w, "  %s %s\n", prodBadge(c.Health), c.Message)
 		if c.Remediation != "" && c.Health != HealthHealthy {
-			fmt.Fprintf(w, "    %s\n", c.Remediation)
+			fmt.Fprintf(w, "           %s\n", tui.Muted.Render("↳ "+c.Remediation))
 		}
 		if !rep.Advanced {
 			continue
@@ -253,7 +272,24 @@ func Render(w io.Writer, rep Report) {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			fmt.Fprintf(w, "    %s: %s\n", logtext.Redact(k), logtext.Redact(c.Details[k]))
+			fmt.Fprintf(w, "           %s\n", tui.Muted.Render(fmt.Sprintf("%s: %s", logtext.Redact(k), logtext.Redact(c.Details[k]))))
 		}
+	}
+	fmt.Fprintf(w, "\n%s\n", tui.RenderHR(renderWidth))
+	fmt.Fprintf(w, "  %s %d passed  %s %d failed  %s %d warning(s)\n",
+		tui.Success.Render("●"), passed,
+		tui.Error.Render("●"), failed,
+		tui.Warning.Render("●"), warned,
+	)
+}
+
+func prodBadge(h Health) string {
+	switch h {
+	case HealthHealthy:
+		return tui.BadgePass
+	case HealthUnhealthy:
+		return tui.BadgeFail
+	default:
+		return tui.BadgeWarn
 	}
 }

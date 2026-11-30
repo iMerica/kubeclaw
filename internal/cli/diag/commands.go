@@ -10,8 +10,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/iMerica/kubeclaw/internal/cli/keycheck"
 	doctordocker "github.com/iMerica/kubeclaw/internal/doctor/docker"
 	doctorprod "github.com/iMerica/kubeclaw/internal/doctor/production"
+	"github.com/iMerica/kubeclaw/internal/intent"
 )
 
 // HealthPath is the OpenClaw Gateway's unauthenticated health endpoint.
@@ -120,6 +122,14 @@ func Doctor(ctx context.Context, out, errw io.Writer, o Options) error {
 	}
 	defer l.Close()
 	rep := l.Diagnose(ctx, in, o.Advanced)
+	if kc := runDoctorKeyCheck(ctx, o, in); kc != nil {
+		rep.Checks = append(rep.Checks, *kc)
+		if kc.Health == doctordocker.HealthUnhealthy {
+			rep.Overall = doctordocker.HealthUnhealthy
+		} else if kc.Health == doctordocker.HealthDegraded && rep.Overall == doctordocker.HealthHealthy {
+			rep.Overall = doctordocker.HealthDegraded
+		}
+	}
 	l.Render(out, rep)
 	if err := preflight(ctx, errw, o.Verbose, l); err != nil {
 		return err
@@ -128,6 +138,56 @@ func Doctor(ctx context.Context, out, errw io.Writer, o Options) error {
 		return nil
 	}
 	return fail(ExitFailure, ErrUnhealthy(TargetLocal), nil)
+}
+
+func runDoctorKeyCheck(ctx context.Context, o Options, in *intent.OpenClawIntent) *doctordocker.Check {
+	var fn func(context.Context, *intent.OpenClawIntent) keycheck.Result
+	switch {
+	case o.KeyCheck != nil:
+		fn = o.KeyCheck
+	case o.NewLocal == nil:
+		fn = func(ctx context.Context, in *intent.OpenClawIntent) keycheck.Result {
+			return keycheck.Check(ctx, in, keycheck.Options{})
+		}
+	default:
+		return nil
+	}
+	res := fn(ctx, in)
+	switch res.Status {
+	case keycheck.StatusSkipped:
+		return nil
+	case keycheck.StatusValid:
+		return &doctordocker.Check{
+			ID:      "model-key",
+			Title:   "Model API key",
+			Health:  doctordocker.HealthHealthy,
+			Message: res.Message,
+		}
+	case keycheck.StatusRateLimited:
+		return &doctordocker.Check{
+			ID:          "model-key",
+			Title:       "Model API key",
+			Health:      doctordocker.HealthDegraded,
+			Message:     res.Message,
+			Remediation: res.Remediation,
+		}
+	case keycheck.StatusUnreachable:
+		return &doctordocker.Check{
+			ID:          "model-key",
+			Title:       "Model API key",
+			Health:      doctordocker.HealthUnknown,
+			Message:     res.Message,
+			Remediation: res.Remediation,
+		}
+	default: // StatusMissing, StatusInvalid
+		return &doctordocker.Check{
+			ID:          "model-key",
+			Title:       "Model API key",
+			Health:      doctordocker.HealthUnhealthy,
+			Message:     res.Message,
+			Remediation: res.Remediation,
+		}
+	}
 }
 
 // Logs prints (and with Follow, streams) the OpenClaw Gateway output.

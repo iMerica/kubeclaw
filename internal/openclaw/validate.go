@@ -276,7 +276,7 @@ func validateModels(v any, providers map[string][]string) error {
 		if err != nil {
 			return err
 		}
-		if err := onlyKeys(path, p, "baseUrl", "api", "apiKey", "models"); err != nil {
+		if err := onlyKeys(path, p, "baseUrl", "api", "apiKey", "authHeader", "models"); err != nil {
 			return err
 		}
 		if bv, ok := p["baseUrl"]; ok {
@@ -296,6 +296,11 @@ func validateModels(v any, providers map[string][]string) error {
 		if kv, ok := p["apiKey"]; ok {
 			if err := validateEnvSecretRef(path+".apiKey", kv, providers, DefaultModelGatewayTokenEnvVar); err != nil {
 				return err
+			}
+		}
+		if av, ok := p["authHeader"]; ok {
+			if _, ok := av.(bool); !ok {
+				return fmt.Errorf("%s.authHeader must be a boolean", path)
 			}
 		}
 		arr, ok := p["models"].([]any)
