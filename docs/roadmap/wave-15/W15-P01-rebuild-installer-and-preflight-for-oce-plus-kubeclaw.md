@@ -2,7 +2,7 @@
 id: "W15-P01"
 wave: 15
 title: "Rebuild installer and preflight for OCE plus KubeClaw"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W14-P06"
@@ -66,9 +66,9 @@ Install the fused stack as one supported product.
 
 ## Acceptance checklist
 
-- [ ] Fresh local and production installs are reproducible.
-- [ ] Preflight catches unsupported OCE/runtime combinations.
-- [ ] Installer does not offer a vanilla OpenClaw product branch.
+- [x] Fresh local and production installs are reproducible.
+- [x] Preflight catches unsupported OCE/runtime combinations.
+- [x] Installer does not offer a vanilla OpenClaw product branch.
 
 ## Verification
 
