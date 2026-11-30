@@ -4,21 +4,45 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 )
 
 const (
 	oceRepoURL             = "https://github.com/openclaw/openclaw-enterprise.git"
 	ocePinnedCommit        = "139c81c2b30a4f5aa157afec986947cc7e58ec85"
 	oceDefaultURL          = "https://127.0.0.1:8443"
+	oceHealthURL           = "http://127.0.0.1:3000/api/auth/session"
 	oceDefaultRuntimeImage = "ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1"
 )
 
+func isOCERunning(ctx context.Context) bool {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, oceHealthURL, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode < 500
+}
+
 // ensureOCEControlPlane clones/pins OpenClaw Enterprise at ocePinnedCommit,
-// builds the occ CLI, and runs `occ dev up` to start the real local OCE control plane.
+// builds the occ CLI, and runs `occ dev up` if OCE is not already running.
 func ensureOCEControlPlane(ctx context.Context, baseDir string, out io.Writer) (string, error) {
+	if isOCERunning(ctx) {
+		if out != nil {
+			fmt.Fprintln(out, "  OpenClaw Enterprise control plane already running.")
+		}
+		return oceDefaultURL, nil
+	}
 	srcDir := filepath.Join(baseDir, "oce-src")
 	binPath := filepath.Join(srcDir, "bin", "occ")
 
