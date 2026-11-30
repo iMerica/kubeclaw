@@ -2,7 +2,7 @@
 id: "W14-P03"
 wave: 14
 title: "Expand cross-layer negative security tests"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W12-P06"
@@ -67,9 +67,9 @@ Attack the new OCE/KubeClaw boundary rather than only the individual layers.
 
 ## Acceptance checklist
 
-- [ ] All critical boundary attacks have automated negative tests.
-- [ ] Security failures block release.
-- [ ] Tests prove no path bypasses KubeClaw runtime policy through OCE APIs.
+- [x] All critical boundary attacks have automated negative tests.
+- [x] Security failures block release.
+- [x] Tests prove no path bypasses KubeClaw runtime policy through OCE APIs.
 
 ## Verification
 
