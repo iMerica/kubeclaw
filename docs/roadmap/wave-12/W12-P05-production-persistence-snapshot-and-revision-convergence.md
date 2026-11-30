@@ -2,7 +2,7 @@
 id: "W12-P05"
 wave: 12
 title: "Production persistence, snapshot and revision convergence"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W12-P02"
@@ -67,9 +67,9 @@ Align OCE revision lifecycle with KubeClaw durable state and activation snapshot
 
 ## Acceptance checklist
 
-- [ ] Durable state survives runtime replacement according to policy.
-- [ ] Old snapshots cannot resurrect revoked identity or credentials.
-- [ ] Revision rollout and rollback have deterministic state semantics.
+- [x] Durable state survives runtime replacement according to policy.
+- [x] Old snapshots cannot resurrect revoked identity or credentials.
+- [x] Revision rollout and rollback have deterministic state semantics.
 
 ## Verification
 
