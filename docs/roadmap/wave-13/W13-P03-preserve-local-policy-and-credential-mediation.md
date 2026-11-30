@@ -2,7 +2,7 @@
 id: "W13-P03"
 wave: 13
 title: "Preserve local policy and credential mediation"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W13-P02"
@@ -67,9 +67,9 @@ Keep local security semantics materially aligned with production.
 
 ## Acceptance checklist
 
-- [ ] Local policy tests use the same intent fixtures as production.
-- [ ] Unsupported semantics are explicit and fail closed where required.
-- [ ] Credential leakage tests remain negative.
+- [x] Local policy tests use the same intent fixtures as production.
+- [x] Unsupported semantics are explicit and fail closed where required.
+- [x] Credential leakage tests remain negative.
 
 ## Verification
 
