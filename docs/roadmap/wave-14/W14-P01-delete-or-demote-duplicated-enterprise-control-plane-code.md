@@ -2,7 +2,7 @@
 id: "W14-P01"
 wave: 14
 title: "Delete or demote duplicated enterprise control-plane code"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W11-P06"
@@ -67,9 +67,9 @@ Remove KubeClaw code made redundant by OCE without deleting runtime differentiat
 
 ## Acceptance checklist
 
-- [ ] No duplicate enterprise control plane remains in the supported architecture.
-- [ ] Deleted functionality is covered by OCE integration tests.
-- [ ] Runtime differentiation remains intact.
+- [x] No duplicate enterprise control plane remains in the supported architecture.
+- [x] Deleted functionality is covered by OCE integration tests.
+- [x] Runtime differentiation remains intact.
 
 ## Verification
 

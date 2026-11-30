@@ -1,3 +1,8 @@
+// Package main provides the legacy standalone kubeclaw-controller entrypoint.
+//
+// Deprecated (ADR-022 / W14-P01): OpenClaw Enterprise (OCE) is the canonical
+// control plane and sole lifecycle owner via internal/oce ComputeDriver.
+// Do not deploy this controller alongside OCE; scheduled for removal post-v1.
 package main
 
 import (
