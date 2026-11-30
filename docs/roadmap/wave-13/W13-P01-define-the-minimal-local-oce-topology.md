@@ -2,7 +2,7 @@
 id: "W13-P01"
 wave: 13
 title: "Define the minimal local OCE topology"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W11-P06"
@@ -66,9 +66,9 @@ Keep local mode lightweight while preserving OCE control-plane semantics.
 
 ## Acceptance checklist
 
-- [ ] Local mode starts one documented OCE topology.
-- [ ] Local behavior exercises the same identity, revision and authorization concepts as production.
-- [ ] The topology is small enough for routine developer use.
+- [x] Local mode starts one documented OCE topology.
+- [x] Local behavior exercises the same identity, revision and authorization concepts as production.
+- [x] The topology is small enough for routine developer use.
 
 ## Verification
 
