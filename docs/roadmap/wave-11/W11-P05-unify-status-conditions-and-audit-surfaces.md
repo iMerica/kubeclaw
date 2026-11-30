@@ -2,7 +2,7 @@
 id: "W11-P05"
 wave: 11
 title: "Unify status, conditions and audit surfaces"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W11-P03"
@@ -67,9 +67,9 @@ Expose one coherent KubeClaw status while preserving OCE as owner of OCE state.
 
 ## Acceptance checklist
 
-- [ ] A user can trace one deployment from KubeClaw intent through OCE revision to runtime instance.
-- [ ] Conflicting status is detected rather than silently merged.
-- [ ] Audit events retain tenant and actor provenance.
+- [x] A user can trace one deployment from KubeClaw intent through OCE revision to runtime instance.
+- [x] Conflicting status is detected rather than silently merged.
+- [x] Audit events retain tenant and actor provenance.
 
 ## Verification
 
