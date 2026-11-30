@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	oceRepoURL      = "https://github.com/openclaw/openclaw-enterprise.git"
-	ocePinnedCommit = "139c81c2b30a4f5aa157afec986947cc7e58ec85"
-	oceDefaultURL   = "http://127.0.0.1:3000"
+	oceRepoURL             = "https://github.com/openclaw/openclaw-enterprise.git"
+	ocePinnedCommit        = "139c81c2b30a4f5aa157afec986947cc7e58ec85"
+	oceDefaultURL          = "http://127.0.0.1:3000"
+	oceDefaultRuntimeImage = "ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1"
 )
 
 // ensureOCEControlPlane clones/pins OpenClaw Enterprise at ocePinnedCommit,
@@ -66,10 +67,14 @@ func runCmd(ctx context.Context, dir string, out io.Writer, name string, args ..
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = append(os.Environ(),
+	env := append(os.Environ(),
 		"OCC_DEVELOPMENT_CONTROL_PLANE=compose",
 		"OCC_DEVELOPMENT_COMPUTE_DRIVER=docker",
 	)
+	if os.Getenv("OCC_DOCKER_RUNTIME_IMAGE") == "" {
+		env = append(env, "OCC_DOCKER_RUNTIME_IMAGE="+oceDefaultRuntimeImage)
+	}
+	cmd.Env = env
 	if out != nil {
 		cmd.Stdout = out
 		cmd.Stderr = out
