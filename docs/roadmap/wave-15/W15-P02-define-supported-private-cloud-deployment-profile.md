@@ -2,7 +2,7 @@
 id: "W15-P02"
 wave: 15
 title: "Define supported private-cloud deployment profile"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W15-P01"
@@ -66,9 +66,9 @@ Turn the architecture into a supportable customer deployment shape.
 
 ## Acceptance checklist
 
-- [ ] A reference private deployment profile exists.
-- [ ] Operational responsibility boundaries are explicit.
-- [ ] Unsupported cloud/runtime combinations are not marketed as supported.
+- [x] A reference private deployment profile exists.
+- [x] Operational responsibility boundaries are explicit.
+- [x] Unsupported cloud/runtime combinations are not marketed as supported.
 
 ## Verification
 
