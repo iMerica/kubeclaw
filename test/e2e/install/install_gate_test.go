@@ -259,11 +259,11 @@ func TestFreshClusterInstallPreflightSecretsUpgradeUninstallGate(t *testing.T) {
 	inst := dependencies.NewInstaller(applier, store)
 
 	r1, err := inst.Install(ctx, manifest)
-	if err != nil || !r1.Converged || len(r1.Applied) != 5 {
+	if err != nil || !r1.Converged || len(r1.Applied) != 6 {
 		t.Fatalf("initial install failed: err=%v rep=%+v", err, r1)
 	}
 	r2, err := inst.Install(ctx, manifest)
-	if err != nil || !r2.Converged || len(r2.Applied) != 0 || len(r2.Unchanged) != 5 {
+	if err != nil || !r2.Converged || len(r2.Applied) != 0 || len(r2.Unchanged) != 6 {
 		t.Fatalf("repeat install did not converge idempotently: err=%v rep=%+v", err, r2)
 	}
 

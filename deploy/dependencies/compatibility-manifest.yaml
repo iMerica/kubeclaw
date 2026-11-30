@@ -12,6 +12,28 @@ metadata:
   baselineCommit: 3a6e417106b83ae4861f093bfdab6f9acd1203b7
   wave0Checkpoint: b1848cc87cec59ec4c47054597a95bb93f455e79
 spec:
+  openclawEnterprise:
+    version: "0.0.0-20261129-139c81c2b30a"
+    repository: "https://github.com/openclaw/openclaw-enterprise"
+    commit: "139c81c2b30a4f5aa157afec986947cc7e58ec85"
+    license: "MIT"
+    namespace: "oce-system"
+    contractVersion: "v1"
+    localTopology:
+      mode: "minimal-single-dev"
+      computeDriver: "kubeclaw-docker-sandbox"
+      components:
+        - "occ-api"
+        - "occ-worker"
+        - "postgres-local"
+    productionTopology:
+      mode: "kubernetes-substrate"
+      computeDriver: "kubeclaw-agent-substrate"
+      sandboxDriver: "kubeclaw-gvisor"
+      components:
+        - "occ-api"
+        - "occ-worker"
+        - "postgres"
   openclaw:
     version: "2026.6.10"
     image: "ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1"

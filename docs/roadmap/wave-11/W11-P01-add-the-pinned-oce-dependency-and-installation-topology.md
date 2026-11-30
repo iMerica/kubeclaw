@@ -2,7 +2,7 @@
 id: "W11-P01"
 wave: 11
 title: "Add the pinned OCE dependency and installation topology"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W10-P06"
@@ -66,9 +66,9 @@ Make OCE a first-class pinned dependency of KubeClaw.
 
 ## Acceptance checklist
 
-- [ ] Fresh installs resolve the exact pinned OCE artifacts.
-- [ ] Version skew is detected before mutation.
-- [ ] OCE can be installed and removed without corrupting KubeClaw durable state.
+- [x] Fresh installs resolve the exact pinned OCE artifacts.
+- [x] Version skew is detected before mutation.
+- [x] OCE can be installed and removed without corrupting KubeClaw durable state.
 
 ## Verification
 

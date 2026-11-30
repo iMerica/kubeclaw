@@ -38,8 +38,8 @@ func TestLoadRealCompatibilityManifest(t *testing.T) {
 		t.Fatalf("expected real compatibility-manifest.yaml to validate, got: %v", err)
 	}
 	comps := m.Components()
-	if len(comps) != 5 {
-		t.Fatalf("expected 5 components, got %d", len(comps))
+	if len(comps) != 6 {
+		t.Fatalf("expected 6 components, got %d", len(comps))
 	}
 	for _, c := range comps {
 		if strings.Contains(strings.ToLower(c.Version), "latest") {
@@ -118,12 +118,12 @@ func TestRepeatedInstallConvergesIdempotentlyAndRecordsOwnership(t *testing.T) {
 	inst := NewInstaller(applier, store)
 	inst.now = func() time.Time { return time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC) }
 
-	// First install applies all 5 components.
+	// First install applies all 6 components.
 	rep1, err := inst.Install(context.Background(), m)
 	if err != nil {
 		t.Fatalf("first install failed: %v", err)
 	}
-	if !rep1.Converged || len(rep1.Applied) != 5 || len(rep1.Unchanged) != 0 {
+	if !rep1.Converged || len(rep1.Applied) != 6 || len(rep1.Unchanged) != 0 {
 		t.Fatalf("unexpected first install report: applied=%v unchanged=%v", rep1.Applied, rep1.Unchanged)
 	}
 	if applier.lastLabels["agent-substrate"][LabelManagedBy] != OwnerManagedBy {
@@ -136,8 +136,8 @@ func TestRepeatedInstallConvergesIdempotentlyAndRecordsOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second install failed: %v", err)
 	}
-	if !rep2.Converged || len(rep2.Applied) != 0 || len(rep2.Unchanged) != 5 {
-		t.Fatalf("expected 0 applied / 5 unchanged on repeat, got applied=%v unchanged=%v", rep2.Applied, rep2.Unchanged)
+	if !rep2.Converged || len(rep2.Applied) != 0 || len(rep2.Unchanged) != 6 {
+		t.Fatalf("expected 0 applied / 6 unchanged on repeat, got applied=%v unchanged=%v", rep2.Applied, rep2.Unchanged)
 	}
 	if len(applier.calls) != 0 {
 		t.Fatalf("expected zero applier calls on converged repeat, got %v", applier.calls)
@@ -148,7 +148,7 @@ func TestRepeatedInstallConvergesIdempotentlyAndRecordsOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload ledger: %v", err)
 	}
-	if len(loaded) != 5 || loaded["openclaw"].ManagedBy != OwnerManagedBy {
+	if len(loaded) != 6 || loaded["openclaw"].ManagedBy != OwnerManagedBy {
 		t.Fatalf("unexpected persisted ledger: %+v", loaded)
 	}
 }
@@ -175,5 +175,69 @@ func TestForeignOwnershipFailsClosed(t *testing.T) {
 	_, err = inst.Install(context.Background(), m)
 	if !errors.Is(err, ErrForeignOwnership) {
 		t.Fatalf("expected ErrForeignOwnership, got %v", err)
+	}
+}
+
+func TestOCEPinnedManifestSkewAndSafeRemoval(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "deploy", "dependencies", "compatibility-manifest.yaml")
+	m, err := LoadManifest(path)
+	if err != nil {
+		t.Fatalf("load manifest: %v", err)
+	}
+	if m.Spec.OpenClawEnterprise.Commit != "139c81c2b30a4f5aa157afec986947cc7e58ec85" {
+		t.Fatalf("unexpected OCE commit: %q", m.Spec.OpenClawEnterprise.Commit)
+	}
+
+	// Invalid OCE commit must fail closed.
+	bad := m
+	bad.Spec.OpenClawEnterprise.Commit = "not-a-sha"
+	if err := bad.Validate(); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("expected ErrInvalidManifest for bad OCE commit, got %v", err)
+	}
+
+	// Install all components idempotently.
+	client := fake.NewSimpleClientset()
+	store := NewKubeRecordStore(client, DefaultLedgerNamespace, DefaultLedgerConfigMap)
+	applier := newFakeApplier()
+	inst := NewInstaller(applier, store)
+	if _, err := inst.Install(context.Background(), m); err != nil {
+		t.Fatalf("install failed: %v", err)
+	}
+
+	// Matching OCE passes skew check.
+	if err := inst.CheckInstalledOCESkew(context.Background(), m); err != nil {
+		t.Fatalf("expected no skew, got %v", err)
+	}
+
+	// Skewed OCE commit fails closed before mutation.
+	skewed := m
+	skewed.Spec.OpenClawEnterprise.Commit = "0000000000000000000000000000000000000000"
+	if err := inst.CheckInstalledOCESkew(context.Background(), skewed); !errors.Is(err, ErrVersionSkew) {
+		t.Fatalf("expected ErrVersionSkew, got %v", err)
+	}
+
+	// Removing OCE preserves all other KubeClaw components.
+	removed := false
+	if err := inst.RemoveComponent(context.Background(), "openclaw-enterprise", func(_ context.Context, rec OwnershipRecord) error {
+		if rec.Component != "openclaw-enterprise" {
+			t.Fatalf("unexpected component: %q", rec.Component)
+		}
+		removed = true
+		return nil
+	}); err != nil {
+		t.Fatalf("remove OCE failed: %v", err)
+	}
+	if !removed {
+		t.Fatalf("expected remover callback to run")
+	}
+	records, err := store.Load(context.Background())
+	if err != nil {
+		t.Fatalf("load records: %v", err)
+	}
+	if _, ok := records["openclaw-enterprise"]; ok {
+		t.Fatalf("expected openclaw-enterprise removed from ledger")
+	}
+	if _, ok := records["agent-substrate"]; !ok {
+		t.Fatalf("expected agent-substrate preserved in ledger")
 	}
 }

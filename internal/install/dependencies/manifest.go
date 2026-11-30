@@ -14,9 +14,14 @@ import (
 // or schema validation (e.g., mutable :latest tag or missing @sha256 digest).
 var ErrInvalidManifest = errors.New("invalid dependency manifest")
 
+// ErrVersionSkew is returned when an installed OCE revision or contract version
+// does not match the pinned compatibility manifest (fail closed before mutation).
+var ErrVersionSkew = errors.New("oce version skew detected")
+
 var (
 	sha256DigestRegex = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	sha256HexRegex    = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	gitCommitSHARegex = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	latestTagRegex    = regexp.MustCompile(`(?i)(^latest$|:latest(?:@|$))`)
 )
 
@@ -38,11 +43,44 @@ type ManifestMetadata struct {
 
 // ManifestSpec holds the pinned dependency specifications.
 type ManifestSpec struct {
-	OpenClaw       OpenClawSpec       `json:"openclaw"`
-	AgentSubstrate AgentSubstrateSpec `json:"agentSubstrate"`
-	GVisor         GVisorSpec         `json:"gvisor"`
-	Agentgateway   AgentgatewaySpec   `json:"agentgateway"`
-	Chromium       ChromiumSpec       `json:"chromium"`
+	OpenClawEnterprise OCESpec            `json:"openclawEnterprise"`
+	OpenClaw           OpenClawSpec       `json:"openclaw"`
+	AgentSubstrate     AgentSubstrateSpec `json:"agentSubstrate"`
+	GVisor             GVisorSpec         `json:"gvisor"`
+	Agentgateway       AgentgatewaySpec   `json:"agentgateway"`
+	Chromium           ChromiumSpec       `json:"chromium"`
+}
+
+// OCESpec pins the OpenClaw Enterprise control plane revision and supported topologies.
+type OCESpec struct {
+	Version            string          `json:"version"`
+	Repository         string          `json:"repository"`
+	Commit             string          `json:"commit"`
+	License            string          `json:"license"`
+	Namespace          string          `json:"namespace"`
+	ContractVersion    string          `json:"contractVersion"`
+	LocalTopology      OCETopologySpec `json:"localTopology"`
+	ProductionTopology OCETopologySpec `json:"productionTopology"`
+}
+
+// OCETopologySpec describes the minimal local or production OCE installation topology.
+type OCETopologySpec struct {
+	Mode          string   `json:"mode"`
+	ComputeDriver string   `json:"computeDriver"`
+	SandboxDriver string   `json:"sandboxDriver,omitempty"`
+	Components    []string `json:"components"`
+}
+
+// CheckVersionSkew fails closed if an observed OCE commit or contract version
+// does not match the pinned compatibility manifest.
+func (o OCESpec) CheckVersionSkew(observedCommit, observedContract string) error {
+	if strings.TrimSpace(observedCommit) != o.Commit {
+		return fmt.Errorf("%w: installed OCE commit %q does not match pinned %q", ErrVersionSkew, observedCommit, o.Commit)
+	}
+	if strings.TrimSpace(observedContract) != o.ContractVersion {
+		return fmt.Errorf("%w: installed OCE contract %q does not match pinned %q", ErrVersionSkew, observedContract, o.ContractVersion)
+	}
+	return nil
 }
 
 type OpenClawSpec struct {
@@ -128,6 +166,28 @@ func (m Manifest) Validate() error {
 	}
 	if strings.TrimSpace(m.Metadata.Name) == "" {
 		return fmt.Errorf("%w: metadata.name is required", ErrInvalidManifest)
+	}
+
+	if err := validateVersion("openclawEnterprise", m.Spec.OpenClawEnterprise.Version); err != nil {
+		return err
+	}
+	if !gitCommitSHARegex.MatchString(m.Spec.OpenClawEnterprise.Commit) {
+		return fmt.Errorf("%w: openclawEnterprise.commit %q is not a 40-hex git SHA", ErrInvalidManifest, m.Spec.OpenClawEnterprise.Commit)
+	}
+	if strings.TrimSpace(m.Spec.OpenClawEnterprise.Repository) == "" {
+		return fmt.Errorf("%w: openclawEnterprise.repository is required", ErrInvalidManifest)
+	}
+	if strings.TrimSpace(m.Spec.OpenClawEnterprise.License) == "" {
+		return fmt.Errorf("%w: openclawEnterprise.license is required", ErrInvalidManifest)
+	}
+	if strings.TrimSpace(m.Spec.OpenClawEnterprise.ContractVersion) == "" {
+		return fmt.Errorf("%w: openclawEnterprise.contractVersion is required", ErrInvalidManifest)
+	}
+	if strings.TrimSpace(m.Spec.OpenClawEnterprise.LocalTopology.Mode) == "" || len(m.Spec.OpenClawEnterprise.LocalTopology.Components) == 0 {
+		return fmt.Errorf("%w: openclawEnterprise.localTopology is incomplete", ErrInvalidManifest)
+	}
+	if strings.TrimSpace(m.Spec.OpenClawEnterprise.ProductionTopology.Mode) == "" || len(m.Spec.OpenClawEnterprise.ProductionTopology.Components) == 0 {
+		return fmt.Errorf("%w: openclawEnterprise.productionTopology is incomplete", ErrInvalidManifest)
 	}
 
 	if err := validateVersion("openclaw", m.Spec.OpenClaw.Version); err != nil {
@@ -220,7 +280,25 @@ func (m Manifest) Components() []Component {
 		gwArtifacts["chart-"+k] = v
 	}
 
+	oceNS := m.Spec.OpenClawEnterprise.Namespace
+	if oceNS == "" {
+		oceNS = "oce-system"
+	}
+
 	return []Component{
+		{
+			Name:      "openclaw-enterprise",
+			Namespace: oceNS,
+			Version:   m.Spec.OpenClawEnterprise.Version,
+			Artifacts: map[string]string{
+				"repository":      m.Spec.OpenClawEnterprise.Repository,
+				"commit":          m.Spec.OpenClawEnterprise.Commit,
+				"contractVersion": m.Spec.OpenClawEnterprise.ContractVersion,
+				"localMode":       m.Spec.OpenClawEnterprise.LocalTopology.Mode,
+				"productionMode":  m.Spec.OpenClawEnterprise.ProductionTopology.Mode,
+			},
+			Digest: "git:" + m.Spec.OpenClawEnterprise.Commit,
+		},
 		{
 			Name:       "agent-substrate",
 			Namespace:  subNS,

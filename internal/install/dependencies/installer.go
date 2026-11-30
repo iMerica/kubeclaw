@@ -271,3 +271,52 @@ func (i *Installer) Install(ctx context.Context, manifest Manifest) (InstallRepo
 	report.Converged = true
 	return report, nil
 }
+
+// CheckInstalledOCESkew verifies that any already-installed openclaw-enterprise
+// record in the ownership ledger matches the pinned manifest before mutation.
+func (i *Installer) CheckInstalledOCESkew(ctx context.Context, manifest Manifest) error {
+	if i == nil || i.store == nil {
+		return fmt.Errorf("installer record store must be non-nil")
+	}
+	if err := manifest.Validate(); err != nil {
+		return err
+	}
+	records, err := i.store.Load(ctx)
+	if err != nil {
+		return err
+	}
+	existing, ok := records["openclaw-enterprise"]
+	if !ok {
+		return nil
+	}
+	return manifest.Spec.OpenClawEnterprise.CheckVersionSkew(
+		existing.Artifacts["commit"],
+		existing.Artifacts["contractVersion"],
+	)
+}
+
+// RemoveComponent removes a single KubeClaw-managed dependency from the ledger
+// via remover without mutating any other component or KubeClaw durable state.
+func (i *Installer) RemoveComponent(ctx context.Context, name string, remover func(ctx context.Context, rec OwnershipRecord) error) error {
+	if i == nil || i.store == nil {
+		return fmt.Errorf("installer record store must be non-nil")
+	}
+	records, err := i.store.Load(ctx)
+	if err != nil {
+		return err
+	}
+	rec, ok := records[name]
+	if !ok {
+		return nil
+	}
+	if rec.ManagedBy != "" && rec.ManagedBy != OwnerManagedBy {
+		return fmt.Errorf("%w: component %q is managed by %q", ErrForeignOwnership, name, rec.ManagedBy)
+	}
+	if remover != nil {
+		if err := remover(ctx, rec); err != nil {
+			return fmt.Errorf("remove component %q: %w", name, err)
+		}
+	}
+	delete(records, name)
+	return i.store.Save(ctx, records)
+}
