@@ -2,7 +2,7 @@
 id: "W14-P05"
 wave: 14
 title: "Failure, lifecycle storm and scale regression"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W14-P03"
@@ -67,9 +67,9 @@ Re-run the proven resilience model with OCE inserted into the control path.
 
 ## Acceptance checklist
 
-- [ ] No correctness regression appears under lifecycle storms.
-- [ ] Measured overhead is documented rather than guessed.
-- [ ] Failure amplification and queue growth are bounded or explicitly blocked from release.
+- [x] No correctness regression appears under lifecycle storms.
+- [x] Measured overhead is documented rather than guessed.
+- [x] Failure amplification and queue growth are bounded or explicitly blocked from release.
 
 ## Verification
 
