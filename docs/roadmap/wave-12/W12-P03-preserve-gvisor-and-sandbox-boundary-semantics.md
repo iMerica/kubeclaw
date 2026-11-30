@@ -2,7 +2,7 @@
 id: "W12-P03"
 wave: 12
 title: "Preserve gVisor and sandbox boundary semantics"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W12-P02"
@@ -66,9 +66,9 @@ Ensure OCE fusion does not weaken the proven production isolation boundary.
 
 ## Acceptance checklist
 
-- [ ] Production agents retain the intended gVisor boundary.
-- [ ] Exactly one layer owns each confinement control.
-- [ ] Security tests fail if production silently falls back to a weaker runtime.
+- [x] Production agents retain the intended gVisor boundary.
+- [x] Exactly one layer owns each confinement control.
+- [x] Security tests fail if production silently falls back to a weaker runtime.
 
 ## Verification
 
