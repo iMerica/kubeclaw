@@ -2,7 +2,7 @@
 id: "W12-P06"
 wave: 12
 title: "Production OCE plus Substrate security and lifecycle gate"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W12-P03"
@@ -68,9 +68,9 @@ Prove the fused production stack under failure and attack conditions.
 
 ## Acceptance checklist
 
-- [ ] Production fusion passes the negative security suite.
-- [ ] No critical control silently degrades.
-- [ ] Evidence captures actual versions, commands and results.
+- [x] Production fusion passes the negative security suite.
+- [x] No critical control silently degrades.
+- [x] Evidence captures actual versions, commands and results.
 
 ## Verification
 
