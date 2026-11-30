@@ -43,8 +43,7 @@ func (l *localStack) Preflight(ctx context.Context) (backend.PreflightResult, er
 }
 
 func (l *localStack) Start(ctx context.Context, in *intent.OpenClawIntent) (Started, error) {
-	oceURL, err := ensureOCEControlPlane(ctx, l.base, l.logs.errOut)
-	if err != nil {
+	if _, err := ensureOCEControlPlane(ctx, l.base, l.logs.errOut); err != nil {
 		return Started{}, err
 	}
 	ref := backend.WorkloadRefFromIntent(in)
@@ -65,7 +64,7 @@ func (l *localStack) Start(ctx context.Context, in *intent.OpenClawIntent) (Star
 	if err := l.serveDiagnostics(ref); err != nil {
 		return Started{}, err
 	}
-	return Started{URL: oceURL, Healthy: r.Gateway.Healthy, TokenFile: tok}, nil
+	return Started{URL: r.Gateway.Endpoint, Healthy: r.Gateway.Healthy, TokenFile: tok}, nil
 }
 
 // Stop stops the gateway and the sandboxes; storage, policy and sandboxes are kept for a fast
