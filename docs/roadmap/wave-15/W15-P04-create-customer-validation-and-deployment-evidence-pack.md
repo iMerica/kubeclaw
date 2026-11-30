@@ -2,7 +2,7 @@
 id: "W15-P04"
 wave: 15
 title: "Create customer validation and deployment evidence pack"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W15-P02"
@@ -66,9 +66,9 @@ Prepare evidence for real enterprise evaluation without adding speculative featu
 
 ## Acceptance checklist
 
-- [ ] A design partner can evaluate security and operations without reading the entire codebase.
-- [ ] Every performance/security claim links to evidence.
-- [ ] No billing, CRM or speculative enterprise feature is added.
+- [x] A design partner can evaluate security and operations without reading the entire codebase.
+- [x] Every performance/security claim links to evidence.
+- [x] No billing, CRM or speculative enterprise feature is added.
 
 ## Verification
 
