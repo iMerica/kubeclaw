@@ -2,7 +2,7 @@
 id: "W10-P01"
 wave: 10
 title: "Inventory the implemented branch, ADRs and ownership boundaries"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   []
@@ -67,9 +67,9 @@ Capture the actual completed implementation before changing ownership.
 
 ## Acceptance checklist
 
-- [ ] A current-state inventory exists and references the actual local implementation.
-- [ ] Every controller and CRD has a named owner.
-- [ ] No OCE integration work begins from reconstructed assumptions.
+- [x] A current-state inventory exists and references the actual local implementation.
+- [x] Every controller and CRD has a named owner.
+- [x] No OCE integration work begins from reconstructed assumptions.
 
 ## Verification
 
