@@ -2,7 +2,7 @@
 id: "W10-P02"
 wave: 10
 title: "Pin OCE source, license and driver contracts"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   []
@@ -65,9 +65,9 @@ Freeze the exact OCE revision and contracts KubeClaw will integrate against.
 
 ## Acceptance checklist
 
-- [ ] OCE version/commit is immutable and reproducible.
-- [ ] Required extension points are linked to exact source symbols or docs.
-- [ ] No phase depends on an invented OCE API.
+- [x] OCE version/commit is immutable and reproducible.
+- [x] Required extension points are linked to exact source symbols or docs.
+- [x] No phase depends on an invented OCE API.
 
 ## Verification
 
