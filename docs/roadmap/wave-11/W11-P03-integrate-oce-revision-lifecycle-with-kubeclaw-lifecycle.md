@@ -2,7 +2,7 @@
 id: "W11-P03"
 wave: 11
 title: "Integrate OCE revision lifecycle with KubeClaw lifecycle"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W11-P02"
@@ -67,9 +67,9 @@ Make OCE revisions drive KubeClaw runtime activation without double reconciliati
 
 ## Acceptance checklist
 
-- [ ] Lifecycle transitions have one owner and deterministic retries.
-- [ ] Stale revisions cannot reactivate superseded workloads.
-- [ ] Delete and rollback paths leave no orphaned runtime resources.
+- [x] Lifecycle transitions have one owner and deterministic retries.
+- [x] Stale revisions cannot reactivate superseded workloads.
+- [x] Delete and rollback paths leave no orphaned runtime resources.
 
 ## Verification
 
