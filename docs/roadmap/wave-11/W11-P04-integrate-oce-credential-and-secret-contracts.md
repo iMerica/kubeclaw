@@ -2,7 +2,7 @@
 id: "W11-P04"
 wave: 11
 title: "Integrate OCE credential and secret contracts"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W11-P02"
@@ -67,9 +67,9 @@ Connect OCE credential intent to KubeClaw mediation without leaking durable prov
 
 ## Acceptance checklist
 
-- [ ] Credential paths are documented end to end.
-- [ ] Revocation removes access without requiring workload recreation where supported.
-- [ ] Negative tests prove no raw secret leakage through logs, args or snapshots.
+- [x] Credential paths are documented end to end.
+- [x] Revocation removes access without requiring workload recreation where supported.
+- [x] Negative tests prove no raw secret leakage through logs, args or snapshots.
 
 ## Verification
 
