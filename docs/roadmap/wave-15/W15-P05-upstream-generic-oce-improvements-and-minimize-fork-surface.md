@@ -2,7 +2,7 @@
 id: "W15-P05"
 wave: 15
 title: "Upstream generic OCE improvements and minimize fork surface"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W12-P01"
@@ -67,9 +67,9 @@ Reduce long-term maintenance by contributing generic extension improvements upst
 
 ## Acceptance checklist
 
-- [ ] KubeClaw-specific differentiation remains outside OCE core.
-- [ ] Generic integration improvements have an upstream path.
-- [ ] Permanent fork surface is minimized and documented.
+- [x] KubeClaw-specific differentiation remains outside OCE core.
+- [x] Generic integration improvements have an upstream path.
+- [x] Permanent fork surface is minimized and documented.
 
 ## Verification
 
