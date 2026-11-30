@@ -2,7 +2,7 @@
 id: "W13-P05"
 wave: 13
 title: "Local-to-production semantic diff with OCE"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W13-P04"
@@ -67,9 +67,9 @@ Prove promotion changes execution backend, not application/control-plane semanti
 
 ## Acceptance checklist
 
-- [ ] Promotion diff isolates backend differences.
-- [ ] No policy rewrite is required to move from Docker Sandbox to Agent Substrate.
-- [ ] Unsupported production requirements block promotion before mutation.
+- [x] Promotion diff isolates backend differences.
+- [x] No policy rewrite is required to move from Docker Sandbox to Agent Substrate.
+- [x] Unsupported production requirements block promotion before mutation.
 
 ## Verification
 
