@@ -2,7 +2,7 @@
 id: "W12-P04"
 wave: 12
 title: "Bind OCE identity to network and credential policy"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W12-P02"
@@ -67,9 +67,9 @@ Enforce KubeClaw policy using trusted OCE tenant and revision identity.
 
 ## Acceptance checklist
 
-- [ ] Runtime network and credential policy is bound to verified OCE identity.
-- [ ] Policy cannot be weakened by workload-supplied labels or environment variables.
-- [ ] Bypass tests remain negative.
+- [x] Runtime network and credential policy is bound to verified OCE identity.
+- [x] Policy cannot be weakened by workload-supplied labels or environment variables.
+- [x] Bypass tests remain negative.
 
 ## Verification
 
