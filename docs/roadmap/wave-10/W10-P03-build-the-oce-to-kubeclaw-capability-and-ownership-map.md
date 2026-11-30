@@ -2,7 +2,7 @@
 id: "W10-P03"
 wave: 10
 title: "Build the OCE to KubeClaw capability and ownership map"
-status: "pending"
+status: "complete"
 priority: "high"
 dependencies:
   - "W10-P01"
@@ -66,9 +66,9 @@ Define one owner for every semantic responsibility across OCE and KubeClaw.
 
 ## Acceptance checklist
 
-- [ ] Every cross-cutting responsibility has exactly one authoritative owner.
-- [ ] Shared responsibilities have an explicit protocol and failure model.
-- [ ] The map identifies duplicate functionality to delete or demote.
+- [x] Every cross-cutting responsibility has exactly one authoritative owner.
+- [x] Shared responsibilities have an explicit protocol and failure model.
+- [x] The map identifies duplicate functionality to delete or demote.
 
 ## Verification
 
