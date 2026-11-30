@@ -184,8 +184,10 @@ func Run(ctx context.Context, out, errw io.Writer, o Options) error {
 	}
 
 	displayURL := s.URL
-	if tok := readGatewayToken(s.TokenFile); tok != "" {
-		displayURL = strings.TrimRight(s.URL, "/") + "/#token=" + tok
+	if s.URL != oceDefaultURL {
+		if tok := readGatewayToken(s.TokenFile); tok != "" {
+			displayURL = strings.TrimRight(s.URL, "/") + "/#token=" + tok
+		}
 	}
 	fmt.Fprintln(out, Running(in.Name, displayURL, s.TokenFile, allowList(in), len(in.Credentials), in.Tools.Browser))
 	if !o.Wait {

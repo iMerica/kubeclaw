@@ -12,7 +12,7 @@ import (
 const (
 	oceRepoURL             = "https://github.com/openclaw/openclaw-enterprise.git"
 	ocePinnedCommit        = "139c81c2b30a4f5aa157afec986947cc7e58ec85"
-	oceDefaultURL          = "http://127.0.0.1:3000"
+	oceDefaultURL          = "https://127.0.0.1:8443"
 	oceDefaultRuntimeImage = "ghcr.io/openclaw/openclaw:2026.6.10@sha256:af7ea052cf216f581fb18fabada01552356c53717461c0399b623cba7ecad4b1"
 )
 
