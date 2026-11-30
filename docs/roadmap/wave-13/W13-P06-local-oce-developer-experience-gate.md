@@ -2,7 +2,7 @@
 id: "W13-P06"
 wave: 13
 title: "Local OCE developer experience gate"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W13-P01"
@@ -68,9 +68,9 @@ Confirm local OCE integration remains useful rather than becoming operational ba
 
 ## Acceptance checklist
 
-- [ ] Local workflow is repeatable and documented.
-- [ ] Docker Sandbox remains the local execution target.
-- [ ] OCE does not force a second user-facing product mode.
+- [x] Local workflow is repeatable and documented.
+- [x] Docker Sandbox remains the local execution target.
+- [x] OCE does not force a second user-facing product mode.
 
 ## Verification
 
