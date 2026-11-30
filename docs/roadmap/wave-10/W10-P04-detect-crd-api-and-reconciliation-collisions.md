@@ -2,7 +2,7 @@
 id: "W10-P04"
 wave: 10
 title: "Detect CRD, API and reconciliation collisions"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W10-P01"
@@ -66,9 +66,9 @@ Find where the implemented KubeClaw API overlaps OCE resources or lifecycle sema
 
 ## Acceptance checklist
 
-- [ ] Every collision has a disposition.
-- [ ] No two controllers own the same desired-state transition.
-- [ ] Potential public API changes require an ADR before implementation.
+- [x] Every collision has a disposition.
+- [x] No two controllers own the same desired-state transition.
+- [x] Potential public API changes require an ADR before implementation.
 
 ## Verification
 
