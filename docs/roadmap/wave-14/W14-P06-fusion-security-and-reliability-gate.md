@@ -2,7 +2,7 @@
 id: "W14-P06"
 wave: 14
 title: "Fusion security and reliability gate"
-status: "pending"
+status: "complete"
 priority: "critical"
 dependencies:
   - "W14-P02"
@@ -69,9 +69,9 @@ Decide whether OCE fusion is safer and simpler enough to ship.
 
 ## Acceptance checklist
 
-- [ ] Security and reliability signoff is explicit.
-- [ ] No critical unresolved boundary risk remains.
-- [ ] The fused architecture is simpler in authority even if it has more components.
+- [x] Security and reliability signoff is explicit.
+- [x] No critical unresolved boundary risk remains.
+- [x] The fused architecture is simpler in authority even if it has more components.
 
 ## Verification
 

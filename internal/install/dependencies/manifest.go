@@ -291,7 +291,6 @@ func (m Manifest) Components() []Component {
 			Namespace: oceNS,
 			Version:   m.Spec.OpenClawEnterprise.Version,
 			Artifacts: map[string]string{
-				"repository":      m.Spec.OpenClawEnterprise.Repository,
 				"commit":          m.Spec.OpenClawEnterprise.Commit,
 				"contractVersion": m.Spec.OpenClawEnterprise.ContractVersion,
 				"localMode":       m.Spec.OpenClawEnterprise.LocalTopology.Mode,
