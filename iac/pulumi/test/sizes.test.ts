@@ -11,9 +11,18 @@ describe("size profiles", () => {
         p.minNodes,
         p.maxNodes,
       ]);
-    expect(shape("small")).toEqual([["system", 4, 16, 1, 1], ["workers", 4, 16, 1, 2]]);
-    expect(shape("medium")).toEqual([["system", 4, 16, 3, 3], ["workers", 8, 32, 2, 6]]);
-    expect(shape("large")).toEqual([["system", 8, 32, 3, 3], ["workers", 16, 64, 3, 20]]);
+    expect(shape("small")).toEqual([
+      ["system", 4, 16, 1, 1],
+      ["workers", 4, 16, 1, 2],
+    ]);
+    expect(shape("medium")).toEqual([
+      ["system", 4, 16, 3, 3],
+      ["workers", 8, 32, 2, 6],
+    ]);
+    expect(shape("large")).toEqual([
+      ["system", 8, 32, 3, 3],
+      ["workers", 16, 64, 3, 20],
+    ]);
     expect(topologyForSize("small")).toBe("zonal");
     expect(topologyForSize("medium")).toBe("regional");
     expect(topologyForSize("large")).toBe("regional");
