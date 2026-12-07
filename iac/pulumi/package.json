@@ -14,7 +14,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "policy:test": "vitest run --dir policy --passWithNoTests",
+    "policy:test": "vitest run policy/",
     "check": "npm run typecheck && npm run lint && npm run test && npm run policy:test"
   },
   "dependencies": {

@@ -1,0 +1,4 @@
+runtime: nodejs
+name: kubeclaw-cluster-invariants
+description: KubeClaw cluster invariants (OVERVIEW sections 2 and 3). All policies are mandatory.
+version: 0.0.0
