@@ -17,12 +17,13 @@ describe("machine tables", () => {
     expect(() => gcpMachineType(2, 8)).toThrow(/no GCP machine type/);
     expect(() => awsMachineType(5, 16)).toThrow(/no AWS machine type/);
   });
-  it("c3-standard-16 does not exist, so GCP 16/64 throws", () => {
-    expect(() => gcpMachineType(16, 64)).toThrow(/c3-standard-16 does not exist/);
+  it("maps GCP 16/64 to c3d-standard-16", () => {
+    expect(gcpMachineType(16, 64)).toBe("c3d-standard-16");
   });
   const cases: Array<[CloudId, SizeName]> = [
     ["gcp", "small"],
     ["gcp", "medium"],
+    ["gcp", "large"],
     ["aws", "small"],
     ["aws", "medium"],
     ["aws", "large"],
@@ -31,9 +32,5 @@ describe("machine tables", () => {
     for (const p of poolsForSize(size, { workerSpot: size === "large" })) {
       expect(getProvider(cloud).machineType(p)).toMatch(/^[a-z0-9]+[.-]/);
     }
-  });
-  it("gcp-large is blocked until a 16/64 shape is chosen", () => {
-    const workers = poolsForSize("large", { workerSpot: false })[1]!;
-    expect(() => getProvider("gcp").machineType(workers)).toThrow(/c3-standard-16/);
   });
 });
