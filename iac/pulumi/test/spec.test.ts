@@ -1,13 +1,63 @@
 import { describe, expect, it } from "vitest";
 import { parseStackConfig } from "../src/config.js";
-import { buildClusterSpec } from "../src/spec.js";
+import { getProvider } from "../src/providers/registry.js";
+import { buildClusterSpec, validatePools } from "../src/spec.js";
+import { poolsForSize } from "../src/sizes.js";
 
-const gcp = (extra: object = {}) =>
-  parseStackConfig({ cloud: "gcp", size: "small", region: "r", gcp: { project: "p" }, ...extra });
+const cfg = (extra: object = {}, cloud: "gcp" | "aws" = "gcp", size = "small") =>
+  parseStackConfig({
+    cloud,
+    size,
+    region: "r",
+    ...(cloud === "gcp" ? { gcp: { project: "p" } } : { aws: { accountId: "123456789012" } }),
+    ...extra,
+  });
 
 describe("buildClusterSpec", () => {
   it("resolves size pools", () => {
-    const spec = buildClusterSpec("gcp-small", gcp());
+    const spec = buildClusterSpec("gcp-small", cfg());
     expect(spec.pools.map((p) => p.role)).toEqual(["system", "workers"]);
+  });
+  it("merges overrides on top of the profile", () => {
+    const spec = buildClusterSpec(
+      "gcp-small",
+      cfg({ poolOverrides: { workers: { maxNodes: 5, bootDiskGiB: 200 } } }),
+    );
+    expect(spec.pools[1]).toMatchObject({ minNodes: 1, maxNodes: 5, bootDiskGiB: 200 });
+    expect(spec.pools[0]).toMatchObject({ minNodes: 1, maxNodes: 1, bootDiskGiB: 100 });
+  });
+  it("rejects minNodes > maxNodes", () => {
+    expect(() =>
+      buildClusterSpec("s", cfg({ poolOverrides: { workers: { minNodes: 5, maxNodes: 2 } } })),
+    ).toThrow(/minNodes 5 > maxNodes 2/);
+  });
+  it("rejects a system pool with minNodes 0", () => {
+    expect(() =>
+      buildClusterSpec("s", cfg({ poolOverrides: { system: { minNodes: 0 } } })),
+    ).toThrow(/system pool needs minNodes >= 1/);
+  });
+  it("does not apply overrides to the spot pool", () => {
+    const spec = buildClusterSpec(
+      "s",
+      cfg({ workerSpot: true, poolOverrides: { workers: { minNodes: 4 } } }, "aws", "large"),
+    );
+    expect(spec.pools[1]!.minNodes).toBe(4);
+    expect(spec.pools[2]).toMatchObject({ spot: true, minNodes: 0 });
+  });
+  it("enforces the GCP c3-standard-4 floor", () => {
+    const pools = poolsForSize("small", { workerSpot: false });
+    pools[1] = { ...pools[1]!, vcpu: 2, memoryGiB: 8 };
+    expect(() => validatePools("gcp", pools)).toThrow(/c3-standard-4 floor/);
+    expect(() => validatePools("aws", pools)).not.toThrow();
+  });
+  it.each([
+    ["gcp", "small"],
+    ["gcp", "medium"],
+    ["aws", "small"],
+    ["aws", "medium"],
+    ["aws", "large"],
+  ] as const)("%s-%s resolves to machine types", (cloud, size) => {
+    const spec = buildClusterSpec(`${cloud}-${size}`, cfg({}, cloud, size));
+    for (const p of spec.pools) expect(getProvider(cloud).machineType(p)).toBeTruthy();
   });
 });
