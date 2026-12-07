@@ -37,7 +37,7 @@ export function stubProvider(id: CloudId): CloudProvider {
           bucket: pulumi.output("stub-bucket"),
           region: pulumi.output(spec.region),
           pathStyle: true,
-          credentials: pulumi.secret({ accessKey: "a", secretKey: "b" }),
+          credentials: pulumi.secret<Record<string, string>>({ accessKey: "a", secretKey: "b" }),
         },
       };
     },
@@ -80,7 +80,8 @@ export async function runProgram(
 
   const outputs: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(mod)) {
-    outputs[k] = await new Promise((resolve) => pulumi.output(v).apply(resolve));
+    const o = pulumi.output(v as pulumi.Input<unknown>) as pulumi.Output<unknown>;
+    outputs[k] = await new Promise<unknown>((resolve) => o.apply(resolve));
   }
   return { resources, outputs };
 }
