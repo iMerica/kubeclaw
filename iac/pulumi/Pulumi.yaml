@@ -1,0 +1,13 @@
+name: kubeclaw-cluster
+description: KubeClaw cluster IaC (GKE/EKS). Provisions a ready cluster, then stops.
+runtime:
+  name: nodejs
+  options:
+    typescript: true
+    packagemanager: npm
+# Backend and secrets (ADR-IAC-003). Not set here: backend is a login-time choice.
+#   End user:   pulumi login file://~/.kubeclaw-iac
+#               stack init --secrets-provider=passphrase ; export PULUMI_CONFIG_PASSPHRASE (env var only, never a file)
+#   Maintainer: pulumi login gs://<bucket> | s3://<bucket>
+#               stack init --secrets-provider=gcpkms://... | awskms://...
+#   Pulumi Cloud is supported but not required.
