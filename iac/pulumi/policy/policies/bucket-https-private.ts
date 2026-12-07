@@ -1,0 +1,74 @@
+import type { ResourceValidationPolicy, StackValidationPolicy } from "@pulumi/policy";
+import { T, asRecord, ofType } from "./util.js";
+
+/**
+ * Preflight rule 6 (OVERVIEW section 3): the object store is HTTPS and private. GCS and S3 endpoints
+ * are HTTPS only. Policies cover privacy, uniform access and encryption.
+ */
+export const gcsBucketPrivate: ResourceValidationPolicy = {
+  name: "bucket-private-gcs",
+  description: "GCS buckets need uniform bucket-level access, enforced public access prevention, and no public IAM members.",
+  enforcementLevel: "mandatory",
+  validateResource: [
+    ofType(T.gcsBucket, (b, args, report) => {
+      if (b["uniformBucketLevelAccess"] !== true) {
+        report(`GCS bucket "${args.name}" must set uniformBucketLevelAccess to true.`);
+      }
+      if (b["publicAccessPrevention"] !== "enforced") {
+        report(`GCS bucket "${args.name}" must set publicAccessPrevention to "enforced".`);
+      }
+      const enc = asRecord(b["encryption"]);
+      if (enc !== undefined && !enc["defaultKmsKeyName"]) {
+        report(`GCS bucket "${args.name}" sets encryption without defaultKmsKeyName (omit it for Google-managed encryption).`);
+      }
+    }),
+    ofType(T.gcsBucketIamMember, (m, args, report) => {
+      if (m["member"] === "allUsers" || m["member"] === "allAuthenticatedUsers") {
+        report(`GCS IAM member "${args.name}" grants access to ${String(m["member"])}.`);
+      }
+    }),
+    ofType(T.gcsBucketIamBinding, (m, args, report) => {
+      const members = Array.isArray(m["members"]) ? (m["members"] as unknown[]) : [];
+      if (members.some((x) => x === "allUsers" || x === "allAuthenticatedUsers")) {
+        report(`GCS IAM binding "${args.name}" grants access to a public principal.`);
+      }
+    }),
+  ],
+};
+
+export const s3BucketPrivate: StackValidationPolicy = {
+  name: "bucket-private-s3",
+  description: "S3 buckets need a full public access block, default encryption, and a TLS-only bucket policy.",
+  enforcementLevel: "mandatory",
+  validateStack: (args, report) => {
+    const buckets = args.resources.filter((r) => r.type === T.s3Bucket || r.type === T.s3BucketV2);
+    if (buckets.length === 0) return;
+    const pab = args.resources.filter((r) => r.type === T.s3PublicAccessBlock);
+    const fullPab = pab.some((r) =>
+      ["blockPublicAcls", "blockPublicPolicy", "ignorePublicAcls", "restrictPublicBuckets"].every(
+        (k) => (r.props as Record<string, unknown>)[k] === true,
+      ),
+    );
+    if (!fullPab) {
+      report("S3 buckets need an aws.s3.BucketPublicAccessBlock with all four block/ignore/restrict flags true.");
+    }
+    if (!args.resources.some((r) => r.type === T.s3Sse)) {
+      report("S3 buckets need default encryption (aws.s3.BucketServerSideEncryptionConfigurationV2).");
+    }
+    const tlsOnly = args.resources.some((r) => {
+      if (r.type !== T.s3Policy) return false;
+      const doc = (r.props as Record<string, unknown>)["policy"];
+      const text = typeof doc === "string" ? doc : JSON.stringify(doc ?? "");
+      return text.includes("aws:SecureTransport") && /false/i.test(text) && /Deny/.test(text);
+    });
+    if (!tlsOnly) {
+      report("S3 buckets need a bucket policy that denies requests where aws:SecureTransport is false.");
+    }
+    for (const b of buckets) {
+      const acl = (b.props as Record<string, unknown>)["acl"];
+      if (acl === "public-read" || acl === "public-read-write") {
+        report(`S3 bucket "${b.name}" uses a public ACL.`);
+      }
+    }
+  },
+};
