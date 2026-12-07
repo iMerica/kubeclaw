@@ -1,3 +1,9 @@
+/**
+ * Cloud-agnostic size profiles (OVERVIEW section 7).
+ *
+ * PROVISIONAL: every number here (node counts, shapes, session estimates) is an estimate from the
+ * Phase 0.4 resource budget. They are calibrated against the scale harness in Phase 5.5.
+ */
 import type { NodePoolSpec, NodeTaint, SizeName } from "./types.js";
 
 /** Transient taint removed by the node-prep DaemonSet once proxy_arp is set (OVERVIEW section 7). */
