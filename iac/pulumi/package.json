@@ -1,0 +1,38 @@
+{
+  "name": "kubeclaw-cluster",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "bin/index.js",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "policy:test": "vitest run --dir policy --passWithNoTests",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run policy:test"
+  },
+  "dependencies": {
+    "@pulumi/aws": "7.55.0",
+    "@pulumi/awsx": "3.15.0",
+    "@pulumi/gcp": "10.6.0",
+    "@pulumi/kubernetes": "4.35.1",
+    "@pulumi/policy": "1.21.0",
+    "@pulumi/pulumi": "3.279.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.11",
+    "eslint": "10.16.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}
