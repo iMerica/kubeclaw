@@ -134,9 +134,10 @@ jobs:
           kind create cluster --name kubeclaw-ci --image "${KIND_NODE_IMAGE}" --wait 120s
           kubectl cluster-info
 
-      - name: Apply OpenClaw CRD
+      - name: Prepare workload CRDs and example namespace
         run: |
-          kubectl apply -f config/crd/bases/kubeclaw.ai_openclaws.yaml
+          kubectl create namespace kubeclaw
+          kubectl apply -f config/crd/bases
           kubectl wait --for=condition=Established --timeout=60s crd/openclaws.kubeclaw.ai
 
       - name: Run controller and kind CRD conformance tests

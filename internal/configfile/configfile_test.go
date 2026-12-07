@@ -21,8 +21,8 @@ func examplesDir(t *testing.T) string {
 }
 
 func TestCanonicalExamplesLoadRoundTripAndSingleLineDiff(t *testing.T) {
-	localPath := filepath.Join(examplesDir(t), "openclaw.local.yaml")
-	prodPath := filepath.Join(examplesDir(t), "openclaw.production.yaml")
+	localPath := filepath.Join(examplesDir(t), "kubeclaw.local.yaml")
+	prodPath := filepath.Join(examplesDir(t), "kubeclaw.production.yaml")
 
 	localRaw, err := os.ReadFile(localPath)
 	if err != nil {
@@ -49,8 +49,8 @@ func TestCanonicalExamplesLoadRoundTripAndSingleLineDiff(t *testing.T) {
 		"runsc",
 	}
 	for name, content := range map[string]string{
-		"openclaw.local.yaml":      string(localRaw),
-		"openclaw.production.yaml": string(prodRaw),
+		"kubeclaw.local.yaml":      string(localRaw),
+		"kubeclaw.production.yaml": string(prodRaw),
 	} {
 		lower := strings.ToLower(content)
 		for _, term := range forbidden {
@@ -130,8 +130,8 @@ func TestCanonicalExamplesLoadRoundTripAndSingleLineDiff(t *testing.T) {
 }
 
 func TestWithTargetPromotionWithoutPolicyRewrite(t *testing.T) {
-	localPath := filepath.Join(examplesDir(t), "openclaw.local.yaml")
-	prodPath := filepath.Join(examplesDir(t), "openclaw.production.yaml")
+	localPath := filepath.Join(examplesDir(t), "kubeclaw.local.yaml")
+	prodPath := filepath.Join(examplesDir(t), "kubeclaw.production.yaml")
 
 	localOC, err := LoadFile(localPath)
 	if err != nil {
@@ -568,7 +568,7 @@ func TestHelpersEdgeCases(t *testing.T) {
 		t.Fatal("expected error for WithTarget(nil, ...)")
 	}
 
-	localOC, err := LoadFile(filepath.Join(examplesDir(t), "openclaw.local.yaml"))
+	localOC, err := LoadFile(filepath.Join(examplesDir(t), "kubeclaw.local.yaml"))
 	if err != nil {
 		t.Fatalf("load local example: %v", err)
 	}

@@ -6,8 +6,13 @@ spec:
   runtime:
     target: local
   model:
-    provider: anthropic
-    model: claude-sonnet
+    provider: openai
+    model: gpt-5.4-mini
+    gateway:
+      # UNSAFE: local runs have no model gateway, so model calls go straight to the
+      # provider with no model policy (allowed models, rate limits). Audited. The key
+      # stays mediated: OpenClaw only sees a placeholder.
+      unsafeAllowDirectEgress: true
   isolation:
     level: sandboxed
   persistence:
@@ -17,28 +22,19 @@ spec:
   network:
     default: deny
     allow:
-      - host: api.github.com
-        port: 443
-        protocol: https
-      - host: '*.slack.com'
+      - host: api.openai.com
         port: 443
         protocol: https
   credentials:
-    anthropic:
+    openai:
       source:
         secretRef:
-          name: anthropic-api-key
+          name: openai
           key: api-key
-      expose: gateway
-    github:
-      source:
-        secretRef:
-          name: github-token
-          key: token
       expose: mediated
-      env: GITHUB_TOKEN
+      env: KUBECLAW_MODEL_GATEWAY_TOKEN
       hosts:
-        - api.github.com
+        - api.openai.com
       inject:
         location: header
         header: Authorization
@@ -47,7 +43,3 @@ spec:
     shell: true
     browser: true
     git: true
-  scale:
-    minReady: 1
-    maxSessions: 100
-    idleSuspend: false

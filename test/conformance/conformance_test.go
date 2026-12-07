@@ -78,12 +78,12 @@ func TestCanonicalExamples_EndToEndThroughSharedPipelineAndFakeBackend(t *testin
 	}{
 		{
 			name:       "LocalCanonicalExample",
-			relPath:    filepath.Join("examples", "openclaw.local.yaml"),
+			relPath:    filepath.Join("examples", "kubeclaw.local.yaml"),
 			wantTarget: intent.TargetLocal,
 		},
 		{
 			name:       "ProductionCanonicalExample",
-			relPath:    filepath.Join("examples", "openclaw.production.yaml"),
+			relPath:    filepath.Join("examples", "kubeclaw.production.yaml"),
 			wantTarget: intent.TargetKubernetes,
 		},
 	}

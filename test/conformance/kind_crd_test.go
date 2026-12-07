@@ -21,8 +21,8 @@ func TestKindCRDValidation_OpenClaw(t *testing.T) {
 	}
 
 	root := repoRoot(t)
-	crdPath := filepath.Join(root, "config", "crd", "bases", "kubeclaw.ai_openclaws.yaml")
-	prodExample := filepath.Join(root, "examples", "openclaw.production.yaml")
+	crdPath := filepath.Join(root, "config", "crd", "bases")
+	prodExample := filepath.Join(root, "examples", "kubeclaw.production.yaml")
 
 	runKubectl := func(stdin string, args ...string) (string, error) {
 		cmd := exec.Command("kubectl", args...)
@@ -40,7 +40,7 @@ func TestKindCRDValidation_OpenClaw(t *testing.T) {
 		if out, err := runKubectl("", "apply", "-f", crdPath); err != nil {
 			t.Fatalf("kubectl apply CRD failed: %v\n%s", err, out)
 		}
-		if out, err := runKubectl("", "wait", "--for=condition=Established", "--timeout=60s", "crd/openclaws.kubeclaw.ai"); err != nil {
+		if out, err := runKubectl("", "wait", "--for=condition=Established", "--timeout=60s", "crd/openclaws.kubeclaw.ai", "crd/kubeclawworkloads.kubeclaw.ai"); err != nil {
 			t.Fatalf("CRD not established: %v\n%s", err, out)
 		}
 	})

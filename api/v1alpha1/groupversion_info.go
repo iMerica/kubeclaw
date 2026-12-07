@@ -13,6 +13,7 @@ const (
 	Version = "v1alpha1"
 	// OpenClawKind is the Kind name for the OpenClaw resource.
 	OpenClawKind = "OpenClaw"
+	WorkloadKind = "KubeClawWorkload"
 	// OpenClawPlural is the plural resource name for OpenClaw.
 	OpenClawPlural = "openclaws"
 )
@@ -46,6 +47,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&OpenClaw{},
 		&OpenClawList{},
 	)
+	scheme.AddKnownTypeWithName(GroupVersion.WithKind(WorkloadKind), &OpenClaw{})
+	scheme.AddKnownTypeWithName(GroupVersion.WithKind(WorkloadKind+"List"), &OpenClawList{})
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil
 }

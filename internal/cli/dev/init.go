@@ -14,8 +14,9 @@ const ModelKeyEnv = "KUBECLAW_SECRET_OPENAI_API_KEY"
 // starterConfig is the --init config: local, default deny, one allowed host (the model
 // provider), the model key mediated. Local runs have no model gateway, so it opts in to the
 // audited unsafe direct route.
-const starterConfig = `apiVersion: kubeclaw.ai/v1alpha1
-kind: OpenClaw
+const starterConfig = `# KubeClaw runs one OpenClaw workload with the policy below.
+apiVersion: kubeclaw.ai/v1alpha1
+kind: KubeClawWorkload
 metadata:
   name: personal
 spec:

@@ -98,8 +98,8 @@ func runFullPipeline(ctx context.Context, rawYAML string, b backend.Backend, opt
 func TestNT12_PositivePortableSpecsPassEndToEnd(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("canonical examples/openclaw.local.yaml passes local baseline", func(t *testing.T) {
-		path := filepath.Join("..", "..", "..", "examples", "openclaw.local.yaml")
+	t.Run("canonical examples/kubeclaw.local.yaml passes local baseline", func(t *testing.T) {
+		path := filepath.Join("..", "..", "..", "examples", "kubeclaw.local.yaml")
 		oc, err := configfile.LoadFile(path)
 		if err != nil {
 			t.Fatalf("LoadFile(%s) failed: %v", path, err)
@@ -118,8 +118,8 @@ func TestNT12_PositivePortableSpecsPassEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("canonical examples/openclaw.production.yaml passes kubernetes baseline", func(t *testing.T) {
-		path := filepath.Join("..", "..", "..", "examples", "openclaw.production.yaml")
+	t.Run("canonical examples/kubeclaw.production.yaml passes kubernetes baseline", func(t *testing.T) {
+		path := filepath.Join("..", "..", "..", "examples", "kubeclaw.production.yaml")
 		oc, err := configfile.LoadFile(path)
 		if err != nil {
 			t.Fatalf("LoadFile(%s) failed: %v", path, err)

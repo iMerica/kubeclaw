@@ -22,7 +22,7 @@ The <a href="https://openclaw.ai">OpenClaw</a> platform contract: Docker Sandbox
 
 ---
 
-KubeClaw gives you one declarative manifest (`kubeclaw.ai/v1alpha1`, `kind: OpenClaw`) and one CLI to run OpenClaw with default-deny egress, mediated credentials, and sandbox isolation from your laptop to Kubernetes.
+KubeClaw gives you one declarative manifest (`kubeclaw.ai/v1alpha1`, `kind: KubeClawWorkload`) and one CLI to run OpenClaw with default-deny egress, mediated credentials, and sandbox isolation from your laptop to Kubernetes.
 
 - **Local:** runs inside a Docker Sandbox (`sbx`) microVM.
 - **Production:** runs on Kubernetes via Agent Substrate and gVisor (`runsc`), with Agentgateway for model routing.
@@ -54,11 +54,13 @@ kubeclaw deploy
 
 ## The Stable Contract
 
-Start from [`examples/openclaw.local.yaml`](examples/openclaw.local.yaml):
+The CLI looks for `kubeclaw.yaml` first and falls back to `openclaw.yaml`. Use `-f` to select a specific file. Existing `kind: OpenClaw` manifests are supported.
+
+Start from [`examples/kubeclaw.local.yaml`](examples/kubeclaw.local.yaml):
 
 ```yaml
 apiVersion: kubeclaw.ai/v1alpha1
-kind: OpenClaw
+kind: KubeClawWorkload
 metadata:
   name: personal
 spec:
@@ -112,7 +114,7 @@ spec:
     idleSuspend: false
 ```
 
-To target Kubernetes ([`examples/openclaw.production.yaml`](examples/openclaw.production.yaml)), change one field:
+To target Kubernetes ([`examples/kubeclaw.production.yaml`](examples/kubeclaw.production.yaml)), change one field:
 
 ```yaml
 spec:

@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -21,8 +22,8 @@ import (
 )
 
 const (
-	defaultResyncPeriod    = 30 * time.Second
-	watchReconnectBackoff  = 500 * time.Millisecond
+	defaultResyncPeriod   = 30 * time.Second
+	watchReconnectBackoff = 500 * time.Millisecond
 )
 
 // DynamicStore implements Store and Watcher for OpenClaw resources using
@@ -32,6 +33,8 @@ type DynamicStore struct {
 	namespace string
 	resync    time.Duration
 	synced    atomic.Bool
+	resource  schema.GroupVersionResource
+	peer      *DynamicStore
 }
 
 // NewDynamicStore creates a DynamicStore backed by the provided dynamic client.
@@ -43,11 +46,14 @@ func NewDynamicStore(client dynamic.Interface, namespace string, resync time.Dur
 	if resync <= 0 {
 		resync = defaultResyncPeriod
 	}
-	return &DynamicStore{
+	store := &DynamicStore{
+		resource:  OpenClawGVR,
 		client:    client,
 		namespace: namespace,
 		resync:    resync,
-	}, nil
+	}
+	store.peer = &DynamicStore{client: client, namespace: namespace, resync: resync, resource: v1alpha1.GroupVersion.WithResource("kubeclawworkloads")}
+	return store, nil
 }
 
 // NewDynamicStoreFromConfig builds a DynamicStore from a Kubernetes REST config.
@@ -65,6 +71,19 @@ func NewDynamicStoreFromConfig(cfg *rest.Config, namespace string, resync time.D
 // Get fetches an OpenClaw resource by namespace and name.
 func (s *DynamicStore) Get(ctx context.Context, namespace, name string) (*v1alpha1.OpenClaw, error) {
 	u, err := s.resourceClient(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	other, otherErr := s.peer.resourceClient(namespace).Get(ctx, name, metav1.GetOptions{})
+	if otherErr != nil && !apierrors.IsNotFound(otherErr) {
+		return nil, otherErr
+	}
+	if err == nil && otherErr == nil {
+		return nil, fmt.Errorf("conflicting OpenClaw and KubeClawWorkload resources at %s/%s", namespace, name)
+	}
+	if otherErr == nil {
+		return fromUnstructured(other)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +96,7 @@ func (s *DynamicStore) Update(ctx context.Context, oc *v1alpha1.OpenClaw) (*v1al
 	if err != nil {
 		return nil, err
 	}
-	updated, err := s.resourceClient(oc.Namespace).Update(ctx, u, metav1.UpdateOptions{})
+	updated, err := s.forObject(oc).resourceClient(oc.Namespace).Update(ctx, u, metav1.UpdateOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +109,7 @@ func (s *DynamicStore) UpdateStatus(ctx context.Context, oc *v1alpha1.OpenClaw) 
 	if err != nil {
 		return nil, err
 	}
-	updated, err := s.resourceClient(oc.Namespace).UpdateStatus(ctx, u, metav1.UpdateOptions{})
+	updated, err := s.forObject(oc).resourceClient(oc.Namespace).UpdateStatus(ctx, u, metav1.UpdateOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -99,11 +118,31 @@ func (s *DynamicStore) UpdateStatus(ctx context.Context, oc *v1alpha1.OpenClaw) 
 
 // HasSynced reports whether the initial OpenClaw list has completed.
 func (s *DynamicStore) HasSynced() bool {
-	return s.synced.Load()
+	return s.synced.Load() && s.peer.synced.Load()
 }
 
 // Start runs a list-and-watch loop for OpenClaw resources until ctx is cancelled.
 func (s *DynamicStore) Start(ctx context.Context, onEvent func(WatchEvent)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error, 2)
+	for _, store := range []*DynamicStore{s, s.peer} {
+		go func(store *DynamicStore) { results <- store.watchResource(ctx, onEvent) }(store)
+	}
+	err := <-results
+	cancel()
+	<-results
+	return err
+}
+
+func (s *DynamicStore) forObject(oc *v1alpha1.OpenClaw) *DynamicStore {
+	if oc.Kind == v1alpha1.WorkloadKind {
+		return s.peer
+	}
+	return s
+}
+
+func (s *DynamicStore) watchResource(ctx context.Context, onEvent func(WatchEvent)) error {
 	resourceVersion, err := s.listAndEmit(ctx, WatchAdded, onEvent)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -249,9 +288,9 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 
 func (s *DynamicStore) resourceClient(namespace string) dynamic.ResourceInterface {
 	if namespace != "" {
-		return s.client.Resource(OpenClawGVR).Namespace(namespace)
+		return s.client.Resource(s.resource).Namespace(namespace)
 	}
-	return s.client.Resource(OpenClawGVR)
+	return s.client.Resource(s.resource)
 }
 
 func fromUnstructured(u *unstructured.Unstructured) (*v1alpha1.OpenClaw, error) {
@@ -313,7 +352,7 @@ func (r *KubeEventRecorder) Event(oc *v1alpha1.OpenClaw, eventType, reason, mess
 		},
 		InvolvedObject: corev1.ObjectReference{
 			APIVersion: v1alpha1.GroupVersion.String(),
-			Kind:       v1alpha1.OpenClawKind,
+			Kind:       oc.Kind,
 			Name:       oc.Name,
 			Namespace:  oc.Namespace,
 			UID:        oc.UID,

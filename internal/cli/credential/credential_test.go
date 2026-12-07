@@ -20,7 +20,7 @@ const canary = "sk-CANARY-7f3a9c-do-not-print"
 
 func fixture(t *testing.T, mutate func(string) string) string {
 	t.Helper()
-	b, err := os.ReadFile("../../../examples/openclaw.local.yaml")
+	b, err := os.ReadFile("../../../examples/kubeclaw.local.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

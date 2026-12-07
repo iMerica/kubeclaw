@@ -45,7 +45,7 @@ deployed OpenClaw is not delivered to your machine yet.`
 	FlagPort       = "Local port for the tunnel"
 	FlagConnWait   = "Stay open until Ctrl-C (false: check health, then exit)"
 	FlagFileUsage  = "Path to the KubeClaw config file"
-	DefaultCfgFile = "openclaw.yaml"
+	DefaultCfgFile = "kubeclaw.yaml"
 
 	StepConnecting = "Connecting to the deployed OpenClaw Gateway..."
 	ConnectCtrlC   = "Ctrl-C to disconnect."

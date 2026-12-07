@@ -20,7 +20,7 @@ import (
 	"github.com/iMerica/kubeclaw/internal/intent"
 )
 
-const example = "../../../examples/openclaw.local.yaml"
+const example = "../../../examples/kubeclaw.local.yaml"
 
 type fakeLocal struct {
 	ready  bool

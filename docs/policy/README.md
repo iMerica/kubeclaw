@@ -1,14 +1,14 @@
 # Policy Cookbook
 
-KubeClaw policies are declared in `kubeclaw.ai/v1alpha1` (`kind: OpenClaw`) and managed with the `kubeclaw` CLI. The same manifest works for `target: local` and `target: kubernetes`.
+KubeClaw policies are declared in `kubeclaw.ai/v1alpha1` (`kind: KubeClawWorkload`) and managed with the `kubeclaw` CLI. The same manifest works for `target: local` and `target: kubernetes`.
 
 ## Same Config, Local to Production
 
-Local ([`examples/openclaw.local.yaml`](../../examples/openclaw.local.yaml)):
+Local ([`examples/kubeclaw.local.yaml`](../../examples/kubeclaw.local.yaml)):
 
 ```yaml
 apiVersion: kubeclaw.ai/v1alpha1
-kind: OpenClaw
+kind: KubeClawWorkload
 metadata:
   name: personal
 spec:
@@ -50,7 +50,7 @@ spec:
         prefix: 'Bearer '
 ```
 
-Production ([`examples/openclaw.production.yaml`](../../examples/openclaw.production.yaml)) changes only placement:
+Production ([`examples/kubeclaw.production.yaml`](../../examples/kubeclaw.production.yaml)) changes only placement:
 
 ```yaml
 spec:

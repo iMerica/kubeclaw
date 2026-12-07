@@ -1,7 +1,8 @@
 apiVersion: kubeclaw.ai/v1alpha1
-kind: OpenClaw
+kind: KubeClawWorkload
 metadata:
   name: personal
+  namespace: kubeclaw
 spec:
   runtime:
     target: kubernetes

@@ -21,22 +21,22 @@ import (
 )
 
 type structDef struct {
-	Name        string
-	Doc         string
-	Markers     []string
-	Fields      []fieldDef
-	IsRoot      bool
-	PrintCols   []printColumn
+	Name      string
+	Doc       string
+	Markers   []string
+	Fields    []fieldDef
+	IsRoot    bool
+	PrintCols []printColumn
 }
 
 type fieldDef struct {
-	GoName   string
-	JSONName string
-	Inline   bool
+	GoName    string
+	JSONName  string
+	Inline    bool
 	OmitEmpty bool
-	TypeExpr ast.Expr
-	Doc      string
-	Markers  []string
+	TypeExpr  ast.Expr
+	Doc       string
+	Markers   []string
 }
 
 type aliasDef struct {
@@ -54,7 +54,7 @@ type printColumn struct {
 
 func main() {
 	apiDir := "."
-	crdOut := filepath.Join("..", "..", "config", "crd", "bases", "kubeclaw.ai_openclaws.yaml")
+	crdDir := filepath.Join("..", "..", "config", "crd", "bases")
 	deepcopyOut := "zz_generated.deepcopy.go"
 
 	structs, aliases, err := parsePackage(apiDir)
@@ -73,18 +73,21 @@ func main() {
 		os.Exit(1)
 	}
 
-	crdBytes, err := generateCRD(structs, aliases)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "crdgen: crd generation failed: %v\n", err)
-		os.Exit(1)
-	}
-	if err := os.MkdirAll(filepath.Dir(crdOut), 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "crdgen: mkdir %s: %v\n", filepath.Dir(crdOut), err)
-		os.Exit(1)
-	}
-	if err := os.WriteFile(crdOut, crdBytes, 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "crdgen: write %s: %v\n", crdOut, err)
-		os.Exit(1)
+	for _, resource := range []struct{ kind, plural, short string }{{"OpenClaw", "openclaws", "oc"}, {"KubeClawWorkload", "kubeclawworkloads", "kcw"}} {
+		crdOut := filepath.Join(crdDir, "kubeclaw.ai_"+resource.plural+".yaml")
+		crdBytes, err := generateCRD(structs, aliases, resource.kind, resource.plural, resource.short)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "crdgen: crd generation failed: %v\n", err)
+			os.Exit(1)
+		}
+		if err := os.MkdirAll(filepath.Dir(crdOut), 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "crdgen: mkdir %s: %v\n", filepath.Dir(crdOut), err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(crdOut, crdBytes, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "crdgen: write %s: %v\n", crdOut, err)
+			os.Exit(1)
+		}
 	}
 }
 
@@ -425,7 +428,7 @@ func writeFieldDeepCopy(buf *bytes.Buffer, fl fieldDef, structs map[string]*stru
 	}
 }
 
-func generateCRD(structs map[string]*structDef, aliases map[string]*aliasDef) ([]byte, error) {
+func generateCRD(structs map[string]*structDef, aliases map[string]*aliasDef, kind, plural, short string) ([]byte, error) {
 	oc, ok := structs["OpenClaw"]
 	if !ok {
 		return nil, fmt.Errorf("OpenClaw struct not found")
@@ -438,17 +441,17 @@ func generateCRD(structs map[string]*structDef, aliases map[string]*aliasDef) ([
 		"apiVersion": "apiextensions.k8s.io/v1",
 		"kind":       "CustomResourceDefinition",
 		"metadata": map[string]any{
-			"name": "openclaws.kubeclaw.ai",
+			"name": plural + ".kubeclaw.ai",
 		},
 		"spec": map[string]any{
 			"group": "kubeclaw.ai",
 			"names": map[string]any{
 				"categories": []string{"kubeclaw"},
-				"kind":       "OpenClaw",
-				"listKind":   "OpenClawList",
-				"plural":     "openclaws",
-				"shortNames": []string{"oc"},
-				"singular":   "openclaw",
+				"kind":       kind,
+				"listKind":   kind + "List",
+				"plural":     plural,
+				"shortNames": []string{short},
+				"singular":   strings.ToLower(kind),
 			},
 			"scope": "Namespaced",
 			"versions": []map[string]any{

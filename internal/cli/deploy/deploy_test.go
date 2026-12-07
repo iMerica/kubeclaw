@@ -77,7 +77,7 @@ func (f *fakeCluster) mutated() bool {
 }
 
 // localExample is the config kubeclaw dev uses (target: local). Deploy changes placement only.
-const localExample = "../../../examples/openclaw.local.yaml"
+const localExample = "../../../examples/kubeclaw.local.yaml"
 
 func opts(t *testing.T, f *fakeCluster, file string) Options {
 	t.Helper()

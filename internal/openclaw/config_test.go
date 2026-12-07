@@ -370,8 +370,8 @@ func TestRenderZeroSecrets(t *testing.T) {
 
 func TestRoundTripExamplesAndCompiledPlan(t *testing.T) {
 	examples := []string{
-		filepath.Join("..", "..", "examples", "openclaw.local.yaml"),
-		filepath.Join("..", "..", "examples", "openclaw.production.yaml"),
+		filepath.Join("..", "..", "examples", "kubeclaw.local.yaml"),
+		filepath.Join("..", "..", "examples", "kubeclaw.production.yaml"),
 	}
 
 	c := compiler.NewCompiler()

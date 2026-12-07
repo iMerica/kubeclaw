@@ -43,7 +43,7 @@ func StartDevSession(
 		return DevSessionStatus{
 			FailingLayer: "oce-control-plane",
 			Error:        err.Error(),
-			Remediation:  "fix invalid namespace or agent name in openclaw.yaml",
+			Remediation:  "fix invalid namespace or agent name in kubeclaw.yaml",
 		}, err
 	}
 

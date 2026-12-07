@@ -9,7 +9,7 @@ const (
 	RootLong  = `KubeClaw runs OpenClaw in an isolated sandbox with default-deny egress,
 mediated credentials and governed model access.
 
-One config file (openclaw.yaml) describes what OpenClaw may do. Run it on
+One config file (kubeclaw.yaml) describes what OpenClaw may do. Run it on
 your machine with "kubeclaw dev", then ship the same file to Kubernetes with
 "kubeclaw deploy". Only the runtime target changes.
 
@@ -28,7 +28,7 @@ Get started:
 
 	FlagFile    = "Path to the KubeClaw config file"
 	FlagDryRun  = "Show what would change without changing anything"
-	DefaultFile = "openclaw.yaml"
+	DefaultFile = "kubeclaw.yaml"
 
 	DevUse   = "dev"
 	DevShort = "Run OpenClaw locally in an isolated sandbox"

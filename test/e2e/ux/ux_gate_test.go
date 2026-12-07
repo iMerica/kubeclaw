@@ -82,15 +82,32 @@ func TestCleanStateLocalConfigAndCLIUX(t *testing.T) {
 		}
 	}
 
-	// 3. First-time init from clean state writes openclaw.yaml.
+	// 3. First-time init from clean state writes kubeclaw.yaml.
 	out, errb, rc := runCLI(t, bin, dir, home, "dev", "--init")
 	if rc != 0 {
 		t.Fatalf("dev --init rc=%d\nout: %s\nerr: %s", rc, out, errb)
 	}
 	assertNoBackendNouns(t, "dev --init", out+errb)
-	cfgPath := filepath.Join(dir, "openclaw.yaml")
+	cfgPath := filepath.Join(dir, "kubeclaw.yaml")
 	if _, err := os.Stat(cfgPath); err != nil {
-		t.Fatalf("openclaw.yaml not created: %v", err)
+		t.Fatalf("kubeclaw.yaml not created: %v", err)
+	}
+
+	legacyPath := filepath.Join(dir, "openclaw.yaml")
+	if err := os.Rename(cfgPath, legacyPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runCLI(t, bin, dir, home, "policy", "show"); code != 0 {
+		t.Fatalf("legacy fallback: %s", stderr)
+	}
+	if _, _, code := runCLI(t, bin, dir, home, "policy", "show", "-f", "kubeclaw.yaml"); code == 0 {
+		t.Fatal("explicit missing file fell back to legacy file")
+	}
+	if err := os.Rename(legacyPath, cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, []byte("invalid legacy file"), 0600); err != nil {
+		t.Fatal(err)
 	}
 
 	// 4. Policy show, allow, policy check, deny, model set all work on the generated config.
@@ -179,7 +196,7 @@ func TestSameConfigPromotesLocalToProductionWithoutPolicyRewrite(t *testing.T) {
 	if _, errb, rc := runCLI(t, bin, dir, home, "dev", "--init"); rc != 0 {
 		t.Fatalf("dev --init rc=%d: %s", rc, errb)
 	}
-	cfgPath := filepath.Join(dir, "openclaw.yaml")
+	cfgPath := filepath.Join(dir, "kubeclaw.yaml")
 
 	// Verify the config is valid and portable via promotion.Compare.
 	oc, err := configfile.LoadFile(cfgPath)

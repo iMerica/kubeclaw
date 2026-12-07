@@ -127,8 +127,8 @@ func Validate(oc *v1alpha1.OpenClaw) error {
 	if oc.APIVersion != expectedAPIVersion {
 		return fmt.Errorf("invalid apiVersion %q: expected %q", oc.APIVersion, expectedAPIVersion)
 	}
-	if oc.Kind != v1alpha1.OpenClawKind {
-		return fmt.Errorf("invalid kind %q: expected %q", oc.Kind, v1alpha1.OpenClawKind)
+	if oc.Kind != v1alpha1.OpenClawKind && oc.Kind != v1alpha1.WorkloadKind {
+		return fmt.Errorf("invalid kind %q: expected %q", oc.Kind, v1alpha1.WorkloadKind)
 	}
 
 	if err := v1alpha1.ValidateRuntimeSpec(oc.Spec.Runtime, oc.Spec.Isolation, oc.Spec.Scale); err != nil {
@@ -271,7 +271,7 @@ func fromOpenClaw(oc *v1alpha1.OpenClaw) openClawDocument {
 	}
 	kind := oc.Kind
 	if kind == "" {
-		kind = v1alpha1.OpenClawKind
+		kind = v1alpha1.WorkloadKind
 	}
 
 	doc := openClawDocument{

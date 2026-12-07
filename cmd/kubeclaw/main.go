@@ -22,6 +22,13 @@ var rootCmd = &cobra.Command{
 	Short: clicopy.RootShort,
 	Long:  tui.RenderLogo() + "\n" + clicopy.RootLong,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		if file := cmd.Flags().Lookup("file"); file != nil && !file.Changed && file.DefValue == clicopy.DefaultFile {
+			if _, err := os.Lstat(clicopy.DefaultFile); os.IsNotExist(err) {
+				if _, err := os.Lstat("openclaw.yaml"); err == nil {
+					_ = file.Value.Set("openclaw.yaml")
+				}
+			}
+		}
 		if verbose {
 			fmt.Fprintf(os.Stderr, "%s kubeclaw %s (%s)\n",
 				tui.Muted.Render("debug:"),

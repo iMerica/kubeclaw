@@ -9,7 +9,7 @@ import "fmt"
 // the commands.
 
 const (
-	DefaultFile = "openclaw.yaml"
+	DefaultFile = "kubeclaw.yaml"
 
 	AllowUse   = "allow <host>"
 	AllowShort = "Allow outbound traffic to a host"
