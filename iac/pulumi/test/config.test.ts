@@ -19,7 +19,9 @@ describe("parseStackConfig", () => {
     expect(() => parseStackConfig({ ...ok, k8sVersion: "1.33" })).toThrow(/>= 1\.34/);
   });
   it("requires the cloud block", () => {
-    expect(() => parseStackConfig({ cloud: "aws", size: "small", region: "us-east-1" })).toThrow(/aws\.accountId/);
+    expect(() => parseStackConfig({ cloud: "aws", size: "small", region: "us-east-1" })).toThrow(
+      /aws\.accountId/,
+    );
   });
   it("rejects spot outside large", () => {
     expect(() => parseStackConfig({ ...ok, workerSpot: true })).toThrow(/workerSpot/);

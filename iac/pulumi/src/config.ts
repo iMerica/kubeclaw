@@ -29,22 +29,43 @@ export const stackConfigSchema = z
     region: z.string().min(1, "region is required"),
     zones: z.array(z.string().min(1)).optional(),
     k8sVersion: k8sVersion.default("1.37"),
-    poolOverrides: z.object({ system: poolOverride.optional(), workers: poolOverride.optional() }).strict().optional(),
+    poolOverrides: z
+      .object({ system: poolOverride.optional(), workers: poolOverride.optional() })
+      .strict()
+      .optional(),
     workerSpot: z.boolean().default(false),
     tags: z.record(z.string(), z.string()).default({}),
-    gcp: z.object({ project: z.string().min(1, "gcp.project is required") }).strict().optional(),
-    aws: z.object({ accountId: z.string().regex(/^\d{12}$/, "aws.accountId must be 12 digits") }).strict().optional(),
+    gcp: z
+      .object({ project: z.string().min(1, "gcp.project is required") })
+      .strict()
+      .optional(),
+    aws: z
+      .object({ accountId: z.string().regex(/^\d{12}$/, "aws.accountId must be 12 digits") })
+      .strict()
+      .optional(),
   })
   .strict()
   .superRefine((c, ctx) => {
     if (c.cloud === "gcp" && !c.gcp) {
-      ctx.addIssue({ code: "custom", path: ["gcp"], message: "gcp.project is required when cloud=gcp" });
+      ctx.addIssue({
+        code: "custom",
+        path: ["gcp"],
+        message: "gcp.project is required when cloud=gcp",
+      });
     }
     if (c.cloud === "aws" && !c.aws) {
-      ctx.addIssue({ code: "custom", path: ["aws"], message: "aws.accountId is required when cloud=aws" });
+      ctx.addIssue({
+        code: "custom",
+        path: ["aws"],
+        message: "aws.accountId is required when cloud=aws",
+      });
     }
     if (c.workerSpot && c.size !== "large") {
-      ctx.addIssue({ code: "custom", path: ["workerSpot"], message: "workerSpot is only offered for size=large" });
+      ctx.addIssue({
+        code: "custom",
+        path: ["workerSpot"],
+        message: "workerSpot is only offered for size=large",
+      });
     }
   });
 
@@ -56,6 +77,8 @@ export type { CloudId, SizeName };
 export function parseStackConfig(raw: unknown): StackConfig {
   const r = stackConfigSchema.safeParse(raw);
   if (r.success) return r.data;
-  const lines = r.error.issues.map((i) => `  - ${i.path.length ? i.path.join(".") : "(root)"}: ${i.message}`);
+  const lines = r.error.issues.map(
+    (i) => `  - ${i.path.length ? i.path.join(".") : "(root)"}: ${i.message}`,
+  );
   throw new Error(`Invalid kubeclaw stack config:\n${lines.join("\n")}`);
 }

@@ -85,7 +85,12 @@ export interface ClusterHandoff {
     prefix: string;
     pathStyle: true;
     encryption: { mode: "SSE-S3" | "SSE-KMS"; kmsKeyId?: string };
-    credentialsSecretRef: { namespace: string; name: string; accessKeyKey: string; secretKeyKey: string };
+    credentialsSecretRef: {
+      namespace: string;
+      name: string;
+      accessKeyKey: string;
+      secretKeyKey: string;
+    };
     caBundleRef: { namespace: string; name: string; key: string; kind: "ConfigMap" };
     retentionDays: number;
   };
