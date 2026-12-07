@@ -3,6 +3,8 @@ import { eksEnforcingCni, gkeEnforcingCni } from "./enforcing-cni.js";
 import { eksNoFargate } from "./eks-no-fargate.js";
 import { gkeStandardOnly } from "./gke-standard-only.js";
 import { k8sVersionFloor } from "./k8s-version-floor.js";
+import { noKubeclawComponents } from "./no-kubeclaw-components.js";
+import { workerPoolTaints } from "./worker-pool-taints.js";
 import { workloadIdentity } from "./workload-identity.js";
 
 export const policies: Policies = [
@@ -12,4 +14,6 @@ export const policies: Policies = [
   gkeEnforcingCni,
   eksEnforcingCni,
   workloadIdentity,
+  workerPoolTaints,
+  noKubeclawComponents,
 ];
