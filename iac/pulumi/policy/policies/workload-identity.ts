@@ -12,7 +12,9 @@ export const workloadIdentity: ResourceValidationPolicy = {
   validateResource: ofType(T.gkeCluster, (cluster, _args, report) => {
     const pool = asRecord(cluster["workloadIdentityConfig"])?.["workloadPool"];
     if (typeof pool !== "string" || pool === "") {
-      report("GKE cluster must set workloadIdentityConfig.workloadPool (Workload Identity Federation).");
+      report(
+        "GKE cluster must set workloadIdentityConfig.workloadPool (Workload Identity Federation).",
+      );
     }
   }),
 };

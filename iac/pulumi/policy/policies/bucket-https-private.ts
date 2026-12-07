@@ -7,7 +7,8 @@ import { T, asRecord, ofType } from "./util.js";
  */
 export const gcsBucketPrivate: ResourceValidationPolicy = {
   name: "bucket-private-gcs",
-  description: "GCS buckets need uniform bucket-level access, enforced public access prevention, and no public IAM members.",
+  description:
+    "GCS buckets need uniform bucket-level access, enforced public access prevention, and no public IAM members.",
   enforcementLevel: "mandatory",
   validateResource: [
     ofType(T.gcsBucket, (b, args, report) => {
@@ -19,7 +20,9 @@ export const gcsBucketPrivate: ResourceValidationPolicy = {
       }
       const enc = asRecord(b["encryption"]);
       if (enc !== undefined && !enc["defaultKmsKeyName"]) {
-        report(`GCS bucket "${args.name}" sets encryption without defaultKmsKeyName (omit it for Google-managed encryption).`);
+        report(
+          `GCS bucket "${args.name}" sets encryption without defaultKmsKeyName (omit it for Google-managed encryption).`,
+        );
       }
     }),
     ofType(T.gcsBucketIamMember, (m, args, report) => {
@@ -38,7 +41,8 @@ export const gcsBucketPrivate: ResourceValidationPolicy = {
 
 export const s3BucketPrivate: StackValidationPolicy = {
   name: "bucket-private-s3",
-  description: "S3 buckets need a full public access block, default encryption, and a TLS-only bucket policy.",
+  description:
+    "S3 buckets need a full public access block, default encryption, and a TLS-only bucket policy.",
   enforcementLevel: "mandatory",
   validateStack: (args, report) => {
     const buckets = args.resources.filter((r) => r.type === T.s3Bucket || r.type === T.s3BucketV2);
@@ -50,10 +54,14 @@ export const s3BucketPrivate: StackValidationPolicy = {
       ),
     );
     if (!fullPab) {
-      report("S3 buckets need an aws.s3.BucketPublicAccessBlock with all four block/ignore/restrict flags true.");
+      report(
+        "S3 buckets need an aws.s3.BucketPublicAccessBlock with all four block/ignore/restrict flags true.",
+      );
     }
     if (!args.resources.some((r) => r.type === T.s3Sse)) {
-      report("S3 buckets need default encryption (aws.s3.BucketServerSideEncryptionConfigurationV2).");
+      report(
+        "S3 buckets need default encryption (aws.s3.BucketServerSideEncryptionConfigurationV2).",
+      );
     }
     const tlsOnly = args.resources.some((r) => {
       if (r.type !== T.s3Policy) return false;
@@ -62,7 +70,9 @@ export const s3BucketPrivate: StackValidationPolicy = {
       return text.includes("aws:SecureTransport") && /false/i.test(text) && /Deny/.test(text);
     });
     if (!tlsOnly) {
-      report("S3 buckets need a bucket policy that denies requests where aws:SecureTransport is false.");
+      report(
+        "S3 buckets need a bucket policy that denies requests where aws:SecureTransport is false.",
+      );
     }
     for (const b of buckets) {
       const acl = (b.props as Record<string, unknown>)["acl"];

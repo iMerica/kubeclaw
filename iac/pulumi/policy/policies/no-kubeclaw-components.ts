@@ -17,7 +17,13 @@ const FORBIDDEN_NAME =
   /(^|-)(oce|otel|opentelemetry|openclaw|kubeclaw|agentgateway|atelet|ateworker)(-|$)|(^|-)agent-(substrate|gateway)(-|$)|(^|-)ate-system(-|$)/;
 
 function normalize(v: unknown): string {
-  return typeof v === "string" ? v.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join("-") : "";
+  return typeof v === "string"
+    ? v
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean)
+        .join("-")
+    : "";
 }
 
 function forbidden(v: unknown): boolean {
@@ -37,7 +43,8 @@ function hasManagedKey(o: unknown, depth = 0): string | undefined {
 
 export const noKubeclawComponents: ResourceValidationPolicy = {
   name: "no-kubeclaw-components",
-  description: "The IaC must not install KubeClaw-owned components or enable cloud-managed Agent Substrate / Agent Gateway.",
+  description:
+    "The IaC must not install KubeClaw-owned components or enable cloud-managed Agent Substrate / Agent Gateway.",
   enforcementLevel: "mandatory",
   validateResource: (args, report) => {
     const props = args.props as Props;
@@ -55,13 +62,17 @@ export const noKubeclawComponents: ResourceValidationPolicy = {
       ];
       const bad = candidates.find(forbidden);
       if (bad !== undefined) {
-        report(`Kubernetes resource "${args.name}" (${args.type}) references KubeClaw-owned component "${String(bad)}". The kubeclaw CLI installs these, not the IaC.`);
+        report(
+          `Kubernetes resource "${args.name}" (${args.type}) references KubeClaw-owned component "${String(bad)}". The kubeclaw CLI installs these, not the IaC.`,
+        );
       }
     }
     if (args.type.startsWith("gcp:container/")) {
       const key = hasManagedKey(props);
       if (key) {
-        report(`GKE resource "${args.name}" sets "${key}": cloud-managed Agent Substrate / Agent Gateway add-ons are not allowed (KubeClaw pins its own versions).`);
+        report(
+          `GKE resource "${args.name}" sets "${key}": cloud-managed Agent Substrate / Agent Gateway add-ons are not allowed (KubeClaw pins its own versions).`,
+        );
       }
     }
   },

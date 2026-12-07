@@ -19,7 +19,8 @@ export const T = {
   s3Bucket: "aws:s3/bucket:Bucket",
   s3BucketV2: "aws:s3/bucketV2:BucketV2",
   s3PublicAccessBlock: "aws:s3/bucketPublicAccessBlock:BucketPublicAccessBlock",
-  s3Sse: "aws:s3/bucketServerSideEncryptionConfigurationV2:BucketServerSideEncryptionConfigurationV2",
+  s3Sse:
+    "aws:s3/bucketServerSideEncryptionConfigurationV2:BucketServerSideEncryptionConfigurationV2",
   s3Policy: "aws:s3/bucketPolicy:BucketPolicy",
 } as const;
 

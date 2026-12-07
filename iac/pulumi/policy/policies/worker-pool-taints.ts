@@ -30,7 +30,9 @@ function check(name: string, taints: unknown, labels: unknown, report: (m: strin
   for (const t of list) {
     if (t === startup) continue;
     if (norm(t.effect) === "noschedule" || norm(t.effect) === "noexecute") {
-      report(`Node pool "${name}" has persistent taint ${String(t.key)}: no persistent taints in v1 (nothing in KubeClaw tolerates them).`);
+      report(
+        `Node pool "${name}" has persistent taint ${String(t.key)}: no persistent taints in v1 (nothing in KubeClaw tolerates them).`,
+      );
     }
   }
   const pool = asRecord(labels)?.[POOL_LABEL];
@@ -41,7 +43,8 @@ function check(name: string, taints: unknown, labels: unknown, report: (m: strin
 
 export const workerPoolTaints: ResourceValidationPolicy = {
   name: "worker-pool-taints",
-  description: "Node pools carry the transient node-prep startup taint and a kubeclaw.ai/pool label, and no persistent taints.",
+  description:
+    "Node pools carry the transient node-prep startup taint and a kubeclaw.ai/pool label, and no persistent taints.",
   enforcementLevel: "mandatory",
   validateResource: [
     ofType(T.gkeNodePool, (p: Props, args, report) => {
