@@ -1,6 +1,7 @@
 import * as pulumi from "@pulumi/pulumi";
 import { gcpMachineType } from "./machines.js";
 import { GkeCluster, type GkeClusterArgs } from "./cluster.js";
+import { GkeNodePools, type GkeNodePoolsArgs } from "./nodepools.js";
 import { GcpNetwork, type GcpNetworkArgs } from "./network.js";
 import type { CloudProvider, ClusterSpec } from "../../types.js";
 
@@ -9,9 +10,10 @@ export interface GcpProviderOptions {
   project?: string;
   network?: Omit<GcpNetworkArgs, "region" | "project" | "tags">;
   cluster?: Pick<GkeClusterArgs, "deletionProtection" | "maintenanceStartTime">;
+  nodePools?: Pick<GkeNodePoolsArgs, "imageType" | "bootDiskType">;
 }
 
-/** Network + GKE control plane (Phases 3.1 and 3.2). Node pools, object store and kubeconfig follow in 3.3 to 3.5. */
+/** Network + GKE control plane (Phases 3.1 and 3.2). Node pools: provisionGkeNodePools (3.3). Object store and kubeconfig follow in 3.4 and 3.5. */
 export function provisionGkeControlPlane(
   spec: ClusterSpec,
   options: GcpProviderOptions = {},
@@ -35,6 +37,19 @@ export function provisionGkeControlPlane(
   return { network, gke };
 }
 
+export function provisionGkeNodePools(
+  spec: ClusterSpec,
+  gke: GkeCluster,
+  options: GcpProviderOptions = {},
+  opts?: pulumi.ComponentResourceOptions,
+): GkeNodePools {
+  return new GkeNodePools(
+    `${spec.stack}-pools`,
+    { ...options.nodePools, spec, gke, project: options.project },
+    opts,
+  );
+}
+
 export function createGcpProvider(options: GcpProviderOptions = {}): CloudProvider {
   return {
     id: "gcp",
@@ -42,8 +57,9 @@ export function createGcpProvider(options: GcpProviderOptions = {}): CloudProvid
       return gcpMachineType(pool.vcpu, pool.memoryGiB);
     },
     provision(spec, opts) {
-      provisionGkeControlPlane(spec, options, opts);
-      // Node pools (3.3), object store (3.4), kubeconfig + baseline (3.5) are not wired yet.
+      const { gke } = provisionGkeControlPlane(spec, options, opts);
+      provisionGkeNodePools(spec, gke, options, opts);
+      // Object store (3.4), kubeconfig + baseline (3.5) are not wired yet.
       throw new Error("GCP provider: node pools, object store and kubeconfig land in 3.3 to 3.5");
     },
   };
