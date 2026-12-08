@@ -10,6 +10,14 @@ export const BETA_CERT_APIS_LABEL = "kubeclaw-beta-cert-apis";
  * a policy cannot observe, so it requires the explicit acknowledgement label on the cluster.
  * EKS below 1.37 is denied. The GKE Extended channel is unsupported by Agent Substrate.
  */
+function safeGet<T>(f: () => T): T | undefined {
+  try {
+    return f();
+  } catch {
+    return undefined;
+  }
+}
+
 export const k8sVersionFloor: StackValidationPolicy = {
   name: "k8s-version-floor",
   description:
@@ -30,7 +38,8 @@ export const k8sVersionFloor: StackValidationPolicy = {
       const acked = labels?.[BETA_CERT_APIS_LABEL] === "enabled";
       for (const [field, v] of [
         ["minMasterVersion", p["minMasterVersion"]],
-        ["nodeVersion", p["nodeVersion"]],
+        // Computed (unknown at preview) when not set as an input: reading it throws, so skip it then.
+        ["nodeVersion", safeGet(() => p["nodeVersion"])],
       ] as const) {
         const mv = parseMinor(v);
         if (!mv) continue;

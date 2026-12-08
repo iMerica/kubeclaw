@@ -40,9 +40,22 @@ function forbidden(v: unknown): boolean {
   return FORBIDDEN_NAMESPACES.includes(v) || FORBIDDEN_NAME.test(normalize(v));
 }
 
+/** Object.entries that skips values unknown at preview (reading them throws in the analyzer). */
+function safeEntries(o: Props): [string, unknown][] {
+  const out: [string, unknown][] = [];
+  for (const k of Object.keys(o)) {
+    try {
+      out.push([k, o[k]]);
+    } catch {
+      // unknown at preview
+    }
+  }
+  return out;
+}
+
 function hasManagedKey(o: unknown, depth = 0): string | undefined {
   if (depth > 6 || o === null || typeof o !== "object") return undefined;
-  for (const [k, v] of Object.entries(o as Props)) {
+  for (const [k, v] of safeEntries(o as Props)) {
     if (/substrate|agent_?gateway/i.test(k)) return k;
     const hit = hasManagedKey(v, depth + 1);
     if (hit) return hit;

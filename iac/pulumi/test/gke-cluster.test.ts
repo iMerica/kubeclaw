@@ -63,7 +63,7 @@ describe("GKE cluster (small, 1.37)", () => {
   it("targets 1.37 on Rapid with no beta APIs", async () => {
     const { inputs } = await build("s3", {});
     expect(inputs.minMasterVersion).toBe("1.37");
-    expect(inputs.nodeVersion).toBe("1.37");
+    expect(inputs.nodeVersion).toBeUndefined(); // invalid with removeDefaultNodePool
     expect(inputs.releaseChannel).toEqual({ channel: "RAPID" });
     expect("enableK8sBetaApis" in inputs).toBe(false);
     expect(inputs.resourceLabels[BETA_CERT_APIS_LABEL]).toBeUndefined();

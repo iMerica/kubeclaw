@@ -21,14 +21,14 @@ function norm(effect: unknown): string {
 
 function check(name: string, taints: unknown, labels: unknown, report: (m: string) => void): void {
   const list = (Array.isArray(taints) ? taints : []) as Taint[];
-  const startup = list.find(
-    (t) => t.key === STARTUP_KEY && t.value === "pending" && norm(t.effect) === "noschedule",
-  );
-  if (!startup) {
+  // Compare by value, never by identity: the Pulumi analyzer hands out a fresh proxy per access.
+  const isStartup = (t: Taint) =>
+    t.key === STARTUP_KEY && t.value === "pending" && norm(t.effect) === "noschedule";
+  if (!list.some(isStartup)) {
     report(`Node pool "${name}" must carry the startup taint ${STARTUP_KEY}=pending:NoSchedule.`);
   }
   for (const t of list) {
-    if (t === startup) continue;
+    if (isStartup(t)) continue;
     if (norm(t.effect) === "noschedule" || norm(t.effect) === "noexecute") {
       report(
         `Node pool "${name}" has persistent taint ${String(t.key)}: no persistent taints in v1 (nothing in KubeClaw tolerates them).`,

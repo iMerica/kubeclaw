@@ -47,3 +47,9 @@ Mock `call` returns its inputs and `newResource` returns `<name>-id`, so IDs are
 
 - Unit level (no credentials): `policy/testing.ts` and the `*.test.ts` files under `policy/` run each policy against synthetic resources via `npm run policy:test`.
 - `pulumi preview --policy-pack policy` against a real program needs a backend and provider plugins. Locally, use `PULUMI_BACKEND_URL=file://$PWD/.state` with `PULUMI_CONFIG_PASSPHRASE=""`, but cloud providers still try to configure credentials, so prefer the unit level. In CI, run the preview with a preview-only (read) identity: GCP `roles/viewer` via Workload Identity Federation, AWS a read-only role via OIDC. Never run `pulumi up` there.
+
+## Offline preview with the policy pack
+
+`npm run preview:offline -- <small|medium|large>` builds the program and policy pack, then runs `pulumi preview`
+for the matching `Pulumi.gcp-<size>.yaml.example` against a temp file backend with passphrase secrets and a fake
+GCP token. No cloud calls, no `up`. Expect "43 to create" and no policy diagnostics.

@@ -15,6 +15,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "policy:test": "vitest run policy/",
+    "preview:offline": "bash scripts/preview-offline.sh",
     "check": "npm run typecheck && npm run lint && npm run test && npm run policy:test"
   },
   "dependencies": {

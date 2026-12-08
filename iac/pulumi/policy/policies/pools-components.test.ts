@@ -108,3 +108,19 @@ describe("no-kubeclaw-components", () => {
     ).toEqual([]);
   });
 });
+
+describe("worker-pool-taints under the real analyzer", () => {
+  it("does not flag the startup taint when each access yields a fresh object", () => {
+    const taint = () => ({ key: "kubeclaw.ai/node-prep", value: "pending", effect: "NO_SCHEDULE" });
+    const taints = new Proxy([taint()], {
+      get: (t, k) => (k === "0" ? taint() : Reflect.get(t, k)),
+    });
+    const out = runResourcePolicy(workerPoolTaints, [
+      {
+        type: "gcp:container/nodePool:NodePool",
+        props: { nodeConfig: { taints, labels: { "kubeclaw.ai/pool": "system" } } },
+      },
+    ]);
+    expect(out).toEqual([]);
+  });
+});
