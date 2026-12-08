@@ -55,11 +55,14 @@ Use this for any change that recreates the cluster. You build the new cluster ne
    ```
 
    The new stack gets its own bucket and credentials (`kubeclaw-<stack>-snapshots` on AWS with an account suffix, `<project>-<stack>-snapshots` on GCS), so the old data is not visible to it.
-2. **Install KubeClaw on the new cluster** with the `kubeclaw` CLI, using the new kubeconfig and context from `handoff.sh`:
+2. **Install KubeClaw on the new cluster** with the `kubeclaw` CLI, using the kubeconfig and context from `handoff.sh`:
 
    ```sh
-   kubeclaw deploy --kubeconfig ~/.kubeclaw/clusters/<new-stack>.kubeconfig --context <new-context> --dry-run -f workload.yaml
+   export KUBECONFIG=~/.kubeclaw/clusters/<new-stack>.kubeconfig
+   kubeclaw deploy --context <new-context> --dry-run -f workload.yaml
    ```
+
+   The `kubeclaw` CLI has no `--kubeconfig` flag; it uses `KUBECONFIG` and `--context`.
 
    Agent Substrate must be installed first and `kubeclaw deploy` has open upstream gaps U1 and U2 (see `iac/README.md`). Do not proceed past a failed dry run.
 3. **Move the data.** There is **no `kubeclaw snapshot` or `kubeclaw restore` command** in the current CLI (checked against `kubeclaw --help`), and the object-store client is not exercised live yet (ADR-016.5). So there is no supported KubeClaw-level export. What the IaC can support is copying the old bucket's objects to the new bucket with the cloud tools, using the old and new stack outputs for bucket names:
