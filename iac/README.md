@@ -47,7 +47,7 @@ GKE Autopilot and EKS Fargate are not supported (KubeClaw needs privileged pods)
 - `kubectl`, `jq` (required by `scripts/handoff.sh`). `yq` is optional (YAML output of the handoff file; JSON otherwise).
 - GCP: `gcloud` and `gke-gcloud-auth-plugin` (the generated kubeconfig uses it), plus application default credentials (`gcloud auth application-default login`).
 - AWS: AWS CLI and working credentials (profile, SSO or env vars). The generated kubeconfig calls `aws eks get-token`.
-- The `kubeclaw` CLI (see the repository root README).
+- The `kubeclaw` CLI (see the repository root README). Use a build from this repository: older releases may lack `deploy` and `uninstall`.
 - Quotas: enough regional vCPU quota for the size you pick (see COSTS.md assumptions and `sizes.ts` for node counts at max scale). GCP needs C3 CPUs, AWS needs On-Demand standard vCPUs for `m7i`. Request increases before `large`.
 - Permissions to create networks, clusters, IAM roles and buckets in the target project or account.
 
