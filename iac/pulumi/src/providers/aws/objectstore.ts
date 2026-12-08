@@ -5,8 +5,8 @@
  * - Credentials are static keys (HANDOFF-CONTRACT section 4: ambient IAM / Pod Identity is not available to the
  *   client, upstream ask U3), so a dedicated IAM user + access key; accessKey/secretKey are Pulumi secrets only.
  *   Key rotation is a follow-up (out of scope).
- * - The user gets a bucket-scoped inline policy only (bucket ARN + objects), no wildcard resources.
- * - Bucket name is globally unique in S3: override with `bucketName` if the default collides.
+ * - The user gets an inline policy scoped to the handoff prefix only (HANDOFF-CONTRACT section 5), no wildcard resources.
+ * - Bucket name is globally unique in S3: the default carries an account-id suffix; override with `bucketName` if it still collides.
  */
 import * as aws from "@pulumi/aws";
 import * as pulumi from "@pulumi/pulumi";
@@ -15,11 +15,23 @@ import type { ClusterSpec, ObjectStoreResult } from "../../types.js";
 /** Regional S3 endpoint (HTTPS, no path). Path-style addressing is used against it. */
 export const s3Endpoint = (region: string): string => `https://s3.${region}.amazonaws.com`;
 export const DEFAULT_NONCURRENT_RETENTION_DAYS = 30;
+/** Same default as baseline/handoff.ts. */
+export const DEFAULT_OBJECT_PREFIX = "kubeclaw/snapshots/";
+
+/** `kubeclaw-<stack>-snapshots[-<accountId>]`, truncated so the account suffix survives (63 char limit). */
+export function defaultBucketName(stack: string, accountId?: string): string {
+  const suffix = accountId ? `-${accountId}` : "";
+  return `kubeclaw-${stack}-snapshots`.slice(0, 63 - suffix.length) + suffix;
+}
 
 export interface S3ObjectStoreArgs {
   spec: ClusterSpec;
   /** Override the generated bucket name (S3 names are global). */
   bucketName?: string;
+  /** AWS account id: suffixed onto the default bucket name to avoid global collisions. */
+  accountId?: string;
+  /** Key prefix the IAM user is confined to (HANDOFF-CONTRACT section 5). Must match the handoff prefix. */
+  prefix?: string;
   /** Days to keep noncurrent object versions. Default 30. */
   noncurrentRetentionDays?: number;
   /** Opt-in: delete LIVE objects older than this many days (1 to 90). Unset by default (no live-object expiry). */
@@ -56,9 +68,12 @@ export class S3ObjectStore extends pulumi.ComponentResource {
     if (!Number.isInteger(noncurrentDays) || noncurrentDays < 1)
       throw new Error(`noncurrentRetentionDays must be a positive integer, got ${noncurrentDays}`);
 
-    const bucketName = (args.bucketName ?? `kubeclaw-${spec.stack}-snapshots`)
+    const bucketName = (args.bucketName ?? defaultBucketName(spec.stack, args.accountId))
       .toLowerCase()
       .slice(0, 63);
+    const prefix = args.prefix ?? DEFAULT_OBJECT_PREFIX;
+    if (!prefix.endsWith("/") || prefix.startsWith("/"))
+      throw new Error(`prefix must end with '/' and not start with '/', got '${prefix}'`);
     const child = { parent: this };
 
     this.bucket = new aws.s3.BucketV2(
@@ -162,7 +177,7 @@ export class S3ObjectStore extends pulumi.ComponentResource {
       { parent: this, dependsOn: [this.publicAccessBlock] },
     );
 
-    // Dedicated principal, least privilege: object actions on bucket/* and list/location on the bucket only.
+    // Dedicated principal, least privilege: object actions on bucket/<prefix>* and list (s3:prefix-conditioned) on the bucket only.
     this.user = new aws.iam.User(
       `${name}-user`,
       { name: `kubeclaw-${spec.stack}-objstore`.slice(0, 64), tags: spec.tags },
@@ -179,7 +194,14 @@ export class S3ObjectStore extends pulumi.ComponentResource {
             {
               Sid: "BucketList",
               Effect: "Allow",
-              Action: ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads"],
+              Action: ["s3:ListBucket", "s3:ListBucketMultipartUploads"],
+              Resource: [this.bucket.arn],
+              Condition: { StringLike: { "s3:prefix": [`${prefix}*`] } },
+            },
+            {
+              Sid: "BucketLocation",
+              Effect: "Allow",
+              Action: ["s3:GetBucketLocation"],
               Resource: [this.bucket.arn],
             },
             {
@@ -192,7 +214,7 @@ export class S3ObjectStore extends pulumi.ComponentResource {
                 "s3:AbortMultipartUpload",
                 "s3:ListMultipartUploadParts",
               ],
-              Resource: [pulumi.interpolate`${this.bucket.arn}/*`],
+              Resource: [pulumi.interpolate`${this.bucket.arn}/${prefix}*`],
             },
             ...(args.kmsKeyArn
               ? [

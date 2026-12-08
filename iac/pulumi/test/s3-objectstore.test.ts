@@ -155,18 +155,35 @@ describe("S3 object store", () => {
     expect(runStackPolicy(s3BucketPrivate, mine)).toEqual([]);
   });
 
-  it("IAM is limited to the bucket and its objects", async () => {
+  it("default bucket name carries the account id suffix, truncated to 63 chars", async () => {
+    await build("s3-n", { accountId: "123456789012" });
+    expect(inputs(T.bucket, "s3-n")["bucket"]).toBe("kubeclaw-s3-n-snapshots-123456789012");
+    const long = mod.defaultBucketName("x".repeat(80), "123456789012");
+    expect(long).toHaveLength(63);
+    expect(long.endsWith("-123456789012")).toBe(true);
+  });
+
+  it("IAM is scoped to the handoff prefix", async () => {
     await build("s3-i");
     const doc = parse(inputs(T.userPolicy, "s3-i")["policy"]);
     const arn = "arn:aws:s3:::kubeclaw-s3-i-snapshots";
     const resourcesAll = doc.Statement.flatMap((s: Inputs) => s["Resource"] as string[]);
-    expect(resourcesAll.sort()).toEqual([arn, `${arn}/*`].sort());
+    expect(resourcesAll.sort()).toEqual([arn, arn, `${arn}/kubeclaw/snapshots/*`].sort());
+    const list = doc.Statement.find((s: Inputs) => s["Sid"] === "BucketList");
+    expect(list["Condition"]).toEqual({ StringLike: { "s3:prefix": ["kubeclaw/snapshots/*"] } });
+    expect(list["Action"]).not.toContain("s3:GetBucketLocation");
     const actions = doc.Statement.flatMap((s: Inputs) => s["Action"] as string[]);
     expect(actions.every((a: string) => a.startsWith("s3:") && !a.includes("*"))).toBe(true);
     expect(doc.Statement.every((s: Inputs) => s["Effect"] === "Allow")).toBe(true);
     expect(findResources(resources, T.user).some((r) => r.name.startsWith("s3-i-objstore-"))).toBe(
       true,
     );
+  });
+
+  it("rejects a prefix that is not a clean folder", async () => {
+    expect(() =>
+      mod.provisionS3ObjectStore(buildClusterSpec("s3-bad", cfg), { prefix: "/x" }),
+    ).toThrow(/prefix/);
   });
 
   it("endpoint, path-style and region", async () => {
