@@ -10,8 +10,10 @@
  */
 import * as aws from "@pulumi/aws";
 import * as pulumi from "@pulumi/pulumi";
-import type { ClusterSpec } from "../../types.js";
+import type { ClusterSpec, ObjectStoreResult } from "../../types.js";
 
+/** Regional S3 endpoint (HTTPS, no path). Path-style addressing is used against it. */
+export const s3Endpoint = (region: string): string => `https://s3.${region}.amazonaws.com`;
 export const DEFAULT_NONCURRENT_RETENTION_DAYS = 30;
 
 export interface S3ObjectStoreArgs {
@@ -39,6 +41,7 @@ export class S3ObjectStore extends pulumi.ComponentResource {
   public readonly user: aws.iam.User;
   public readonly userPolicy: aws.iam.UserPolicy;
   public readonly accessKey: aws.iam.AccessKey;
+  public readonly result: ObjectStoreResult;
 
   constructor(name: string, args: S3ObjectStoreArgs, opts?: pulumi.ComponentResourceOptions) {
     super("kubeclaw:aws:S3ObjectStore", name, {}, opts);
@@ -208,5 +211,29 @@ export class S3ObjectStore extends pulumi.ComponentResource {
     );
 
     this.accessKey = new aws.iam.AccessKey(`${name}-key`, { user: this.user.name }, child);
+
+    // Secret carrier: both keys stay secret in state and in stack outputs.
+    const credentials = pulumi.secret(
+      pulumi
+        .all([this.accessKey.id, this.accessKey.secret])
+        .apply(([accessKey, secretKey]): Record<string, string> => ({ accessKey, secretKey })),
+    );
+
+    this.result = {
+      endpoint: pulumi.output(s3Endpoint(spec.region)),
+      bucket: this.bucket.bucket,
+      region: pulumi.output(spec.region),
+      pathStyle: true,
+      credentials,
+    };
+    this.registerOutputs({ bucket: this.bucket.bucket });
   }
+}
+
+export function provisionS3ObjectStore(
+  spec: ClusterSpec,
+  options: Omit<S3ObjectStoreArgs, "spec"> = {},
+  opts?: pulumi.ComponentResourceOptions,
+): S3ObjectStore {
+  return new S3ObjectStore(`${spec.stack}-objstore`, { ...options, spec }, opts);
 }
