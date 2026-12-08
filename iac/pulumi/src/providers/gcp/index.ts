@@ -1,10 +1,14 @@
+import * as gcp from "@pulumi/gcp";
+import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
+import { clusterLocation } from "./cluster.js";
+import { gkeContextName, gkeKubeconfig } from "./kubeconfig.js";
 import { gcpMachineType } from "./machines.js";
 import { GkeCluster, type GkeClusterArgs } from "./cluster.js";
 import { GkeNodePools, type GkeNodePoolsArgs } from "./nodepools.js";
 import { GcsObjectStore, type GcsObjectStoreArgs } from "./objectstore.js";
 import { GcpNetwork, type GcpNetworkArgs } from "./network.js";
-import type { CloudProvider, ClusterSpec } from "../../types.js";
+import type { CloudProvider, ClusterResult, ClusterSpec } from "../../types.js";
 
 export interface GcpProviderOptions {
   /** GCP project; defaults to the provider's `gcp:project` config. */
@@ -14,6 +18,12 @@ export interface GcpProviderOptions {
   nodePools?: Pick<GkeNodePoolsArgs, "imageType" | "bootDiskType">;
   objectStore?: Omit<GcsObjectStoreArgs, "spec" | "project">;
 }
+
+/** GKE default CSI StorageClass (PD CSI). MATRIX-0.3 R6. */
+export const GKE_DEFAULT_STORAGE_CLASS = "standard-rwo";
+export const GKE_STORAGE_PROVISIONER = "pd.csi.storage.gke.io";
+/** Legacy in-tree default class on GKE that must be demoted so exactly one default remains. */
+export const GKE_DEMOTE_DEFAULTS = ["standard"];
 
 /** Network + GKE control plane (Phases 3.1 and 3.2). Node pools: provisionGkeNodePools (3.3). Object store and kubeconfig follow in 3.4 and 3.5. */
 export function provisionGkeControlPlane(
@@ -70,12 +80,34 @@ export function createGcpProvider(options: GcpProviderOptions = {}): CloudProvid
     machineType(pool) {
       return gcpMachineType(pool.vcpu, pool.memoryGiB);
     },
-    provision(spec, opts) {
+    provision(spec, opts): ClusterResult {
+      const project = options.project ?? gcp.config.project;
+      if (!project)
+        throw new Error("GCP project is required (gcp.project or the gcp:project config)");
       const { gke } = provisionGkeControlPlane(spec, options, opts);
-      provisionGkeNodePools(spec, gke, options, opts);
-      provisionGcsObjectStore(spec, options, opts);
-      // Kubeconfig + baseline (3.5) are not wired yet.
-      throw new Error("GCP provider: kubeconfig and baseline land in 3.5");
+      const pools = provisionGkeNodePools(spec, gke, options, opts);
+      const store = provisionGcsObjectStore(spec, options, opts);
+      const { location } = clusterLocation(spec);
+      const context = gkeContextName(project, location, spec.stack);
+      const kubeconfig = gkeKubeconfig({
+        context,
+        endpoint: gke.cluster.endpoint,
+        caCertificate: gke.cluster.masterAuth.clusterCaCertificate,
+      });
+      // The provider depends on the node pools, so baseline resources wait for nodes.
+      const k8sProvider = new k8s.Provider(
+        `${spec.stack}-gke`,
+        { kubeconfig, context },
+        { ...opts, dependsOn: [pools] },
+      );
+      return {
+        clusterName: gke.cluster.name,
+        kubeconfig,
+        k8sProvider,
+        cni: "dataplane-v2",
+        defaultStorageClass: GKE_DEFAULT_STORAGE_CLASS,
+        objectStore: store.result,
+      };
     },
   };
 }
