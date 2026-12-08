@@ -4,6 +4,8 @@ Day-1 and day-2 workflows use the `kubeclaw` CLI against the stable `OpenClaw` c
 
 ## Day-1: Preflight and Deploy
 
+Need a cluster first? See [Cluster IaC](../../iac/README.md) for GKE and EKS provisioning (alpha, not yet validated on a live cloud).
+
 1. **Run preflight checks** before deploying to verify sandbox, certificate, and networking capabilities:
 
    ```bash
