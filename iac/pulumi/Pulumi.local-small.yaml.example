@@ -1,0 +1,12 @@
+# Test-only: validates the cluster baseline on an existing kind cluster (no cloud, no cost).
+# Create the cluster with iac/scripts/kind-up.sh, then copy this to Pulumi.local-small.yaml.
+config:
+  kubeclaw:cluster:
+    cloud: local
+    size: small
+    region: local
+    k8sVersion: "1.37"
+    local:
+      kubeconfig: /ABSOLUTE/PATH/TO/.kubeclaw/kind/kubeclaw-iac-local.kubeconfig
+      context: kind-kubeclaw-iac-local
+      clusterName: kubeclaw-iac-local

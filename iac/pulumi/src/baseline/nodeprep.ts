@@ -99,7 +99,7 @@ export class NodePrep extends KubeclawComponent {
       },
       child,
     );
-    new k8s.rbac.v1.ClusterRoleBinding(
+    const binding = new k8s.rbac.v1.ClusterRoleBinding(
       `${name}-binding`,
       {
         metadata: { name: NODE_PREP_NAME, labels },
@@ -155,7 +155,7 @@ export class NodePrep extends KubeclawComponent {
           },
         },
       },
-      nsOpts,
+      { ...nsOpts, dependsOn: [ns, sa, binding] },
     );
     this.registerOutputs({ daemonSet: this.daemonSet.metadata.name });
   }

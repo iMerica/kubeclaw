@@ -4,3 +4,5 @@ dist/
 *.kubeconfig
 .pulumi/
 coverage/
+Pulumi.*.yaml
+!Pulumi.yaml

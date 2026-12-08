@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "bin/index.js",
+  "main": "bin/src/index.js",
   "engines": {
     "node": ">=24"
   },

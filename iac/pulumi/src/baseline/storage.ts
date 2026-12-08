@@ -50,7 +50,16 @@ export class Storage extends KubeclawComponent {
         if (other === args.name) continue;
         new k8s.storage.v1.StorageClassPatch(
           `${name}-demote-${other}`,
-          { metadata: { name: other, annotations: { [DEFAULT_CLASS_ANNOTATION]: "false" } } },
+          {
+            metadata: {
+              name: other,
+              annotations: {
+                [DEFAULT_CLASS_ANNOTATION]: "false",
+                // Cloud-provided classes are owned by other field managers (kubectl, addons).
+                "pulumi.com/patchForce": "true",
+              },
+            },
+          },
           { ...child, dependsOn: [this.storageClass] },
         );
       }
