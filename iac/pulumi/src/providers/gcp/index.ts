@@ -7,6 +7,7 @@ import { gkeContextName, gkeKubeconfig } from "./kubeconfig.js";
 import { gcpMachineType } from "./machines.js";
 import { GkeCluster, type GkeClusterArgs } from "./cluster.js";
 import { GkeNodePools, type GkeNodePoolsArgs } from "./nodepools.js";
+import { GCS_CA_ROOTS_PEM } from "./ca-roots.js";
 import { GcsObjectStore, type GcsObjectStoreArgs } from "./objectstore.js";
 import { GcpNetwork, type GcpNetworkArgs } from "./network.js";
 import type { CloudProvider, ClusterResult, ClusterSpec } from "../../types.js";
@@ -90,8 +91,8 @@ export function gcpOptionsFromConfig(g: GcpConfig): GcpProviderOptions {
   };
 }
 
-export const GCS_CA_PLACEHOLDER =
-  "# TODO(3.6): PEM roots for storage.googleapis.com; set gcp.caBundlePem in stack config";
+/** Default CA bundle for storage.googleapis.com: Google Trust Services roots (see ca-roots.ts). */
+export const GCS_CA_DEFAULT = GCS_CA_ROOTS_PEM;
 
 export function createGcpProvider(options: GcpProviderOptions = {}): CloudProvider {
   return {

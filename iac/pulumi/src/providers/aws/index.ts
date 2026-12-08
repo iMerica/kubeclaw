@@ -7,6 +7,7 @@ import { eksContextName, eksKubeconfig } from "./kubeconfig.js";
 import { awsMachineType } from "./machines.js";
 import { AwsNetwork, type AwsNetworkArgs } from "./network.js";
 import { EksNodeGroups, type EksNodeGroupsArgs } from "./nodegroups.js";
+import { S3_CA_ROOTS_PEM } from "./ca-roots.js";
 import { S3ObjectStore, type S3ObjectStoreArgs } from "./objectstore.js";
 
 /** EBS CSI default StorageClass (gp3). MATRIX-0.3. */
@@ -15,8 +16,8 @@ export const EKS_STORAGE_PROVISIONER = "ebs.csi.aws.com";
 export const EKS_STORAGE_PARAMETERS = { type: "gp3", encrypted: "true" };
 /** EKS ships an in-tree `gp2` default class that must be demoted so exactly one default remains. */
 export const EKS_DEMOTE_DEFAULTS = ["gp2"];
-export const S3_CA_PLACEHOLDER =
-  "# TODO(4.6): PEM roots for s3.<region>.amazonaws.com; set aws.caBundlePem in stack config";
+/** Default CA bundle for s3.<region>.amazonaws.com: Amazon Trust Services roots (see ca-roots.ts). */
+export const S3_CA_DEFAULT = S3_CA_ROOTS_PEM;
 
 export interface AwsProviderOptions {
   accountId?: string;

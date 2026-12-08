@@ -8,12 +8,12 @@ import {
   EKS_DEMOTE_DEFAULTS,
   EKS_STORAGE_PARAMETERS,
   EKS_STORAGE_PROVISIONER,
-  S3_CA_PLACEHOLDER,
+  S3_CA_DEFAULT,
 } from "./providers/aws/index.js";
 import { eksContextName } from "./providers/aws/kubeconfig.js";
 import { clusterLocation } from "./providers/gcp/cluster.js";
 import {
-  GCS_CA_PLACEHOLDER,
+  GCS_CA_DEFAULT,
   GKE_DEMOTE_DEFAULTS,
   GKE_STORAGE_PROVISIONER,
 } from "./providers/gcp/index.js";
@@ -56,7 +56,7 @@ function baselineFor(): pulumi.Output<ClusterHandoff> | undefined {
         parameters: { type: "pd-balanced" },
         demoteDefaults: GKE_DEMOTE_DEFAULTS,
       },
-      caBundlePem: cfg.gcp.caBundlePem ?? GCS_CA_PLACEHOLDER,
+      caBundlePem: cfg.gcp.caBundlePem ?? GCS_CA_DEFAULT,
     }).handoff;
   }
   if (cfg.cloud === "aws" && cfg.aws) {
@@ -71,7 +71,7 @@ function baselineFor(): pulumi.Output<ClusterHandoff> | undefined {
         parameters: EKS_STORAGE_PARAMETERS,
         demoteDefaults: EKS_DEMOTE_DEFAULTS,
       },
-      caBundlePem: cfg.aws.caBundlePem ?? S3_CA_PLACEHOLDER,
+      caBundlePem: cfg.aws.caBundlePem ?? S3_CA_DEFAULT,
     }).handoff;
   }
   return undefined;

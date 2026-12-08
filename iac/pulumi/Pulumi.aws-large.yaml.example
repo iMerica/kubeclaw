@@ -43,5 +43,5 @@ config:
       # bucketName: PLACEHOLDER-unique-bucket-name
       # KMS key for bucket encryption.
       # kmsKeyArn: arn:aws:kms:us-east-1:000000000000:key/PLACEHOLDER
-      # PEM roots for s3.us-east-1.amazonaws.com (set before the 4.6 live run).
+      # Optional override; defaults to the Amazon Trust Services roots for the regional S3 endpoint.
       # caBundlePem: |

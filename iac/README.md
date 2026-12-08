@@ -11,7 +11,7 @@ This IaC is **offline-validated only**. Unit tests, the policy pack and offline 
   - **U1**: `kubeclaw deploy` cannot verify `net.ipv4.conf.all.proxy_arp` on non-kind clusters, so it exits 2 on a cloud cluster today.
   - **U2**: nothing installs Agent Substrate, and `kubeclaw deploy` exits 3 without `ate-system/ate-api-server`. There is no cluster-only preflight command.
   Until both land, a cloud cluster from this IaC cannot reach a green `kubeclaw deploy`. The readiness gate is the IaC-side verify in `scripts/handoff.sh`.
-- `aws.caBundlePem` and `gcp.caBundlePem` are placeholders in the examples. Set real PEM roots for the object-store endpoint before relying on snapshots.
+- `aws.caBundlePem` and `gcp.caBundlePem` default to the public root CAs for the object-store endpoint (Amazon Trust Services, Google Trust Services; see `ca-roots.ts` in each provider). Override only for a private endpoint or proxy.
 - Some EKS add-on version pins are unverified for Kubernetes 1.37 (`aws-ebs-csi-driver`, `eks-pod-identity-agent`). Override with `aws.addonVersions` if the first run rejects them.
 - Node counts and machine shapes per size are provisional until calibrated against the scale harness.
 - Prices in [COSTS.md](COSTS.md) are estimates, not quotes.
@@ -100,7 +100,7 @@ Edit `Pulumi.gcp-small.yaml` (it is gitignored). The stack name must match the e
 - `gcp:project` and `kubeclaw:cluster.gcp.project`: your GCP project id.
 - `kubeclaw:cluster.gcp.controlPlane.authorizedNetworks`: **required** for the default `public-authorized` mode. List your workstation or CI egress as `/32` CIDRs. `0.0.0.0/0` is rejected.
 - `kubeclaw:cluster.region` and `zones` (must match `gcp:region`).
-- `kubeclaw:cluster.gcp.caBundlePem`: real PEM roots for `storage.googleapis.com` before you depend on snapshots.
+- `kubeclaw:cluster.gcp.caBundlePem`: optional override. Defaults to the Google Trust Services roots GTS Root R1-R4 for `storage.googleapis.com`.
 
 Then:
 
@@ -125,7 +125,7 @@ Edit `Pulumi.aws-small.yaml` (gitignored). Stack names: `aws-small`, `aws-medium
 - `kubeclaw:cluster.aws.accountId`: your 12-digit account id.
 - `kubeclaw:cluster.aws.adminPrincipalArn`: **required**. The IAM user or role that becomes cluster-admin. The cluster creator is not made admin automatically.
 - `kubeclaw:cluster.aws.endpointAccessCidrs`: **required** while the public endpoint is on. Your workstation or CI egress as `/32` CIDRs. `0.0.0.0/0` is rejected. Alternatively set `endpointPublicAccess: false` for a private-only endpoint (you then need network access to the VPC).
-- `kubeclaw:cluster.aws.caBundlePem`: real PEM roots for the regional S3 endpoint.
+- `kubeclaw:cluster.aws.caBundlePem`: optional override. Defaults to Amazon Root CA 1-4 plus Starfield Services Root G2 for the regional S3 endpoint.
 - Optional: `aws.bucketName` if the default `kubeclaw-aws-<size>-snapshots-<accountId>` collides.
 
 Then:
@@ -209,7 +209,7 @@ Other common problems:
 | `kubectl` cannot authenticate | Missing `gke-gcloud-auth-plugin`, or the AWS identity is not `aws.adminPrincipalArn` | Install the plugin, or use the admin principal. |
 | `kubectl` times out | Your IP is not in the authorized CIDRs | Update the CIDR list and run `pulumi up`. |
 | EKS add-on version rejected | Unverified 1.37 add-on pin | `aws eks describe-addon-versions --kubernetes-version 1.37 --addon-name <name>`, then set `aws.addonVersions`. |
-| Object-store TLS errors later | Placeholder `caBundlePem` | Set real PEM roots and re-apply. |
+| Object-store TLS errors later | Custom `caBundlePem` override, or a proxy re-signing TLS | Remove the override to use the default public roots, or set the proxy's roots, and re-apply. |
 | `kubeclaw deploy` exits 3 | No Agent Substrate (`ate-api-server`) | Expected until U2 lands. |
 | `kubeclaw deploy` exits 2 on prep | Cannot verify node settings on non-kind clusters | Expected until U1 lands. |
 

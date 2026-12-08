@@ -37,5 +37,5 @@ config:
       # maxPodsPerNode: 110
       # Protect the cluster from deletion (default: on for medium and large, off for small).
       # deletionProtection: false
-      # PEM roots for storage.googleapis.com (set before the 3.6 live run).
+      # Optional override; defaults to the Google Trust Services roots for storage.googleapis.com.
       # caBundlePem: |
