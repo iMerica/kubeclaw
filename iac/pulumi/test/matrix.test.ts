@@ -76,6 +76,7 @@ function awsConfig(size: (typeof sizes)[number]) {
     aws: {
       accountId: "123456789012",
       adminPrincipalArn: "arn:aws:iam::123456789012:role/admin",
+      endpointAccessCidrs: ["203.0.113.7/32"],
     },
   };
 }

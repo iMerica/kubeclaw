@@ -20,6 +20,7 @@ const cfg = (extra: object = {}, cloud: "gcp" | "aws" = "gcp", size = "small") =
           aws: {
             accountId: "123456789012",
             adminPrincipalArn: "arn:aws:iam::123456789012:role/admin",
+            endpointAccessCidrs: ["203.0.113.7/32"],
           },
           zones: size === "small" ? ["us-east-1a"] : ["us-east-1a", "us-east-1b", "us-east-1c"],
         }),

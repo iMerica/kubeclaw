@@ -15,8 +15,9 @@ config:
       accountId: "000000000000"   # PLACEHOLDER: your 12-digit AWS account id
       # PLACEHOLDER: IAM user or role that becomes cluster-admin (the creator is not auto-admin).
       adminPrincipalArn: arn:aws:iam::000000000000:role/PLACEHOLDER-admin
-      # Optional. Restrict the public API endpoint to your workstation or CI egress.
-      # endpointAccessCidrs: [203.0.113.7/32]
+      # Required while the public endpoint is on. Your workstation or CI egress. 0.0.0.0/0 is rejected.
+      # (Or set endpointPublicAccess: false for a private-only endpoint, which needs no CIDRs.)
+      endpointAccessCidrs: [203.0.113.7/32]   # PLACEHOLDER
       # endpointPublicAccess: true
       # endpointPrivateAccess: true
       # logTypes: [api, audit, authenticator]

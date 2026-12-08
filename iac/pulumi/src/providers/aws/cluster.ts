@@ -78,7 +78,7 @@ export interface EksClusterArgs {
   endpointPublicAccess?: boolean;
   /** Default true: nodes reach the API privately even with the public endpoint on. */
   endpointPrivateAccess?: boolean;
-  /** CIDRs allowed on the public endpoint. Default 0.0.0.0/0 (IAM-authenticated). */
+  /** CIDRs allowed on the public endpoint. Required (non-empty, no 0.0.0.0/0) when the public endpoint is on. */
   publicAccessCidrs?: string[];
   /** Override pinned add-on versions. */
   addonVersions?: Partial<Record<AddonName, string>>;
@@ -129,6 +129,18 @@ export class EksCluster extends pulumi.ComponentResource {
       child,
     );
 
+    const publicOn = args.endpointPublicAccess ?? true;
+    if (publicOn) {
+      if (!args.publicAccessCidrs?.length) {
+        throw new Error(
+          "EKS public endpoint requires explicit publicAccessCidrs (or set endpointPublicAccess=false)",
+        );
+      }
+      if (args.publicAccessCidrs.includes("0.0.0.0/0")) {
+        throw new Error("publicAccessCidrs must not contain 0.0.0.0/0");
+      }
+    }
+
     this.cluster = new aws.eks.Cluster(
       name,
       {
@@ -144,9 +156,9 @@ export class EksCluster extends pulumi.ComponentResource {
         bootstrapSelfManagedAddons: false,
         vpcConfig: {
           subnetIds: network.privateSubnets.map((s) => s.id),
-          endpointPublicAccess: args.endpointPublicAccess ?? true,
+          endpointPublicAccess: publicOn,
           endpointPrivateAccess: args.endpointPrivateAccess ?? true,
-          publicAccessCidrs: args.publicAccessCidrs ?? ["0.0.0.0/0"],
+          publicAccessCidrs: publicOn ? args.publicAccessCidrs : undefined,
         },
         encryptionConfig: {
           provider: { keyArn: this.kmsKey.arn },

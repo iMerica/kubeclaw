@@ -82,7 +82,7 @@ export const awsSchema = z
     /** Public API endpoint on/off. Default on (IAM-authenticated). */
     endpointPublicAccess: z.boolean().optional(),
     endpointPrivateAccess: z.boolean().optional(),
-    /** CIDRs allowed on the public endpoint. Default 0.0.0.0/0 (still IAM-authenticated). */
+    /** CIDRs allowed on the public endpoint. Required (non-empty) while the public endpoint is on; 0.0.0.0/0 is rejected. */
     endpointAccessCidrs: z.array(cidr).optional(),
     logTypes: z
       .array(z.enum(["api", "audit", "authenticator", "controllerManager", "scheduler"]))
@@ -158,6 +158,26 @@ export const stackConfigSchema = z
           code: "custom",
           path: ["gcp", "controlPlane", "authorizedNetworks"],
           message: "authorizedNetworks must not contain 0.0.0.0/0",
+        });
+      }
+    }
+    if (c.cloud === "aws" && c.aws) {
+      const a = c.aws;
+      const cidrs = a.endpointAccessCidrs ?? [];
+      if ((a.endpointPublicAccess ?? true) && cidrs.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["aws", "endpointAccessCidrs"],
+          message:
+            "aws.endpointAccessCidrs needs at least one CIDR (e.g. your office or CI egress /32), " +
+            "or set aws.endpointPublicAccess to false (private-only endpoint). 0.0.0.0/0 is rejected.",
+        });
+      }
+      if (cidrs.includes("0.0.0.0/0")) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["aws", "endpointAccessCidrs"],
+          message: "aws.endpointAccessCidrs must not contain 0.0.0.0/0",
         });
       }
     }

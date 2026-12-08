@@ -50,6 +50,7 @@ async function build(over: Partial<StackConfig> = {}, extra: Inputs = {}) {
     spec,
     network: net,
     adminPrincipalArn: "arn:aws:iam::111111111111:role/admin",
+    publicAccessCidrs: ["203.0.113.7/32"],
   });
   const ng = new EksNodeGroups(`${stack}-ng`, { spec, eks, network: net, ...extra });
   await Promise.all(ng.groups.map((g) => new Promise((r) => g.id.apply(r))));

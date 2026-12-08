@@ -52,6 +52,7 @@ async function build(over: Partial<StackConfig> = {}, extra: Inputs = {}) {
     spec,
     network: net,
     adminPrincipalArn: "arn:aws:iam::111111111111:role/admin",
+    publicAccessCidrs: ["203.0.113.7/32"],
     ...extra,
   });
   await new Promise((r) => eks.cluster.id.apply(r));
@@ -95,6 +96,12 @@ describe("EKS cluster", () => {
     const { inputs } = await build({}, { endpointPublicAccess: false, logTypes: [] });
     expect(inputs.vpcConfig.endpointPublicAccess).toBe(false);
     expect(inputs.enabledClusterLogTypes).toEqual([]);
+  });
+  it("public endpoint requires explicit CIDRs and rejects 0.0.0.0/0", async () => {
+    await expect(build({}, { publicAccessCidrs: [] })).rejects.toThrow(/publicAccessCidrs/);
+    await expect(build({}, { publicAccessCidrs: ["0.0.0.0/0"] })).rejects.toThrow(/0\.0\.0\.0\/0/);
+    const { inputs } = await build({}, { publicAccessCidrs: ["203.0.113.7/32"] });
+    expect(inputs.vpcConfig.publicAccessCidrs).toEqual(["203.0.113.7/32"]);
   });
   it("deletion protection defaults on for medium only", async () => {
     expect((await build({ size: "small" })).inputs.deletionProtection).toBe(false);

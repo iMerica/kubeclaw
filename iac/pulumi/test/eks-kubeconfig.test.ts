@@ -76,6 +76,7 @@ describe("aws provider provision()", () => {
   const options = {
     accountId: "123456789012",
     adminPrincipalArn: "arn:aws:iam::123456789012:role/admin",
+    cluster: { publicAccessCidrs: ["203.0.113.7/32"] },
   };
 
   it("returns a full ClusterResult", async () => {

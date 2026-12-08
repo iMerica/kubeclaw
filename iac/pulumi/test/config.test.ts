@@ -36,7 +36,11 @@ describe("parseStackConfig", () => {
     size: "small",
     region: "us-east-1",
     zones: ["us-east-1a"],
-    aws: { accountId: "123456789012", adminPrincipalArn: "arn:aws:iam::123456789012:role/admin" },
+    aws: {
+      accountId: "123456789012",
+      adminPrincipalArn: "arn:aws:iam::123456789012:role/admin",
+      endpointAccessCidrs: ["203.0.113.7/32"],
+    },
   };
   it("accepts a complete aws block", () => {
     expect(parseStackConfig(awsOk).aws?.adminPrincipalArn).toContain("role/admin");
@@ -47,6 +51,24 @@ describe("parseStackConfig", () => {
     );
     expect(() => parseStackConfig({ ...awsOk, zones: undefined })).toThrow(/exactly 1/);
     expect(() => parseStackConfig({ ...awsOk, size: "medium" })).toThrow(/exactly 3/);
+  });
+  it("aws public endpoint needs explicit CIDRs and rejects 0.0.0.0/0", () => {
+    const a = awsOk.aws;
+    expect(() =>
+      parseStackConfig({ ...awsOk, aws: { ...a, endpointAccessCidrs: undefined } }),
+    ).toThrow(/endpointAccessCidrs/);
+    expect(() => parseStackConfig({ ...awsOk, aws: { ...a, endpointAccessCidrs: [] } })).toThrow(
+      /endpointAccessCidrs/,
+    );
+    expect(() =>
+      parseStackConfig({ ...awsOk, aws: { ...a, endpointAccessCidrs: ["0.0.0.0/0"] } }),
+    ).toThrow(/0\.0\.0\.0\/0/);
+    expect(
+      parseStackConfig({
+        ...awsOk,
+        aws: { ...a, endpointAccessCidrs: undefined, endpointPublicAccess: false },
+      }).aws?.endpointPublicAccess,
+    ).toBe(false);
   });
   it("rejects spot outside large", () => {
     expect(() => parseStackConfig({ ...ok, workerSpot: true })).toThrow(/workerSpot/);
