@@ -12,7 +12,6 @@ import type { ClusterSpec, ObjectStoreResult } from "../../types.js";
 
 export const GCS_S3_ENDPOINT = "https://storage.googleapis.com";
 export const DEFAULT_NONCURRENT_RETENTION_DAYS = 30;
-export const DEFAULT_RETENTION_DAYS = 7;
 
 export interface GcsObjectStoreArgs {
   spec: ClusterSpec;
@@ -21,9 +20,9 @@ export interface GcsObjectStoreArgs {
   bucketName?: string;
   /** Days to keep noncurrent object versions. Default 30. */
   noncurrentRetentionDays?: number;
-  /** Days to keep current objects (KubeClaw GC MaxRetention, 1 to 90). Default 7. */
+  /** Opt-in: delete LIVE objects older than this many days (1 to 90). Unset by default (no live-object expiry). */
   retentionDays?: number;
-  /** Allow `pulumi destroy` to delete a non-empty bucket. Default true (reference clusters). */
+  /** Allow `pulumi destroy` to delete a non-empty bucket. Default: true for size small, false for medium/large. */
   forceDestroy?: boolean;
 }
 
@@ -41,8 +40,11 @@ export class GcsObjectStore extends pulumi.ComponentResource {
     if (!project)
       throw new Error("GCP project is required (gcp.project or the gcp:project config)");
     const noncurrentDays = args.noncurrentRetentionDays ?? DEFAULT_NONCURRENT_RETENTION_DAYS;
-    const retentionDays = args.retentionDays ?? DEFAULT_RETENTION_DAYS;
-    if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 90)
+    const retentionDays = args.retentionDays;
+    if (
+      retentionDays !== undefined &&
+      (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 90)
+    )
       throw new Error(`retentionDays must be an integer in 1..90, got ${retentionDays}`);
     if (!Number.isInteger(noncurrentDays) || noncurrentDays < 1)
       throw new Error(`noncurrentRetentionDays must be a positive integer, got ${noncurrentDays}`);
@@ -60,14 +62,21 @@ export class GcsObjectStore extends pulumi.ComponentResource {
         uniformBucketLevelAccess: true,
         publicAccessPrevention: "enforced",
         versioning: { enabled: true },
-        forceDestroy: args.forceDestroy ?? true,
+        forceDestroy: args.forceDestroy ?? spec.size === "small",
         labels: spec.tags,
         lifecycleRules: [
           {
             action: { type: "Delete" },
             condition: { daysSinceNoncurrentTime: noncurrentDays, withState: "ARCHIVED" },
           },
-          { action: { type: "Delete" }, condition: { age: retentionDays, withState: "LIVE" } },
+          ...(retentionDays === undefined
+            ? []
+            : [
+                {
+                  action: { type: "Delete" },
+                  condition: { age: retentionDays, withState: "LIVE" },
+                },
+              ]),
           { action: { type: "AbortIncompleteMultipartUpload" }, condition: { age: 1 } },
         ],
       },

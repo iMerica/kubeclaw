@@ -74,7 +74,11 @@ describe("GCS object store", () => {
         "daysSinceNoncurrentTime"
       ],
     ).toBe(30);
-    expect(rules.find((r) => r.condition["withState"] === "LIVE")?.condition["age"]).toBe(7);
+    expect(rules.some((r) => r.condition["withState"] === "LIVE")).toBe(false);
+    expect(
+      rules.find((r) => r.action.type === "AbortIncompleteMultipartUpload")?.condition["age"],
+    ).toBe(1);
+    expect(b["forceDestroy"]).toBe(true);
     expect(rules.some((r) => r.action.type === "AbortIncompleteMultipartUpload")).toBe(true);
   });
 
@@ -85,8 +89,28 @@ describe("GCS object store", () => {
       condition: Record<string, unknown>;
     }>;
     expect(rules[0]!.condition["daysSinceNoncurrentTime"]).toBe(10);
-    expect(rules[1]!.condition["age"]).toBe(14);
+    expect(rules.find((r) => r.condition["withState"] === "LIVE")?.condition["age"]).toBe(14);
     expect(() => build("os-c", { retentionDays: 91 })).toThrow(/1\.\.90/);
+  });
+
+  it("forceDestroy defaults false for medium/large, true for small, overridable", async () => {
+    for (const [size, stack, want] of [
+      ["small", "os-s", true],
+      ["medium", "os-m", false],
+      ["large", "os-l", false],
+    ] as const) {
+      const spec = buildClusterSpec(stack, { ...cfg, size } as StackConfig);
+      const s = mod.provisionGcsObjectStore(spec, { project: "proj", objectStore: {} });
+      await val(s.hmacKey.id);
+      expect(inputs(BUCKET, stack)["forceDestroy"]).toBe(want);
+    }
+    const spec = buildClusterSpec("os-o", { ...cfg, size: "medium" } as StackConfig);
+    const s = mod.provisionGcsObjectStore(spec, {
+      project: "proj",
+      objectStore: { forceDestroy: true },
+    });
+    await val(s.hmacKey.id);
+    expect(inputs(BUCKET, "os-o")["forceDestroy"]).toBe(true);
   });
 
   it("IAM is bucket-scoped objectAdmin for the dedicated SA, with no project-level or public grant", async () => {
