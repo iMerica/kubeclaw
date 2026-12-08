@@ -1,0 +1,159 @@
+/**
+ * S3 object store (Phase 4.4): private bucket + dedicated IAM user + static access key.
+ *
+ * - Endpoint https://s3.<region>.amazonaws.com, path-style (KubeClaw's client is path-style only).
+ * - Credentials are static keys (HANDOFF-CONTRACT section 4: ambient IAM / Pod Identity is not available to the
+ *   client, upstream ask U3), so a dedicated IAM user + access key; accessKey/secretKey are Pulumi secrets only.
+ *   Key rotation is a follow-up (out of scope).
+ * - The user gets a bucket-scoped inline policy only (bucket ARN + objects), no wildcard resources.
+ * - Bucket name is globally unique in S3: override with `bucketName` if the default collides.
+ */
+import * as aws from "@pulumi/aws";
+import * as pulumi from "@pulumi/pulumi";
+import type { ClusterSpec } from "../../types.js";
+
+export const DEFAULT_NONCURRENT_RETENTION_DAYS = 30;
+
+export interface S3ObjectStoreArgs {
+  spec: ClusterSpec;
+  /** Override the generated bucket name (S3 names are global). */
+  bucketName?: string;
+  /** Days to keep noncurrent object versions. Default 30. */
+  noncurrentRetentionDays?: number;
+  /** Opt-in: delete LIVE objects older than this many days (1 to 90). Unset by default (no live-object expiry). */
+  retentionDays?: number;
+  /** Allow `pulumi destroy` to delete a non-empty bucket. Default: true for size small, false for medium/large. */
+  forceDestroy?: boolean;
+  /** Optional KMS key ARN for SSE-KMS. Default SSE-S3 (AES256). */
+  kmsKeyArn?: string;
+}
+
+export class S3ObjectStore extends pulumi.ComponentResource {
+  public readonly bucket: aws.s3.BucketV2;
+  public readonly publicAccessBlock: aws.s3.BucketPublicAccessBlock;
+  public readonly ownership: aws.s3.BucketOwnershipControls;
+  public readonly encryption: aws.s3.BucketServerSideEncryptionConfigurationV2;
+  public readonly versioning: aws.s3.BucketVersioningV2;
+  public readonly lifecycle: aws.s3.BucketLifecycleConfigurationV2;
+  public readonly bucketPolicy: aws.s3.BucketPolicy;
+
+  constructor(name: string, args: S3ObjectStoreArgs, opts?: pulumi.ComponentResourceOptions) {
+    super("kubeclaw:aws:S3ObjectStore", name, {}, opts);
+    const { spec } = args;
+    const noncurrentDays = args.noncurrentRetentionDays ?? DEFAULT_NONCURRENT_RETENTION_DAYS;
+    const retentionDays = args.retentionDays;
+    if (
+      retentionDays !== undefined &&
+      (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 90)
+    )
+      throw new Error(`retentionDays must be an integer in 1..90, got ${retentionDays}`);
+    if (!Number.isInteger(noncurrentDays) || noncurrentDays < 1)
+      throw new Error(`noncurrentRetentionDays must be a positive integer, got ${noncurrentDays}`);
+
+    const bucketName = (args.bucketName ?? `kubeclaw-${spec.stack}-snapshots`)
+      .toLowerCase()
+      .slice(0, 63);
+    const child = { parent: this };
+
+    this.bucket = new aws.s3.BucketV2(
+      `${name}-bucket`,
+      {
+        bucket: bucketName,
+        forceDestroy: args.forceDestroy ?? spec.size === "small",
+        tags: spec.tags,
+      },
+      child,
+    );
+
+    this.publicAccessBlock = new aws.s3.BucketPublicAccessBlock(
+      `${name}-pab`,
+      {
+        bucket: this.bucket.id,
+        blockPublicAcls: true,
+        blockPublicPolicy: true,
+        ignorePublicAcls: true,
+        restrictPublicBuckets: true,
+      },
+      child,
+    );
+
+    this.ownership = new aws.s3.BucketOwnershipControls(
+      `${name}-ownership`,
+      { bucket: this.bucket.id, rule: { objectOwnership: "BucketOwnerEnforced" } },
+      child,
+    );
+
+    this.encryption = new aws.s3.BucketServerSideEncryptionConfigurationV2(
+      `${name}-sse`,
+      {
+        bucket: this.bucket.id,
+        rules: [
+          {
+            applyServerSideEncryptionByDefault: args.kmsKeyArn
+              ? { sseAlgorithm: "aws:kms", kmsMasterKeyId: args.kmsKeyArn }
+              : { sseAlgorithm: "AES256" },
+            ...(args.kmsKeyArn ? { bucketKeyEnabled: true } : {}),
+          },
+        ],
+      },
+      child,
+    );
+
+    this.versioning = new aws.s3.BucketVersioningV2(
+      `${name}-versioning`,
+      { bucket: this.bucket.id, versioningConfiguration: { status: "Enabled" } },
+      child,
+    );
+
+    this.lifecycle = new aws.s3.BucketLifecycleConfigurationV2(
+      `${name}-lifecycle`,
+      {
+        bucket: this.bucket.id,
+        rules: [
+          {
+            id: "noncurrent-versions",
+            status: "Enabled",
+            filter: {},
+            noncurrentVersionExpiration: { noncurrentDays },
+          },
+          {
+            id: "abort-incomplete-multipart",
+            status: "Enabled",
+            filter: {},
+            abortIncompleteMultipartUpload: { daysAfterInitiation: 1 },
+          },
+          ...(retentionDays === undefined
+            ? []
+            : [
+                {
+                  id: "live-object-expiry",
+                  status: "Enabled",
+                  filter: {},
+                  expiration: { days: retentionDays },
+                },
+              ]),
+        ],
+      },
+      { parent: this, dependsOn: [this.versioning] },
+    );
+
+    const policyDoc = pulumi.jsonStringify({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Sid: "DenyInsecureTransport",
+          Effect: "Deny",
+          Principal: "*",
+          Action: "s3:*",
+          Resource: [this.bucket.arn, pulumi.interpolate`${this.bucket.arn}/*`],
+          Condition: { Bool: { "aws:SecureTransport": "false" } },
+        },
+      ],
+    });
+    this.bucketPolicy = new aws.s3.BucketPolicy(
+      `${name}-policy`,
+      { bucket: this.bucket.id, policy: policyDoc },
+      { parent: this, dependsOn: [this.publicAccessBlock] },
+    );
+  }
+}
