@@ -1,9 +1,9 @@
 import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
 import { KubeclawComponent } from "../components.js";
+import { IAC_NAMESPACE } from "./namespaces.js";
 
-/** Dedicated IaC namespace (not a KubeClaw namespace, per ADR-IAC-002). */
-export const NODE_PREP_NAMESPACE = "kubeclaw-iac-system";
+export const NODE_PREP_NAMESPACE = IAC_NAMESPACE;
 export const NODE_PREP_NAME = "kubeclaw-node-prep";
 /** Transient startup taint carried by every node pool; removed once proxy_arp is verified. */
 export const STARTUP_TAINT_KEY = "kubeclaw.ai/node-prep";
@@ -68,6 +68,8 @@ function probe(initialDelaySeconds: number): k8s.types.input.core.v1.Probe {
 
 export interface NodePrepArgs {
   provider?: k8s.Provider;
+  /** Shared IaC namespace from Namespaces; created locally when omitted. */
+  namespace?: k8s.core.v1.Namespace;
 }
 
 /** Cross-cloud guarantee that proxy_arp=1 on every node before sandbox workloads schedule. */
@@ -79,11 +81,9 @@ export class NodePrep extends KubeclawComponent {
     const child = { parent: this, provider: args.provider };
     const labels = { "app.kubernetes.io/name": NODE_PREP_NAME };
 
-    const ns = new k8s.core.v1.Namespace(
-      `${name}-ns`,
-      { metadata: { name: NODE_PREP_NAMESPACE } },
-      child,
-    );
+    const ns =
+      args.namespace ??
+      new k8s.core.v1.Namespace(`${name}-ns`, { metadata: { name: NODE_PREP_NAMESPACE } }, child);
     const nsOpts = { ...child, dependsOn: [ns] };
 
     const sa = new k8s.core.v1.ServiceAccount(
