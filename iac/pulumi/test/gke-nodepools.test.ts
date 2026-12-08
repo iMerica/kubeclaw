@@ -88,7 +88,11 @@ describe.each(["small", "medium", "large"] as const)("GKE node pools (%s)", (siz
     for (const p of pools) {
       expect(p.nodeConfig.workloadMetadataConfig).toEqual({ mode: "GKE_METADATA" });
       expect(p.nodeConfig.taints).toEqual([
-        { key: "kubeclaw.ai/node-prep", value: "pending", effect: "NO_SCHEDULE" },
+        {
+          key: "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep",
+          value: "pending",
+          effect: "NO_SCHEDULE",
+        },
       ]);
       expect(p.nodeConfig.tags).toEqual([NODE_TAG]);
       expect(p.nodeConfig.spot).toBe(false);

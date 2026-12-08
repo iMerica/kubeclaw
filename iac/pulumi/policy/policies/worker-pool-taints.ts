@@ -3,10 +3,10 @@ import { T, asRecord, ofType, type Props } from "./util.js";
 
 /**
  * OVERVIEW section 7 pool conventions (these win over the phase text): every pool carries the
- * transient startup taint kubeclaw.ai/node-prep=pending:NoSchedule and a kubeclaw.ai/pool label of
+ * transient startup taint startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep=pending:NoSchedule and a kubeclaw.ai/pool label of
  * system or workers. No persistent worker taint in v1 (MATRIX-0.3 section 4, Upstream ask U7).
  */
-export const STARTUP_KEY = "kubeclaw.ai/node-prep";
+export const STARTUP_KEY = "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep";
 const POOL_LABEL = "kubeclaw.ai/pool";
 
 interface Taint {

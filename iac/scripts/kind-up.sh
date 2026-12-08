@@ -2,7 +2,7 @@
 # Creates a local kind cluster (K8s v1.37.0) for validating the IaC baseline at zero cost.
 # Mirrors the repo's proven kind setup (docs/roadmap/COMPATIBILITY.md): kind v0.33.0,
 # kindest/node:v1.37.0 by digest, certificates.k8s.io/v1beta1 + ClusterTrustBundle gates.
-# The worker node is pre-tainted kubeclaw.ai/node-prep=pending:NoSchedule so the node-prep
+# The worker node is pre-tainted startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep=pending:NoSchedule so the node-prep
 # DaemonSet has to remove it, exactly like a cloud node pool's startup taint.
 # Writes a dedicated kubeconfig; never touches ~/.kube/config.
 set -euo pipefail
@@ -76,7 +76,7 @@ nodes:
         kind: JoinConfiguration
         nodeRegistration:
           taints:
-            - key: kubeclaw.ai/node-prep
+            - key: startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep
               value: pending
               effect: NoSchedule
 KINDCFG

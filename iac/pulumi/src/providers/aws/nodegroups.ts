@@ -3,7 +3,7 @@
  *
  * Conventions mirror providers/gcp/nodepools.ts:
  * - Labels from the spec (kubeclaw.ai/pool, kubeclaw.ai/capacity=spot).
- * - ONLY the transient startup taint kubeclaw.ai/node-prep=pending:NoSchedule (removed by the node-prep
+ * - ONLY the transient startup taint startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep=pending:NoSchedule (removed by the node-prep
  *   DaemonSet, MATRIX-0.3 section 3); no persistent taints (MATRIX-0.3 section 4).
  * - Spot is opt-in via the spec (large only, min 0); the system group is never spot.
  *

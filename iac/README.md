@@ -140,6 +140,8 @@ The CNI is the AWS VPC CNI with NetworkPolicy enforcement. The handoff verify ru
 
 EKS also gets the Kubernetes Cluster Autoscaler (Helm chart 9.61.0, app v1.37.0) in `kube-system`, so worker groups scale on pending pods. It is cluster infrastructure owned by this IaC, not a KubeClaw component. It authenticates with EKS Pod Identity and may only scale this stack's node group ASGs (tag `k8s.io/cluster-autoscaler/<stack>=owned`). GKE uses its built-in autoscaler.
 
+The transient node-prep taint is `startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep=pending:NoSchedule`, a key the upstream Cluster Autoscaler ignores when building node templates. GKE's built-in autoscaler is expected to behave the same, but Google's docs do not mention the prefix, so this is unconfirmed until the live GKE run.
+
 ## Handoff to KubeClaw
 
 `scripts/handoff.sh <stack>` reads the stack outputs and writes, with mode 0600 in a 0700 directory:
@@ -150,7 +152,7 @@ EKS also gets the Kubernetes Cluster Autoscaler (Helm chart 9.61.0, app v1.37.0)
 Then it runs the IaC-side verify with `kubectl` only:
 
 1. server version 1.37 or newer, and `certificates.k8s.io` serves `podcertificaterequests` and `clustertrustbundles`;
-2. every node has annotation `kubeclaw.ai/proxy-arp=1` and no `kubeclaw.ai/node-prep` taint;
+2. every node has annotation `kubeclaw.ai/proxy-arp=1` and no `startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep` taint;
 3. exactly one default StorageClass;
 4. a throwaway-namespace CNI negative-egress probe (skip with `--skip-cni-probe`);
 5. the object-store Secret and CA ConfigMap exist in `kubeclaw-iac-system` (no live bucket call).
@@ -194,7 +196,7 @@ Each row maps a preflight check (as coded in `internal/backend/kubernetes/bootst
 |---|---|---|---|
 | `certificates-v1beta1-api` | `podcertificaterequests` or `clustertrustbundles` not served | Cluster is older than 1.37, or on a GKE channel that does not offer 1.37 | Check `k8sVersion: "1.37"` in the stack config. On GKE 1.37 needs the Rapid channel or an explicit version. Run `kubectl api-resources --api-group=certificates.k8s.io`. On EKS, 1.34 to 1.36 are rejected by the policy pack. |
 | `substrate-trust-bundles` | trust bundle missing | Not an IaC issue: Agent Substrate not installed | Install Agent Substrate (outside the IaC, see U2). |
-| `substrate-control-plane` | `ate-api-server`, `ate-controller`, `atenet-egress` or `atelet` not ready | Not an IaC issue unless pods are pending: check node sizes (GKE needs `c3-standard-4` or larger) and that nodes have no leftover `kubeclaw.ai/node-prep` taint | `kubectl get pods -n ate-system`, `kubectl describe node`. |
+| `substrate-control-plane` | `ate-api-server`, `ate-controller`, `atenet-egress` or `atelet` not ready | Not an IaC issue unless pods are pending: check node sizes (GKE needs `c3-standard-4` or larger) and that nodes have no leftover `startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep` taint | `kubectl get pods -n ate-system`, `kubectl describe node`. |
 | `gvisor-sandboxconfig` | `SandboxConfig gvisor-default` or WorkerPool not resolved | Not an IaC issue. Privileged pods must be allowed (no Autopilot, no Fargate) | Confirm the cluster is GKE Standard or EKS with managed node groups. |
 | `node-proxy-arp` | nodes fail, or "could not be read" | Node-prep DaemonSet `kubeclaw-node-prep` not running, or the startup taint was not cleared. Also: today `kubeclaw` can only verify this on kind (upstream ask U1), so it fails on cloud clusters regardless | `kubectl -n kubeclaw-iac-system get ds`, then check `kubeclaw.ai/proxy-arp` node annotations. The verify in `handoff.sh` is the reliable check. |
 | `egress-dns-lookup-family` | `dns_lookup_family` not `V4_ONLY` | Not an IaC issue (KubeClaw bootstrap rewrites it) | Re-run the KubeClaw side. |

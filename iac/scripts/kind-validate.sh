@@ -62,7 +62,7 @@ ${cluster}
   # node-prep reasserts every 30s; wait until every node is annotated and untainted (first image pull is slow).
   printf 'waiting for node-prep to converge on all nodes (up to 10m)\n'
   for _ in $(seq 1 120); do
-    bad="$(k get nodes -o json | jq '[.items[] | select(.metadata.annotations["kubeclaw.ai/proxy-arp"] != "1" or any(.spec.taints[]?; .key == "kubeclaw.ai/node-prep"))] | length')"
+    bad="$(k get nodes -o json | jq '[.items[] | select(.metadata.annotations["kubeclaw.ai/proxy-arp"] != "1" or any(.spec.taints[]?; .key == "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep"))] | length')"
     [ "$bad" -eq 0 ] && break
     sleep 5
   done

@@ -111,9 +111,9 @@ if [ "$verify" -eq 1 ]; then
   nodes="$(k get nodes -o json)" || fail "cannot list nodes"
   total="$(printf '%s' "$nodes" | jq '.items | length')"
   unannotated="$(printf '%s' "$nodes" | jq '[.items[] | select(.metadata.annotations["kubeclaw.ai/proxy-arp"] != "1")] | length')"
-  tainted="$(printf '%s' "$nodes" | jq '[.items[] | select(any(.spec.taints[]?; .key == "kubeclaw.ai/node-prep"))] | length')"
+  tainted="$(printf '%s' "$nodes" | jq '[.items[] | select(any(.spec.taints[]?; .key == "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep"))] | length')"
   if [ "$total" -gt 0 ] && [ "$unannotated" -eq 0 ]; then pass "all ${total} nodes have kubeclaw.ai/proxy-arp=1"; else bad "${unannotated}/${total} nodes lack kubeclaw.ai/proxy-arp=1"; fi
-  if [ "$tainted" -eq 0 ]; then pass "no node carries the kubeclaw.ai/node-prep taint"; else bad "${tainted} nodes still carry the node-prep taint"; fi
+  if [ "$tainted" -eq 0 ]; then pass "no node carries the startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep taint"; else bad "${tainted} nodes still carry the node-prep taint"; fi
 
   # 3. exactly one default StorageClass.
   defaults="$(k get storageclass -o json | jq '[.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")] | length')"

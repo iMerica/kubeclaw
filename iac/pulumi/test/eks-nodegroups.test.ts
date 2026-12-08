@@ -114,7 +114,11 @@ describe.each(["small", "medium", "large"] as const)("EKS node groups (%s)", (si
     const { groups } = await build({ size });
     for (const g of groups) {
       expect(g.i.taints).toEqual([
-        { key: "kubeclaw.ai/node-prep", value: "pending", effect: "NO_SCHEDULE" },
+        {
+          key: "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep",
+          value: "pending",
+          effect: "NO_SCHEDULE",
+        },
       ]);
     }
     const v = runResourcePolicy(

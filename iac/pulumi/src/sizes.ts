@@ -6,9 +6,18 @@
  */
 import type { NodePoolSpec, NodeTaint, SizeName } from "./types.js";
 
-/** Transient taint removed by the node-prep DaemonSet once proxy_arp is set (OVERVIEW section 7). */
+/**
+ * Transient taint removed by the node-prep DaemonSet once proxy_arp is set (OVERVIEW section 7).
+ * The `startup-taint.cluster-autoscaler.kubernetes.io/` prefix makes the Cluster Autoscaler ignore the taint when
+ * building node templates, so scale-from-zero works (upstream FAQ:
+ * https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md, "Startup taints").
+ * The name part is `kubeclaw-prep`, not `kubeclaw-node-prep`: the EKS API limits a taint key to 63 characters in
+ * total, and the prefix alone is 47. Keep the whole key <= 63 characters.
+ * GKE's built-in autoscaler: Google's docs do not mention this prefix (checked 2026-12-08); it is the upstream
+ * autoscaler's convention, so honoring is expected but UNCONFIRMED until the 3.6 live run.
+ */
 export const STARTUP_TAINT: NodeTaint = {
-  key: "kubeclaw.ai/node-prep",
+  key: "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep",
   value: "pending",
   effect: "NoSchedule",
 };

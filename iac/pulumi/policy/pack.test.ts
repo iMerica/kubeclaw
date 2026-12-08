@@ -4,7 +4,11 @@ import type { ResourceValidationPolicy, StackValidationPolicy } from "@pulumi/po
 import { policies } from "./policies/index.js";
 import { runResourcePolicy, runStackPolicy, type FakeResource } from "./testing.js";
 
-const startup = { key: "kubeclaw.ai/node-prep", value: "pending", effect: "NO_SCHEDULE" };
+const startup = {
+  key: "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep",
+  value: "pending",
+  effect: "NO_SCHEDULE",
+};
 const labels = { "kubeclaw.ai/pool": "workers" };
 
 const gkeCompliant: FakeResource[] = [

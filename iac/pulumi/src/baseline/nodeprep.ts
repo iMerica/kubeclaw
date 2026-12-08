@@ -6,7 +6,7 @@ import { IAC_NAMESPACE } from "./namespaces.js";
 export const NODE_PREP_NAMESPACE = IAC_NAMESPACE;
 export const NODE_PREP_NAME = "kubeclaw-node-prep";
 /** Transient startup taint carried by every node pool; removed once proxy_arp is verified. */
-export const STARTUP_TAINT_KEY = "kubeclaw.ai/node-prep";
+export const STARTUP_TAINT_KEY = "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep";
 export const STARTUP_TAINT = `${STARTUP_TAINT_KEY}=pending:NoSchedule`;
 export const PROXY_ARP_ANNOTATION = "kubeclaw.ai/proxy-arp";
 export const PROXY_ARP_PATH = "/proc/sys/net/ipv4/conf/all/proxy_arp";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SIZE_PROFILES, poolsForSize, topologyForSize } from "../src/sizes.js";
+import { SIZE_PROFILES, STARTUP_TAINT, poolsForSize, topologyForSize } from "../src/sizes.js";
 
 describe("size profiles", () => {
   it("matches OVERVIEW section 7", () => {
@@ -32,7 +32,11 @@ describe("size profiles", () => {
       for (const p of poolsForSize(s, { workerSpot: false })) {
         expect(p.labels["kubeclaw.ai/pool"]).toBe(p.role);
         expect(p.taints).toEqual([
-          { key: "kubeclaw.ai/node-prep", value: "pending", effect: "NoSchedule" },
+          {
+            key: "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep",
+            value: "pending",
+            effect: "NoSchedule",
+          },
         ]);
         expect(p.spot).toBe(false);
       }
@@ -50,5 +54,15 @@ describe("size profiles", () => {
   it("returns copies", () => {
     poolsForSize("small", { workerSpot: false })[0]!.labels["x"] = "y";
     expect(SIZE_PROFILES.small.pools[0]!.labels["x"]).toBeUndefined();
+  });
+});
+
+describe("startup taint", () => {
+  it("uses the Cluster Autoscaler startup-taint prefix", () => {
+    expect(STARTUP_TAINT.key).toBe("startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep");
+    // EKS rejects taint keys longer than 63 characters.
+    expect(STARTUP_TAINT.key.length).toBeLessThanOrEqual(63);
+    expect(STARTUP_TAINT.value).toBe("pending");
+    expect(STARTUP_TAINT.effect).toBe("NoSchedule");
   });
 });

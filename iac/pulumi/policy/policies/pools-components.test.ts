@@ -15,14 +15,26 @@ describe("worker-pool-taints", () => {
       run(GKE_POOL, {
         nodeConfig: {
           labels,
-          taints: [{ key: "kubeclaw.ai/node-prep", value: "pending", effect: "NO_SCHEDULE" }],
+          taints: [
+            {
+              key: "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep",
+              value: "pending",
+              effect: "NO_SCHEDULE",
+            },
+          ],
         },
       }),
     ).toEqual([]);
     expect(
       run(NG, {
         labels,
-        taints: [{ key: "kubeclaw.ai/node-prep", value: "pending", effect: "NO_SCHEDULE" }],
+        taints: [
+          {
+            key: "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep",
+            value: "pending",
+            effect: "NO_SCHEDULE",
+          },
+        ],
       }),
     ).toEqual([]);
   });
@@ -31,7 +43,11 @@ describe("worker-pool-taints", () => {
     expect(run(NG, { labels, taints: [] })).toHaveLength(1);
   });
   it("rejects a persistent worker taint and a missing pool label", () => {
-    const startup = { key: "kubeclaw.ai/node-prep", value: "pending", effect: "NO_SCHEDULE" };
+    const startup = {
+      key: "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep",
+      value: "pending",
+      effect: "NO_SCHEDULE",
+    };
     expect(
       run(NG, {
         labels,
@@ -111,7 +127,11 @@ describe("no-kubeclaw-components", () => {
 
 describe("worker-pool-taints under the real analyzer", () => {
   it("does not flag the startup taint when each access yields a fresh object", () => {
-    const taint = () => ({ key: "kubeclaw.ai/node-prep", value: "pending", effect: "NO_SCHEDULE" });
+    const taint = () => ({
+      key: "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep",
+      value: "pending",
+      effect: "NO_SCHEDULE",
+    });
     const taints = new Proxy([taint()], {
       get: (t, k) => (k === "0" ? taint() : Reflect.get(t, k)),
     });

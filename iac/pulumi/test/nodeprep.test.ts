@@ -70,9 +70,13 @@ describe("node-prep scripts", () => {
   it("removes the startup taint only after a verified read-back", async () => {
     const m = await import("../src/baseline/nodeprep.js");
     const script = m.mainScript();
-    expect(m.STARTUP_TAINT).toBe("kubeclaw.ai/node-prep=pending:NoSchedule");
+    expect(m.STARTUP_TAINT).toBe(
+      "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep=pending:NoSchedule",
+    );
     expect(m.REMOVE_TAINT_CMD).toContain("kubectl taint nodes");
-    expect(m.REMOVE_TAINT_CMD).toContain("kubeclaw.ai/node-prep:NoSchedule-");
+    expect(m.REMOVE_TAINT_CMD).toContain(
+      "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep:NoSchedule-",
+    );
     const set = script.indexOf(m.SET_PROXY_ARP_CMD);
     const taint = script.indexOf(m.REMOVE_TAINT_CMD);
     expect(set).toBeGreaterThanOrEqual(0);
