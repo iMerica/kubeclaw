@@ -1,6 +1,7 @@
 import * as gcp from "@pulumi/gcp";
 import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
+import type { GcpConfig } from "../../config.js";
 import { clusterLocation } from "./cluster.js";
 import { gkeContextName, gkeKubeconfig } from "./kubeconfig.js";
 import { gcpMachineType } from "./machines.js";
@@ -73,6 +74,24 @@ export function provisionGcsObjectStore(
     opts,
   );
 }
+
+/** Maps validated stack config onto provider options. */
+export function gcpOptionsFromConfig(g: GcpConfig): GcpProviderOptions {
+  return {
+    project: g.project,
+    network: {
+      nodeCidr: g.nodeCidr,
+      podCidr: g.podCidr,
+      serviceCidr: g.serviceCidr,
+      maxPodsPerNode: g.maxPodsPerNode,
+      controlPlane: g.controlPlane,
+    },
+    cluster: { deletionProtection: g.deletionProtection },
+  };
+}
+
+export const GCS_CA_PLACEHOLDER =
+  "# TODO(3.6): PEM roots for storage.googleapis.com; set gcp.caBundlePem in stack config";
 
 export function createGcpProvider(options: GcpProviderOptions = {}): CloudProvider {
   return {

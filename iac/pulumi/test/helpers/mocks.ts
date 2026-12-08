@@ -18,6 +18,8 @@ export interface RunOptions {
   stack?: string;
   /** Override the stub provider for a cloud (for provider tests). */
   providers?: Partial<Record<CloudId, CloudProvider>>;
+  /** Use the real provider registry for these clouds (still under mocks). */
+  real?: CloudId[];
 }
 
 /** Deterministic stub provider: registers no cloud resources. */
@@ -59,7 +61,12 @@ export async function runProgram(
     {
       newResource(args) {
         resources.push({ type: args.type, name: args.name, inputs: args.inputs });
-        return { id: `${args.name}-id`, state: args.inputs };
+        const state: Record<string, unknown> = { ...args.inputs };
+        if (args.type === "gcp:container/cluster:Cluster") {
+          state.endpoint = "203.0.113.10";
+          state.masterAuth = { clusterCaCertificate: "Q0FEQVRB" };
+        }
+        return { id: `${args.name}-id`, state };
       },
       call(args) {
         return args.inputs;
@@ -72,9 +79,22 @@ export async function runProgram(
   pulumi.runtime.setAllConfig({ "kubeclaw:cluster": JSON.stringify(config) });
 
   vi.resetModules();
-  vi.doMock("../../src/providers/registry.js", () => ({
-    getProvider: (cloud: CloudId) => opts.providers?.[cloud] ?? stubProvider(cloud),
-  }));
+  const real = opts.real ?? [];
+  if (real.length === 0) {
+    vi.doMock("../../src/providers/registry.js", () => ({
+      getProvider: (cloud: CloudId) => opts.providers?.[cloud] ?? stubProvider(cloud),
+    }));
+  } else {
+    const actual = await vi.importActual<typeof import("../../src/providers/registry.js")>(
+      "../../src/providers/registry.js",
+    );
+    vi.doMock("../../src/providers/registry.js", () => ({
+      getProvider: (cloud: CloudId, ...rest: unknown[]) =>
+        real.includes(cloud)
+          ? (actual.getProvider as (...a: unknown[]) => CloudProvider)(cloud, ...rest)
+          : (opts.providers?.[cloud] ?? stubProvider(cloud)),
+    }));
+  }
   const mod = (await import("../../src/index.js")) as Record<string, unknown>;
   vi.doUnmock("../../src/providers/registry.js");
 
@@ -83,5 +103,7 @@ export async function runProgram(
     const o = pulumi.output(v as pulumi.Input<unknown>) as pulumi.Output<unknown>;
     outputs[k] = await new Promise<unknown>((resolve) => o.apply(resolve));
   }
+  // Let in-flight registrations (children waiting on provider deps) settle before the next test resets mocks.
+  await pulumi.runtime.disconnect();
   return { resources, outputs };
 }

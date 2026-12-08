@@ -26,8 +26,17 @@ function normalize(v: unknown): string {
     : "";
 }
 
+/** Names the IaC baseline owns by contract (HANDOFF-CONTRACT sections 2 and 6, node-prep, namespaces). */
+export const IAC_OWNED_NAMES = [
+  "kubeclaw-iac-system",
+  "kubeclaw-node-prep",
+  "kubeclaw-objectstore-credentials",
+  "kubeclaw-objectstore-ca",
+];
+
 function forbidden(v: unknown): boolean {
   if (typeof v !== "string") return false;
+  if (IAC_OWNED_NAMES.includes(v)) return false;
   return FORBIDDEN_NAMESPACES.includes(v) || FORBIDDEN_NAME.test(normalize(v));
 }
 

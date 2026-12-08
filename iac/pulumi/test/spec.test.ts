@@ -9,7 +9,14 @@ const cfg = (extra: object = {}, cloud: "gcp" | "aws" = "gcp", size = "small") =
     cloud,
     size,
     region: "r",
-    ...(cloud === "gcp" ? { gcp: { project: "p" } } : { aws: { accountId: "123456789012" } }),
+    ...(cloud === "gcp"
+      ? {
+          gcp: {
+            project: "p",
+            controlPlane: { authorizedNetworks: [{ name: "office", cidr: "198.51.100.0/24" }] },
+          },
+        }
+      : { aws: { accountId: "123456789012" } }),
     ...extra,
   });
 

@@ -36,6 +36,37 @@ export const localSchema = z
   .strict();
 export type LocalConfig = z.infer<typeof localSchema>;
 
+const cidr = z
+  .string()
+  .regex(/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/, 'must be a CIDR like "10.0.0.0/20"');
+
+/** GCP settings. Network and control-plane knobs are optional; see providers/gcp/network.ts. */
+export const gcpSchema = z
+  .object({
+    project: z.string().min(1, "gcp.project is required"),
+    nodeCidr: cidr.optional(),
+    podCidr: cidr.optional(),
+    serviceCidr: cidr.optional(),
+    maxPodsPerNode: z.number().int().min(8).max(256).optional(),
+    controlPlane: z
+      .object({
+        /** "public-authorized" (default) needs authorizedNetworks. "private" needs a VPC-reachable operator. */
+        mode: z.enum(["public-authorized", "private"]).default("public-authorized"),
+        authorizedNetworks: z
+          .array(z.object({ name: z.string().min(1), cidr }).strict())
+          .default([]),
+        masterCidr: cidr.optional(),
+      })
+      .strict()
+      .optional(),
+    /** Default: on for medium and large, off for small. */
+    deletionProtection: z.boolean().optional(),
+    /** PEM roots for storage.googleapis.com (the KubeClaw client has no system roots). */
+    caBundlePem: z.string().optional(),
+  })
+  .strict();
+export type GcpConfig = z.infer<typeof gcpSchema>;
+
 export const stackConfigSchema = z
   .object({
     cloud: z.enum(["gcp", "aws", "azure", "local"], {
@@ -53,10 +84,7 @@ export const stackConfigSchema = z
       .optional(),
     workerSpot: z.boolean().default(false),
     tags: z.record(z.string(), z.string()).default({}),
-    gcp: z
-      .object({ project: z.string().min(1, "gcp.project is required") })
-      .strict()
-      .optional(),
+    gcp: gcpSchema.optional(),
     local: localSchema.optional(),
     aws: z
       .object({ accountId: z.string().regex(/^\d{12}$/, "aws.accountId must be 12 digits") })
@@ -71,6 +99,26 @@ export const stackConfigSchema = z
         path: ["gcp"],
         message: "gcp.project is required when cloud=gcp",
       });
+    }
+    if (c.cloud === "gcp" && c.gcp) {
+      const cp = c.gcp.controlPlane;
+      const mode = cp?.mode ?? "public-authorized";
+      if (mode === "public-authorized" && !(cp?.authorizedNetworks.length ?? 0)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["gcp", "controlPlane", "authorizedNetworks"],
+          message:
+            "gcp.controlPlane.authorizedNetworks needs at least one CIDR (e.g. your office or CI egress /32), " +
+            'or set gcp.controlPlane.mode to "private". 0.0.0.0/0 is rejected.',
+        });
+      }
+      if (cp?.authorizedNetworks.some((n) => n.cidr === "0.0.0.0/0")) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["gcp", "controlPlane", "authorizedNetworks"],
+          message: "authorizedNetworks must not contain 0.0.0.0/0",
+        });
+      }
     }
     if (c.cloud === "aws" && !c.aws) {
       ctx.addIssue({

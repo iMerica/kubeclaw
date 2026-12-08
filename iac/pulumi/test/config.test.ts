@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { parseStackConfig } from "../src/config.js";
 
-const ok = { cloud: "gcp", size: "small", region: "us-central1", gcp: { project: "p" } };
+const ok = {
+  cloud: "gcp",
+  size: "small",
+  region: "us-central1",
+  gcp: {
+    project: "p",
+    controlPlane: { authorizedNetworks: [{ name: "office", cidr: "198.51.100.0/24" }] },
+  },
+};
 
 describe("parseStackConfig", () => {
   it("accepts a valid config and applies defaults", () => {
@@ -43,5 +51,48 @@ describe("cloud=local", () => {
     });
     expect(c.local?.storageClass).toBe("kubeclaw-local");
     expect(c.local?.demoteDefaults).toEqual(["standard"]);
+  });
+});
+
+describe("gcp control-plane validation", () => {
+  const base = { cloud: "gcp", size: "small", region: "us-central1" };
+  it("default public-authorized without authorizedNetworks gives a clear error", () => {
+    expect(() => parseStackConfig({ ...base, gcp: { project: "p" } })).toThrow(
+      /authorizedNetworks needs at least one CIDR/,
+    );
+  });
+  it("private mode needs no authorizedNetworks", () => {
+    const c = parseStackConfig({
+      ...base,
+      gcp: { project: "p", controlPlane: { mode: "private" } },
+    });
+    expect(c.gcp?.controlPlane?.mode).toBe("private");
+  });
+  it("rejects 0.0.0.0/0", () => {
+    expect(() =>
+      parseStackConfig({
+        ...base,
+        gcp: {
+          project: "p",
+          controlPlane: { authorizedNetworks: [{ name: "x", cidr: "0.0.0.0/0" }] },
+        },
+      }),
+    ).toThrow(/0\.0\.0\.0\/0/);
+  });
+  it("exposes CIDRs, maxPodsPerNode and deletionProtection", () => {
+    const c = parseStackConfig({
+      ...base,
+      gcp: {
+        project: "p",
+        controlPlane: { mode: "private" },
+        podCidr: "10.80.0.0/16",
+        nodeCidr: "10.1.0.0/20",
+        serviceCidr: "10.97.0.0/20",
+        maxPodsPerNode: 64,
+        deletionProtection: false,
+      },
+    });
+    expect(c.gcp?.maxPodsPerNode).toBe(64);
+    expect(c.gcp?.deletionProtection).toBe(false);
   });
 });

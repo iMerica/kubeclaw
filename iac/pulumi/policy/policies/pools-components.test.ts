@@ -55,6 +55,23 @@ describe("no-kubeclaw-components", () => {
       run("kubernetes:helm.sh/v3:Release", { chart: "cilium", namespace: "kube-system" }),
     ).toEqual([]);
   });
+  it("passes the IaC-owned baseline names", () => {
+    for (const name of [
+      "kubeclaw-iac-system",
+      "kubeclaw-node-prep",
+      "kubeclaw-objectstore-credentials",
+      "kubeclaw-objectstore-ca",
+    ]) {
+      expect(
+        run("kubernetes:core/v1:ConfigMap", {
+          metadata: { name, namespace: "kubeclaw-iac-system" },
+        }),
+      ).toEqual([]);
+    }
+    expect(
+      run("kubernetes:core/v1:Namespace", { metadata: { name: "kubeclaw-workers" } }),
+    ).toHaveLength(1);
+  });
   it("rejects KubeClaw-owned namespaces", () => {
     for (const ns of [
       "oce-system",
