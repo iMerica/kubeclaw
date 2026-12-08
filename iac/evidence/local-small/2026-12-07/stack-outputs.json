@@ -1,0 +1,81 @@
+{
+  "clusterName": "kubeclaw-iac-local",
+  "cni": "kindnet",
+  "defaultStorageClass": "kubeclaw-local",
+  "handoff": {
+    "apiVersion": "kubeclaw.ai/iac/v1alpha1",
+    "cloud": "local",
+    "clusterName": "kubeclaw-iac-local",
+    "cni": "kindnet",
+    "defaultStorageClass": {
+      "name": "kubeclaw-local",
+      "provisioner": "rancher.io/local-path"
+    },
+    "generatedAt": "2026-12-08T05:43:44.275Z",
+    "k8sVersion": "1.37",
+    "kind": "ClusterHandoff",
+    "kubeconfig": {
+      "authPlugin": "none",
+      "context": "kind-kubeclaw-iac-local",
+      "path": "~/.kubeclaw/clusters/local-small.kubeconfig"
+    },
+    "namespaces": {
+      "iac": "kubeclaw-iac-system"
+    },
+    "nodePools": [
+      {
+        "labels": {
+          "kubeclaw.ai/pool": "system"
+        },
+        "machineType": "kind-node",
+        "max": 1,
+        "min": 1,
+        "name": "system",
+        "role": "system",
+        "taints": [
+          "kubeclaw.ai/node-prep=pending:NoSchedule"
+        ]
+      },
+      {
+        "labels": {
+          "kubeclaw.ai/pool": "workers"
+        },
+        "machineType": "kind-node",
+        "max": 2,
+        "min": 1,
+        "name": "workers",
+        "role": "workers",
+        "taints": [
+          "kubeclaw.ai/node-prep=pending:NoSchedule"
+        ]
+      }
+    ],
+    "objectStore": {
+      "bucket": "kubeclaw-local",
+      "caBundleRef": {
+        "key": "ca.crt",
+        "kind": "ConfigMap",
+        "name": "kubeclaw-objectstore-ca",
+        "namespace": "kubeclaw-iac-system"
+      },
+      "credentialsSecretRef": {
+        "accessKeyKey": "accessKey",
+        "name": "kubeclaw-objectstore-credentials",
+        "namespace": "kubeclaw-iac-system",
+        "secretKeyKey": "secretKey"
+      },
+      "encryption": {
+        "mode": "SSE-S3"
+      },
+      "endpoint": "https://s3.local.invalid:9000",
+      "pathStyle": true,
+      "prefix": "kubeclaw/snapshots/",
+      "region": "us-east-1",
+      "retentionDays": 7
+    },
+    "region": "local",
+    "sizeProfile": "small",
+    "stack": "local-small",
+    "zones": []
+  }
+}

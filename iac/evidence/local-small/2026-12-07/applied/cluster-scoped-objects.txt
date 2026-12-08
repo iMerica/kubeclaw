@@ -1,0 +1,3 @@
+clusterrole.rbac.authorization.k8s.io/kubeclaw-node-prep
+clusterrolebinding.rbac.authorization.k8s.io/kubeclaw-node-prep
+namespace/kubeclaw-iac-system

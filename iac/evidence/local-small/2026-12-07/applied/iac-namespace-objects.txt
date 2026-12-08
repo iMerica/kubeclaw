@@ -1,0 +1,6 @@
+secret/kubeclaw-objectstore-credentials
+configmap/kube-root-ca.crt
+configmap/kubeclaw-objectstore-ca
+daemonset.apps/kubeclaw-node-prep
+serviceaccount/default
+serviceaccount/kubeclaw-node-prep

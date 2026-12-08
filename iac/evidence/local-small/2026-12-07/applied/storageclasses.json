@@ -1,0 +1,12 @@
+[
+  {
+    "name": "kubeclaw-local",
+    "provisioner": "rancher.io/local-path",
+    "default": "true"
+  },
+  {
+    "name": "standard",
+    "provisioner": "rancher.io/local-path",
+    "default": "false"
+  }
+]

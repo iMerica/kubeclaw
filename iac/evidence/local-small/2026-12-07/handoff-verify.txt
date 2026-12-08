@@ -1,0 +1,12 @@
+wrote /private/tmp/claude-501/s/244763386827/scratchpad/pulumi-state/handoff/local-small.kubeconfig
+wrote /private/tmp/claude-501/s/244763386827/scratchpad/pulumi-state/handoff/local-small.yaml
+PASS  server version >= 1.37
+PASS  certificates.k8s.io serves podcertificaterequests and clustertrustbundles
+PASS  all 2 nodes have kubeclaw.ai/proxy-arp=1
+PASS  no node carries the kubeclaw.ai/node-prep taint
+PASS  exactly one default StorageClass
+FAIL  NetworkPolicy not enforced (denied pod reached API ClusterIP)
+PASS  Secret kubeclaw-iac-system/kubeclaw-objectstore-credentials exists
+PASS  ConfigMap kubeclaw-iac-system/kubeclaw-objectstore-ca exists
+handoff: 1 verify check(s) failed
+handoff.sh exit code: 1
