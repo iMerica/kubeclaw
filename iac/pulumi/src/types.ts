@@ -1,12 +1,13 @@
 import type * as k8s from "@pulumi/kubernetes";
 import type { ComponentResourceOptions, Output } from "@pulumi/pulumi";
 
-export type CloudId = "gcp" | "aws" | "azure";
+/** `local` is a test-only pseudo-cloud (an existing kind cluster). It creates no cluster. */
+export type CloudId = "gcp" | "aws" | "azure" | "local";
 export type SizeName = "small" | "medium" | "large";
 /** Contract name for SizeName (HANDOFF-CONTRACT section 2). */
 export type SizeProfile = SizeName;
 export type PoolRole = "system" | "workers";
-export type CniName = "dataplane-v2" | "vpc-cni-strict" | "cilium" | "azure-cilium";
+export type CniName = "dataplane-v2" | "vpc-cni-strict" | "cilium" | "azure-cilium" | "kindnet";
 export type AuthPlugin = "gke-gcloud-auth-plugin" | "aws-eks-get-token" | "kubelogin" | "none";
 
 export interface NodeTaint {

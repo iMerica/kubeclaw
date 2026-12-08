@@ -18,9 +18,27 @@ const k8sVersion = z
     message: `k8sVersion must be >= 1.${MIN_K8S_MINOR} (KubeClaw preflight needs PodCertificateRequest and ClusterTrustBundle)`,
   });
 
+/** Test-only: points the `local` pseudo-provider at an existing kind cluster. */
+export const localSchema = z
+  .object({
+    kubeconfig: z.string().min(1, "local.kubeconfig is required"),
+    context: z.string().min(1, "local.context is required"),
+    clusterName: z.string().min(1).default("kind"),
+    storageClass: z.string().min(1).default("kubeclaw-local"),
+    storageProvisioner: z.string().min(1).default("rancher.io/local-path"),
+    /** Existing default classes to demote (kind ships `standard`). */
+    demoteDefaults: z.array(z.string()).default(["standard"]),
+    s3Endpoint: z.string().default("https://s3.local.invalid:9000"),
+    bucket: z.string().default("kubeclaw-local"),
+    region: z.string().default("us-east-1"),
+    caBundlePem: z.string().default("# local kind: no TLS object store, placeholder"),
+  })
+  .strict();
+export type LocalConfig = z.infer<typeof localSchema>;
+
 export const stackConfigSchema = z
   .object({
-    cloud: z.enum(["gcp", "aws", "azure"], {
+    cloud: z.enum(["gcp", "aws", "azure", "local"], {
       error: (i) => `cloud must be one of gcp, aws, azure (got ${JSON.stringify(i.input)})`,
     }),
     size: z.enum(["small", "medium", "large"], {
@@ -39,6 +57,7 @@ export const stackConfigSchema = z
       .object({ project: z.string().min(1, "gcp.project is required") })
       .strict()
       .optional(),
+    local: localSchema.optional(),
     aws: z
       .object({ accountId: z.string().regex(/^\d{12}$/, "aws.accountId must be 12 digits") })
       .strict()
@@ -58,6 +77,13 @@ export const stackConfigSchema = z
         code: "custom",
         path: ["aws"],
         message: "aws.accountId is required when cloud=aws",
+      });
+    }
+    if (c.cloud === "local" && !c.local) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["local"],
+        message: "local.kubeconfig and local.context are required when cloud=local",
       });
     }
     if (c.workerSpot && c.size !== "large") {

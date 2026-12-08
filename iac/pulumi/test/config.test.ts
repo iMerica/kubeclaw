@@ -27,3 +27,21 @@ describe("parseStackConfig", () => {
     expect(() => parseStackConfig({ ...ok, workerSpot: true })).toThrow(/workerSpot/);
   });
 });
+
+describe("cloud=local", () => {
+  it("requires the local block", () => {
+    expect(() => parseStackConfig({ cloud: "local", size: "small", region: "local" })).toThrow(
+      /local\.kubeconfig/,
+    );
+  });
+  it("accepts a minimal local block with defaults", () => {
+    const c = parseStackConfig({
+      cloud: "local",
+      size: "small",
+      region: "local",
+      local: { kubeconfig: "/tmp/k", context: "kind-x" },
+    });
+    expect(c.local?.storageClass).toBe("kubeclaw-local");
+    expect(c.local?.demoteDefaults).toEqual(["standard"]);
+  });
+});
