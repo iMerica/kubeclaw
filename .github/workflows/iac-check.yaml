@@ -1,0 +1,71 @@
+name: IaC Check
+
+# Offline checks only. This workflow holds no cloud credentials and never runs
+# `pulumi up` or `pulumi destroy`.
+
+on:
+  push:
+    branches: [master, platform-runtime-overhaul]
+    paths:
+      - "iac/**"
+      - ".github/workflows/iac-check.yaml"
+  pull_request:
+    branches: [master, platform-runtime-overhaul]
+    paths:
+      - "iac/**"
+      - ".github/workflows/iac-check.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, lint, unit, policy
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: iac/pulumi
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: iac/pulumi/.nvmrc
+          cache: npm
+          cache-dependency-path: iac/pulumi/package-lock.json
+
+      - run: npm ci
+
+      - run: npm run check
+
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: shellcheck iac scripts
+        run: shellcheck iac/scripts/*.sh iac/pulumi/scripts/*.sh
+
+  markdown-links:
+    name: Markdown link check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      # --offline checks relative file links only, so CI needs no network for this job.
+      - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: --offline --no-progress --include-fragments 'iac/**/*.md'
+          fail: true
