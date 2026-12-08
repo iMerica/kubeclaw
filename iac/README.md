@@ -186,7 +186,7 @@ After `destroy`, confirm in the cloud console that no disks, load balancers, NAT
 
 ## Troubleshooting
 
-Each row maps a preflight check (as coded in `internal/backend/kubernetes/bootstrap/preflight.go`) to the likely IaC-side cause. The IaC owns rows 1, 5 and 7. The rest are KubeClaw or Agent Substrate responsibilities, listed so you know not to look in the IaC.
+Each row maps a preflight check (as coded in `internal/backend/kubernetes/bootstrap/preflight.go`) to the likely IaC-side cause. The IaC owns rows 1, 5, 7, 8 and 9. The rest are KubeClaw or Agent Substrate responsibilities, listed so you know not to look in the IaC.
 
 | Preflight check | Typical failure | Likely IaC cause | What to do |
 |---|---|---|---|
@@ -197,6 +197,8 @@ Each row maps a preflight check (as coded in `internal/backend/kubernetes/bootst
 | `node-proxy-arp` | nodes fail, or "could not be read" | Node-prep DaemonSet `kubeclaw-node-prep` not running, or the startup taint was not cleared. Also: today `kubeclaw` can only verify this on kind (upstream ask U1), so it fails on cloud clusters regardless | `kubectl -n kubeclaw-iac-system get ds`, then check `kubeclaw.ai/proxy-arp` node annotations. The verify in `handoff.sh` is the reliable check. |
 | `egress-dns-lookup-family` | `dns_lookup_family` not `V4_ONLY` | Not an IaC issue (KubeClaw bootstrap rewrites it) | Re-run the KubeClaw side. |
 | `cni-networkpolicy-enforcement` | probe pod can still connect, or probe times out | GKE: Dataplane V2 not enabled. EKS: VPC CNI NetworkPolicy not enabled or add-on version mismatch. Probe pods need an untainted schedulable node and image pull from `docker.io` | Re-run `scripts/handoff.sh <stack>` for the probe output. Check NAT and node egress for image pulls. |
+| `storage-class` | No default StorageClass, or more than one | Baseline storage was not applied, or the cloud default was not demoted | Run `kubectl get sc` and confirm exactly one class is marked `(default)`. EKS: `gp3` with `ebs.csi.aws.com`. GKE: `standard-rwo` with `pd.csi.storage.gke.io`, with the cloud default class demoted. If not, re-run `pulumi up` to apply the IaC baseline storage. |
+| `node-architecture` | A node is not `linux` and `amd64` or `arm64` | Not expected from the IaC, which only provisions amd64 instance types | `kubectl get nodes -L kubernetes.io/os,kubernetes.io/arch`. Remove any node pool you added by hand with another OS or architecture. |
 
 Other common problems:
 
