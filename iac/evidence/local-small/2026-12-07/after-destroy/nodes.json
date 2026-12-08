@@ -1,0 +1,17 @@
+[
+  {
+    "name": "kubeclaw-iac-local-control-plane",
+    "proxyArpAnnotation": "1",
+    "taints": [
+      {
+        "effect": "NoSchedule",
+        "key": "node-role.kubernetes.io/control-plane"
+      }
+    ]
+  },
+  {
+    "name": "kubeclaw-iac-local-worker",
+    "proxyArpAnnotation": "1",
+    "taints": []
+  }
+]

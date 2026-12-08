@@ -1,0 +1,2 @@
+kubeclaw-iac-local-worker net.ipv4.conf.all.proxy_arp=1
+kubeclaw-iac-local-control-plane net.ipv4.conf.all.proxy_arp=1
