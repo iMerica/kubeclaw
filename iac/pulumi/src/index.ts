@@ -4,6 +4,13 @@ import { parseStackConfig } from "./config.js";
 import { applyBaseline } from "./baseline/index.js";
 import { getProvider } from "./providers/registry.js";
 import { KubeclawCluster } from "./components.js";
+import {
+  EKS_DEMOTE_DEFAULTS,
+  EKS_STORAGE_PARAMETERS,
+  EKS_STORAGE_PROVISIONER,
+  S3_CA_PLACEHOLDER,
+} from "./providers/aws/index.js";
+import { eksContextName } from "./providers/aws/kubeconfig.js";
 import { clusterLocation } from "./providers/gcp/cluster.js";
 import {
   GCS_CA_PLACEHOLDER,
@@ -20,7 +27,7 @@ const root = new KubeclawCluster(spec.stack);
 const provider = getProvider(spec.cloud, cfg.local, cfg.gcp, cfg.aws);
 const cluster = provider.provision(spec, { parent: root });
 
-// The baseline is wired for gcp (Wave 3) and the local pseudo-provider. aws lands in Wave 4.
+// The shared baseline is wired for gcp (Wave 3), aws (Wave 4) and the local pseudo-provider.
 function baselineFor(): pulumi.Output<ClusterHandoff> | undefined {
   if (cfg.cloud === "local" && cfg.local) {
     return applyBaseline({
@@ -50,6 +57,21 @@ function baselineFor(): pulumi.Output<ClusterHandoff> | undefined {
         demoteDefaults: GKE_DEMOTE_DEFAULTS,
       },
       caBundlePem: cfg.gcp.caBundlePem ?? GCS_CA_PLACEHOLDER,
+    }).handoff;
+  }
+  if (cfg.cloud === "aws" && cfg.aws) {
+    return applyBaseline({
+      spec,
+      cluster,
+      provider,
+      kubeContext: eksContextName(spec.region, cfg.aws.accountId, spec.stack),
+      authPlugin: "aws-eks-get-token",
+      storage: {
+        provisioner: EKS_STORAGE_PROVISIONER,
+        parameters: EKS_STORAGE_PARAMETERS,
+        demoteDefaults: EKS_DEMOTE_DEFAULTS,
+      },
+      caBundlePem: cfg.aws.caBundlePem ?? S3_CA_PLACEHOLDER,
     }).handoff;
   }
   return undefined;

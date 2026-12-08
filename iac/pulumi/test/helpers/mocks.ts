@@ -66,6 +66,13 @@ export async function runProgram(
           state.endpoint = "203.0.113.10";
           state.masterAuth = { clusterCaCertificate: "Q0FEQVRB" };
         }
+        if (args.type === "aws:eks/cluster:Cluster") {
+          state.endpoint = "https://ABCDEF.gr7.us-east-1.eks.amazonaws.com";
+          state.certificateAuthority = { data: "Q0FEQVRB" };
+        }
+        if (args.type === "aws:s3/bucketV2:BucketV2")
+          state.arn = `arn:aws:s3:::${String(args.inputs["bucket"])}`;
+        if (args.type === "aws:iam/accessKey:AccessKey") state.secret = "mock-secret";
         return { id: `${args.name}-id`, state };
       },
       call(args) {
