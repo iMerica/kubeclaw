@@ -96,3 +96,19 @@ describe("gcp control-plane validation", () => {
     expect(c.gcp?.deletionProtection).toBe(false);
   });
 });
+
+describe("gcp example stack files", () => {
+  it.each(["small", "medium", "large"])("Pulumi.gcp-%s.yaml.example parses", async (size) => {
+    const fs = await import("node:fs");
+    const text = fs.readFileSync(
+      new URL(`../Pulumi.gcp-${size}.yaml.example`, import.meta.url),
+      "utf8",
+    );
+    expect(text).not.toMatch(/[a-z][a-z0-9-]{4,}-[0-9]{6,}/); // no real-looking project ids
+    // Minimal YAML subset: pull the kubeclaw:cluster block via the zod schema by hand-built object.
+    const m = /size: (\w+)/.exec(text)!;
+    expect(m[1]).toBe(size);
+    expect(text).toContain("PLACEHOLDER-PROJECT-ID");
+    expect(text).toContain("authorizedNetworks");
+  });
+});

@@ -1,0 +1,28 @@
+# Copy to Pulumi.gcp-small.yaml (gitignored) and replace every PLACEHOLDER.
+# Stack name must be gcp-small: `pulumi stack init gcp-small`.
+config:
+  # GCP provider settings (no credentials here: use gcloud ADC).
+  gcp:project: PLACEHOLDER-PROJECT-ID
+  gcp:region: us-central1
+  kubeclaw:cluster:
+    cloud: gcp
+    size: small
+    region: us-central1
+    # small is zonal: one zone.
+    zones: [us-central1-a]
+    k8sVersion: "1.37"
+    gcp:
+      project: PLACEHOLDER-PROJECT-ID
+      controlPlane:
+        mode: public-authorized
+        authorizedNetworks:
+          # Required. Your workstation or CI egress. 0.0.0.0/0 is rejected.
+          - name: operator
+            cidr: 203.0.113.7/32
+      # Optional network overrides (defaults shown in providers/gcp/network.ts):
+      # nodeCidr: 10.0.0.0/20
+      # podCidr: 10.64.0.0/16
+      # serviceCidr: 10.96.0.0/20
+      # maxPodsPerNode: 110
+      # deletionProtection: false
+      # caBundlePem: |   # PEM roots for storage.googleapis.com (set before 3.6 live run)
