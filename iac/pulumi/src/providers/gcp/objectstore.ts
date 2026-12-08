@@ -30,6 +30,7 @@ export interface GcsObjectStoreArgs {
 export class GcsObjectStore extends pulumi.ComponentResource {
   public readonly bucket: gcp.storage.Bucket;
   public readonly serviceAccount: gcp.serviceaccount.Account;
+  public readonly bucketAccess: gcp.storage.BucketIAMMember;
   public readonly hmacKey: gcp.storage.HmacKey;
   public readonly result: ObjectStoreResult;
 
@@ -85,7 +86,7 @@ export class GcsObjectStore extends pulumi.ComponentResource {
     );
 
     // Bucket-scoped binding only.
-    new gcp.storage.BucketIAMMember(
+    this.bucketAccess = new gcp.storage.BucketIAMMember(
       `${name}-objectadmin`,
       {
         bucket: this.bucket.name,
