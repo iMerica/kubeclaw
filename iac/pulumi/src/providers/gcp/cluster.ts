@@ -83,6 +83,8 @@ export class GkeCluster extends pulumi.ComponentResource {
         nodeLocations,
         // Standard mode: enableAutopilot is intentionally never set.
         minMasterVersion: spec.k8sVersion,
+        // Pinned so the k8s-version-floor policy can read it at preview time.
+        nodeVersion: spec.k8sVersion,
         // Extended is unsupported by Agent Substrate. Stable tops out at 1.36, so 1.37 needs Rapid.
         releaseChannel: { channel: minor >= 37 ? "RAPID" : "REGULAR" },
         ...(needsBetaApis ? { enableK8sBetaApis: { enabledApis: [...BETA_CERT_APIS] } } : {}),
