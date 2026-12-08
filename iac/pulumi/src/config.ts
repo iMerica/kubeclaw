@@ -67,6 +67,50 @@ export const gcpSchema = z
   .strict();
 export type GcpConfig = z.infer<typeof gcpSchema>;
 
+/** AWS settings. Availability zones come from the top-level `zones` (explicit, no lookup; see providers/aws/index.ts). */
+export const awsSchema = z
+  .object({
+    accountId: z.string().regex(/^\d{12}$/, "aws.accountId must be 12 digits"),
+    /** IAM user/role ARN that becomes cluster-admin via an EKS access entry (the creator is not auto-admin). */
+    adminPrincipalArn: z
+      .string()
+      .regex(
+        /^arn:aws[a-z-]*:iam::\d{12}:(user|role)\/.+$/,
+        "aws.adminPrincipalArn must be an IAM user or role ARN",
+      ),
+    vpcCidr: cidr.optional(),
+    /** Public API endpoint on/off. Default on (IAM-authenticated). */
+    endpointPublicAccess: z.boolean().optional(),
+    endpointPrivateAccess: z.boolean().optional(),
+    /** CIDRs allowed on the public endpoint. Default 0.0.0.0/0 (still IAM-authenticated). */
+    endpointAccessCidrs: z.array(cidr).optional(),
+    logTypes: z
+      .array(z.enum(["api", "audit", "authenticator", "controllerManager", "scheduler"]))
+      .optional(),
+    /** Overrides for the pinned managed add-on versions. */
+    addonVersions: z
+      .record(
+        z.enum([
+          "vpc-cni",
+          "coredns",
+          "kube-proxy",
+          "aws-ebs-csi-driver",
+          "eks-pod-identity-agent",
+        ]),
+        z.string().min(1),
+      )
+      .optional(),
+    deletionProtection: z.boolean().optional(),
+    amiFamily: z.enum(["al2023", "bottlerocket"]).optional(),
+    /** S3 bucket name. Default kubeclaw-<stack>-snapshots-<accountId> (names are global). */
+    bucketName: z.string().min(3).max(63).optional(),
+    kmsKeyArn: z.string().optional(),
+    /** PEM roots for s3.<region>.amazonaws.com (the KubeClaw client has no system roots). */
+    caBundlePem: z.string().optional(),
+  })
+  .strict();
+export type AwsConfig = z.infer<typeof awsSchema>;
+
 export const stackConfigSchema = z
   .object({
     cloud: z.enum(["gcp", "aws", "azure", "local"], {
@@ -86,10 +130,7 @@ export const stackConfigSchema = z
     tags: z.record(z.string(), z.string()).default({}),
     gcp: gcpSchema.optional(),
     local: localSchema.optional(),
-    aws: z
-      .object({ accountId: z.string().regex(/^\d{12}$/, "aws.accountId must be 12 digits") })
-      .strict()
-      .optional(),
+    aws: awsSchema.optional(),
   })
   .strict()
   .superRefine((c, ctx) => {
@@ -124,8 +165,18 @@ export const stackConfigSchema = z
       ctx.addIssue({
         code: "custom",
         path: ["aws"],
-        message: "aws.accountId is required when cloud=aws",
+        message: "aws.accountId and aws.adminPrincipalArn are required when cloud=aws",
       });
+    }
+    if (c.cloud === "aws") {
+      const want = c.size === "small" ? 1 : 3;
+      if ((c.zones?.length ?? 0) !== want) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["zones"],
+          message: `zones must list exactly ${want} availability zone(s) for aws size ${c.size} (e.g. ${c.region}a)`,
+        });
+      }
     }
     if (c.cloud === "local" && !c.local) {
       ctx.addIssue({

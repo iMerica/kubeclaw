@@ -16,7 +16,13 @@ const cfg = (extra: object = {}, cloud: "gcp" | "aws" = "gcp", size = "small") =
             controlPlane: { authorizedNetworks: [{ name: "office", cidr: "198.51.100.0/24" }] },
           },
         }
-      : { aws: { accountId: "123456789012" } }),
+      : {
+          aws: {
+            accountId: "123456789012",
+            adminPrincipalArn: "arn:aws:iam::123456789012:role/admin",
+          },
+          zones: size === "small" ? ["us-east-1a"] : ["us-east-1a", "us-east-1b", "us-east-1c"],
+        }),
     ...extra,
   });
 

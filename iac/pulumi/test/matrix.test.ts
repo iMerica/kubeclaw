@@ -70,7 +70,16 @@ describe.each(sizes)("program builds for gcp-%s with the real provider", (size) 
 describe.each(["aws"] as const)("program builds for %s (still stubbed)", (cloud) => {
   it.each(sizes)("%s: registers only the root component", async (size) => {
     const { resources, outputs } = await runProgram(
-      { cloud, size, region: "us-east-1", aws: { accountId: "123456789012" } },
+      {
+        cloud,
+        size,
+        region: "us-east-1",
+        zones: size === "small" ? ["us-east-1a"] : ["us-east-1a", "us-east-1b", "us-east-1c"],
+        aws: {
+          accountId: "123456789012",
+          adminPrincipalArn: "arn:aws:iam::123456789012:role/admin",
+        },
+      },
       { stack: `${cloud}-${size}` },
     );
     expect(findResources(resources, "kubeclaw:cluster:Cluster")).toHaveLength(1);

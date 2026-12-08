@@ -31,6 +31,23 @@ describe("parseStackConfig", () => {
       /aws\.accountId/,
     );
   });
+  const awsOk = {
+    cloud: "aws",
+    size: "small",
+    region: "us-east-1",
+    zones: ["us-east-1a"],
+    aws: { accountId: "123456789012", adminPrincipalArn: "arn:aws:iam::123456789012:role/admin" },
+  };
+  it("accepts a complete aws block", () => {
+    expect(parseStackConfig(awsOk).aws?.adminPrincipalArn).toContain("role/admin");
+  });
+  it("aws needs an admin principal ARN and the right AZ count", () => {
+    expect(() => parseStackConfig({ ...awsOk, aws: { accountId: "123456789012" } })).toThrow(
+      /adminPrincipalArn/,
+    );
+    expect(() => parseStackConfig({ ...awsOk, zones: undefined })).toThrow(/exactly 1/);
+    expect(() => parseStackConfig({ ...awsOk, size: "medium" })).toThrow(/exactly 3/);
+  });
   it("rejects spot outside large", () => {
     expect(() => parseStackConfig({ ...ok, workerSpot: true })).toThrow(/workerSpot/);
   });

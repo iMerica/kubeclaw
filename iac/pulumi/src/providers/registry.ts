@@ -8,9 +8,9 @@
  *
  * `local` (kind, tests only) is exposed solely when `cloud: local` is configured.
  */
-import type { GcpConfig, LocalConfig } from "../config.js";
+import type { AwsConfig, GcpConfig, LocalConfig } from "../config.js";
 import type { CloudId, CloudProvider } from "../types.js";
-import { awsProvider } from "./aws/index.js";
+import { awsOptionsFromConfig, awsProvider, createAwsProvider } from "./aws/index.js";
 import { createGcpProvider, gcpOptionsFromConfig, gcpProvider } from "./gcp/index.js";
 import { createLocalProvider } from "./local/index.js";
 
@@ -19,7 +19,12 @@ const PROVIDERS: Partial<Record<CloudId, CloudProvider>> = {
   aws: awsProvider,
 };
 
-export function getProvider(cloud: CloudId, local?: LocalConfig, gcp?: GcpConfig): CloudProvider {
+export function getProvider(
+  cloud: CloudId,
+  local?: LocalConfig,
+  gcp?: GcpConfig,
+  aws?: AwsConfig,
+): CloudProvider {
   if (cloud === "azure") {
     throw new Error("Cloud 'azure' is planned for Wave 6 and is not supported yet");
   }
@@ -28,6 +33,7 @@ export function getProvider(cloud: CloudId, local?: LocalConfig, gcp?: GcpConfig
     return createLocalProvider(local);
   }
   if (cloud === "gcp" && gcp) return createGcpProvider(gcpOptionsFromConfig(gcp));
+  if (cloud === "aws" && aws) return createAwsProvider(awsOptionsFromConfig(aws));
   const p = PROVIDERS[cloud];
   if (!p) throw new Error(`No provider registered for cloud '${cloud}'`);
   return p;
