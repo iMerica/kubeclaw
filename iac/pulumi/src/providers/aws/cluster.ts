@@ -34,15 +34,19 @@ export const EBS_CSI_SERVICE_ACCOUNT = "ebs-csi-controller-sa";
 export const EBS_CSI_POLICY_ARN = "arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy";
 
 /**
- * Pinned managed add-on versions for K8s 1.37. SOURCE: not yet verified against AWS (no credentials
- * offline). Confirm before any live run with:
- *   aws eks describe-addon-versions --kubernetes-version 1.37 --addon-name <name>
- * and override via `aws.addonVersions` stack config. Phase 4.6 must record the confirmed values.
+ * Pinned managed add-on versions for K8s 1.37.
+ * VERIFIED 2026-12-08 against the AWS docs version tables:
+ *   vpc-cni     https://docs.aws.amazon.com/eks/latest/userguide/managing-vpc-cni.html
+ *   coredns     https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
+ *   kube-proxy  https://docs.aws.amazon.com/eks/latest/userguide/managing-kube-proxy.html
+ * UNVERIFIED (no 1.37 row in AWS docs): aws-ebs-csi-driver, eks-pod-identity-agent. Phase 4.6 must
+ * confirm them with `aws eks describe-addon-versions --kubernetes-version 1.37 --addon-name <name>`.
+ * Override any of them via `aws.addonVersions` stack config.
  */
 export const DEFAULT_ADDON_VERSIONS = {
-  "vpc-cni": "v1.21.1-eksbuild.1",
-  coredns: "v1.13.1-eksbuild.1",
-  "kube-proxy": "v1.37.0-eksbuild.1",
+  "vpc-cni": "v1.23.2-eksbuild.12",
+  coredns: "v1.14.7-eksbuild.35",
+  "kube-proxy": "v1.37.0-eksbuild.39",
   "aws-ebs-csi-driver": "v1.53.0-eksbuild.1",
   "eks-pod-identity-agent": "v1.3.10-eksbuild.1",
 } as const;
