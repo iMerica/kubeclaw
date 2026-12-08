@@ -2,6 +2,7 @@ import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
 import type { AwsConfig } from "../../config.js";
 import type { CloudProvider, ClusterResult, ClusterSpec } from "../../types.js";
+import { ClusterAutoscaler } from "./autoscaler.js";
 import { EksCluster, type EksClusterArgs } from "./cluster.js";
 import { eksContextName, eksKubeconfig } from "./kubeconfig.js";
 import { awsMachineType } from "./machines.js";
@@ -108,6 +109,12 @@ export function createAwsProvider(options: AwsProviderOptions = {}): CloudProvid
         `${spec.stack}-eks`,
         { kubeconfig, context },
         { ...opts, dependsOn: [groups, ...Object.values(eks.addons)] },
+      );
+      // IaC-owned cluster infra (ADR-IAC-006), not a KubeClaw component.
+      new ClusterAutoscaler(
+        `${spec.stack}-autoscaler`,
+        { spec, eks, groups, accountId, k8sProvider },
+        opts,
       );
       return {
         clusterName: eks.cluster.name,

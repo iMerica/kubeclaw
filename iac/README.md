@@ -138,6 +138,8 @@ pulumi up
 
 The CNI is the AWS VPC CNI with NetworkPolicy enforcement. The handoff verify runs a negative-egress probe to confirm it enforces.
 
+EKS also gets the Kubernetes Cluster Autoscaler (Helm chart 9.61.0, app v1.37.0) in `kube-system`, so worker groups scale on pending pods. It is cluster infrastructure owned by this IaC, not a KubeClaw component. It authenticates with EKS Pod Identity and may only scale this stack's node group ASGs (tag `k8s.io/cluster-autoscaler/<stack>=owned`). GKE uses its built-in autoscaler.
+
 ## Handoff to KubeClaw
 
 `scripts/handoff.sh <stack>` reads the stack outputs and writes, with mode 0600 in a 0700 directory:

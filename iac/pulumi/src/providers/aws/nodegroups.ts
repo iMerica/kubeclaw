@@ -18,7 +18,7 @@
  * pod credentials. Raise `imdsHopLimit` only if a CNI change needs it.
  *
  * Autoscaling: managed node groups do not react to pending pods. Decision: Cluster Autoscaler (auto-discovery
- * by the k8s.io/cluster-autoscaler tags set below) is the follow-up; Karpenter is rejected for v1. Not installed here.
+ * by the k8s.io/cluster-autoscaler tags set below), installed by autoscaler.ts; Karpenter is rejected for v1.
  */
 import * as aws from "@pulumi/aws";
 import * as pulumi from "@pulumi/pulumi";
@@ -180,7 +180,7 @@ export class EksNodeGroups extends pulumi.ComponentResource {
           taints: p.taints.map((t) => ({ key: t.key, value: t.value, effect: EFFECTS[t.effect] })),
           tags: {
             ...poolTags,
-            // Cluster Autoscaler auto-discovery (follow-up).
+            // Cluster Autoscaler auto-discovery (autoscaler.ts).
             "k8s.io/cluster-autoscaler/enabled": "true",
             [`k8s.io/cluster-autoscaler/${spec.stack}`]: "owned",
           },
