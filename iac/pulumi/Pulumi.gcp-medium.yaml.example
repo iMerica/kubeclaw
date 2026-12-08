@@ -1,28 +1,41 @@
 # Copy to Pulumi.gcp-medium.yaml (gitignored) and replace every PLACEHOLDER.
 # Stack name must be gcp-medium: `pulumi stack init gcp-medium`.
 config:
-  # GCP provider settings (no credentials here: use gcloud ADC).
+  # GCP project for the provider (no credentials here: use gcloud ADC).
   gcp:project: PLACEHOLDER-PROJECT-ID
+  # GCP region for the provider. Must match kubeclaw:cluster region.
   gcp:region: us-central1
   kubeclaw:cluster:
+    # Cloud provider module to use.
     cloud: gcp
+    # Size profile (medium). See iac/COSTS.md for the cost estimate.
     size: medium
+    # Cloud region.
     region: us-central1
-    # Optional: pin zones (regional cluster). Omit to let GKE pick.
-    # zones: [us-central1-a, us-central1-b, us-central1-c]
+    # Zones: three zones (regional). Explicit list so offline previews need no credentials.
+    zones: [us-central1-a, us-central1-b, us-central1-c]
+    # Kubernetes minor version (KubeClaw needs 1.37 for GA PodCertificateRequest and ClusterTrustBundle).
     k8sVersion: "1.37"
     gcp:
+      # GCP project id that owns the cluster.
       project: PLACEHOLDER-PROJECT-ID
       controlPlane:
+        # public-authorized (default) or private.
         mode: public-authorized
         authorizedNetworks:
           # Required. Your workstation or CI egress. 0.0.0.0/0 is rejected.
           - name: operator
             cidr: 203.0.113.7/32
       # Optional network overrides (defaults shown in providers/gcp/network.ts):
+      # Node subnet CIDR.
       # nodeCidr: 10.0.0.0/20
+      # Pod secondary range CIDR.
       # podCidr: 10.64.0.0/16
+      # Service secondary range CIDR.
       # serviceCidr: 10.96.0.0/20
+      # Max pods per node.
       # maxPodsPerNode: 110
+      # Protect the cluster from deletion (default: on for medium and large, off for small).
       # deletionProtection: true
-      # caBundlePem: |   # PEM roots for storage.googleapis.com (set before 3.6 live run)
+      # PEM roots for storage.googleapis.com (set before the 3.6 live run).
+      # caBundlePem: |

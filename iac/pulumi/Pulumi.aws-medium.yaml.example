@@ -1,33 +1,45 @@
 # Copy to Pulumi.aws-medium.yaml (gitignored) and replace every PLACEHOLDER.
 # Stack name must be aws-medium: `pulumi stack init aws-medium`.
 config:
-  # AWS provider settings (no credentials here: use your usual AWS profile / SSO / env).
+  # AWS region for the provider (no credentials here: use your usual AWS profile / SSO / env).
   aws:region: us-east-1
   kubeclaw:cluster:
+    # Cloud provider module to use.
     cloud: aws
+    # Size profile (medium). See iac/COSTS.md for the cost estimate.
     size: medium
+    # Cloud region.
     region: us-east-1
-    # medium spans three AZs: list exactly three.
-    # Explicit list (no AZ lookup, so offline previews need no credentials).
+    # Zones: three zones (regional). Explicit list so offline previews need no credentials.
     zones: [us-east-1a, us-east-1b, us-east-1c]
+    # Kubernetes minor version (KubeClaw needs 1.37 for GA PodCertificateRequest and ClusterTrustBundle).
     k8sVersion: "1.37"
     aws:
-      accountId: "000000000000"   # PLACEHOLDER: your 12-digit AWS account id
-      # PLACEHOLDER: IAM user or role that becomes cluster-admin (the creator is not auto-admin).
+      # Your 12-digit AWS account id.
+      accountId: "000000000000"   # PLACEHOLDER
+      # IAM user or role that becomes cluster-admin (the creator is not auto-admin).
       adminPrincipalArn: arn:aws:iam::000000000000:role/PLACEHOLDER-admin
       # Required while the public endpoint is on. Your workstation or CI egress. 0.0.0.0/0 is rejected.
       # (Or set endpointPublicAccess: false for a private-only endpoint, which needs no CIDRs.)
       endpointAccessCidrs: [203.0.113.7/32]   # PLACEHOLDER
+      # Public API endpoint on or off (default on).
       # endpointPublicAccess: true
+      # Private API endpoint on or off.
       # endpointPrivateAccess: true
+      # Control plane log types to ship to CloudWatch.
       # logTypes: [api, audit, authenticator]
+      # VPC CIDR.
       # vpcCidr: 10.0.0.0/16
-      # amiFamily: al2023            # or bottlerocket
+      # Node AMI family: al2023 or bottlerocket.
+      # amiFamily: al2023
+      # Protect the cluster from deletion.
       # deletionProtection: false
-      # Pinned add-on versions can be overridden (see providers/aws/cluster.ts):
+      # Override pinned managed add-on versions (see providers/aws/cluster.ts).
       # addonVersions:
       #   vpc-cni: v1.23.2-eksbuild.12
-      # Default bucket: kubeclaw-aws-medium-snapshots-<accountId>. Override if it collides.
+      # Snapshot bucket name. Default kubeclaw-aws-medium-snapshots-<accountId>. Override if it collides.
       # bucketName: PLACEHOLDER-unique-bucket-name
+      # KMS key for bucket encryption.
       # kmsKeyArn: arn:aws:kms:us-east-1:000000000000:key/PLACEHOLDER
-      # caBundlePem: |   # PEM roots for s3.us-east-1.amazonaws.com (set before the 4.6 live run)
+      # PEM roots for s3.us-east-1.amazonaws.com (set before the 4.6 live run).
+      # caBundlePem: |
