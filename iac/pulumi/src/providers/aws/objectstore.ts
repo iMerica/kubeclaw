@@ -36,6 +36,9 @@ export class S3ObjectStore extends pulumi.ComponentResource {
   public readonly versioning: aws.s3.BucketVersioningV2;
   public readonly lifecycle: aws.s3.BucketLifecycleConfigurationV2;
   public readonly bucketPolicy: aws.s3.BucketPolicy;
+  public readonly user: aws.iam.User;
+  public readonly userPolicy: aws.iam.UserPolicy;
+  public readonly accessKey: aws.iam.AccessKey;
 
   constructor(name: string, args: S3ObjectStoreArgs, opts?: pulumi.ComponentResourceOptions) {
     super("kubeclaw:aws:S3ObjectStore", name, {}, opts);
@@ -155,5 +158,55 @@ export class S3ObjectStore extends pulumi.ComponentResource {
       { bucket: this.bucket.id, policy: policyDoc },
       { parent: this, dependsOn: [this.publicAccessBlock] },
     );
+
+    // Dedicated principal, least privilege: object actions on bucket/* and list/location on the bucket only.
+    this.user = new aws.iam.User(
+      `${name}-user`,
+      { name: `kubeclaw-${spec.stack}-objstore`.slice(0, 64), tags: spec.tags },
+      child,
+    );
+
+    this.userPolicy = new aws.iam.UserPolicy(
+      `${name}-user-policy`,
+      {
+        user: this.user.name,
+        policy: pulumi.jsonStringify({
+          Version: "2012-10-17",
+          Statement: [
+            {
+              Sid: "BucketList",
+              Effect: "Allow",
+              Action: ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads"],
+              Resource: [this.bucket.arn],
+            },
+            {
+              Sid: "ObjectRW",
+              Effect: "Allow",
+              Action: [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:DeleteObject",
+                "s3:AbortMultipartUpload",
+                "s3:ListMultipartUploadParts",
+              ],
+              Resource: [pulumi.interpolate`${this.bucket.arn}/*`],
+            },
+            ...(args.kmsKeyArn
+              ? [
+                  {
+                    Sid: "KmsUse",
+                    Effect: "Allow",
+                    Action: ["kms:GenerateDataKey", "kms:Decrypt"],
+                    Resource: [args.kmsKeyArn],
+                  },
+                ]
+              : []),
+          ],
+        }),
+      },
+      child,
+    );
+
+    this.accessKey = new aws.iam.AccessKey(`${name}-key`, { user: this.user.name }, child);
   }
 }
