@@ -186,7 +186,7 @@ After `destroy`, confirm in the cloud console that no disks, load balancers, NAT
 
 ## Troubleshooting
 
-Each row maps a preflight check (as coded in `internal/backend/kubernetes/bootstrap/preflight.go`) to the likely IaC-side cause. The IaC owns rows 1, 5, 7, 8 and 9. The rest are KubeClaw or Agent Substrate responsibilities, listed so you know not to look in the IaC.
+Each row maps a preflight check (as coded in `internal/backend/kubernetes/bootstrap/preflight.go`) to the likely IaC-side cause. The IaC owns rows 1, 5, 7 and 8, and its machine types keep row 9 green. The rest are KubeClaw or Agent Substrate responsibilities, listed so you know not to look in the IaC.
 
 | Preflight check | Typical failure | Likely IaC cause | What to do |
 |---|---|---|---|
