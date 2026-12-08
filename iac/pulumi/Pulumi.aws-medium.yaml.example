@@ -1,0 +1,32 @@
+# Copy to Pulumi.aws-medium.yaml (gitignored) and replace every PLACEHOLDER.
+# Stack name must be aws-medium: `pulumi stack init aws-medium`.
+config:
+  # AWS provider settings (no credentials here: use your usual AWS profile / SSO / env).
+  aws:region: us-east-1
+  kubeclaw:cluster:
+    cloud: aws
+    size: medium
+    region: us-east-1
+    # medium spans three AZs: list exactly three.
+    # Explicit list (no AZ lookup, so offline previews need no credentials).
+    zones: [us-east-1a, us-east-1b, us-east-1c]
+    k8sVersion: "1.37"
+    aws:
+      accountId: "000000000000"   # PLACEHOLDER: your 12-digit AWS account id
+      # PLACEHOLDER: IAM user or role that becomes cluster-admin (the creator is not auto-admin).
+      adminPrincipalArn: arn:aws:iam::000000000000:role/PLACEHOLDER-admin
+      # Optional. Restrict the public API endpoint to your workstation or CI egress.
+      # endpointAccessCidrs: [203.0.113.7/32]
+      # endpointPublicAccess: true
+      # endpointPrivateAccess: true
+      # logTypes: [api, audit, authenticator]
+      # vpcCidr: 10.0.0.0/16
+      # amiFamily: al2023            # or bottlerocket
+      # deletionProtection: false
+      # Pinned add-on versions can be overridden (see providers/aws/cluster.ts):
+      # addonVersions:
+      #   vpc-cni: v1.23.2-eksbuild.12
+      # Default bucket: kubeclaw-aws-medium-snapshots-<accountId>. Override if it collides.
+      # bucketName: PLACEHOLDER-unique-bucket-name
+      # kmsKeyArn: arn:aws:kms:us-east-1:000000000000:key/PLACEHOLDER
+      # caBundlePem: |   # PEM roots for s3.us-east-1.amazonaws.com (set before the 4.6 live run)
