@@ -128,13 +128,14 @@ expect_verdict_deny() {
 cleanup() {
   rc=$?
   if [ "$deployed" -eq 1 ]; then
-    step uninstall-on-exit "$kubeclaw_bin" uninstall --kubeconfig "$kubeconfig_path" || true
+    KUBECONFIG="$kubeconfig_path" step uninstall-on-exit "$kubeclaw_bin" uninstall || true
   fi
   printf 'evidence: %s (exit %s)\n' "$evidence" "$rc"
 }
 trap cleanup EXIT
 
-kc=("$kubeclaw_bin" --kubeconfig "$kubeconfig_path")
+export KUBECONFIG="$kubeconfig_path"
+kc=("$kubeclaw_bin")
 step handoff "${script_dir}/handoff.sh" "$stack" --pulumi-dir "$pulumi_dir" --out-dir "$out_dir"
 cp "$handoff_path" "${evidence}/handoff.yaml"
 context="$(grep -E '^\s*context:' "$handoff_path" | head -1 | awk '{print $2}' | tr -d '"')"

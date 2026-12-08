@@ -164,8 +164,8 @@ Options: `--out-dir DIR`, `--pulumi-dir DIR`, `--skip-cni-probe`, `--no-verify`.
 After the verify passes, the script prints the next commands. Agent Substrate must be installed first (not done by the IaC and no `kubeclaw` command does it today):
 
 ```sh
-kubeclaw deploy --kubeconfig ~/.kubeclaw/clusters/<stack>.kubeconfig --context <context> --dry-run -f workload.yaml
-kubeclaw deploy --kubeconfig ~/.kubeclaw/clusters/<stack>.kubeconfig --context <context> -f workload.yaml
+KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw deploy --context <context> --dry-run -f workload.yaml
+KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw deploy --context <context> -f workload.yaml
 ```
 
 The context name is printed by the script and stored in the handoff file. Write `workload.yaml` as described in the repository root README.
@@ -175,7 +175,7 @@ The context name is printed by the script and stored in the handoff file. Write 
 Remove KubeClaw first, then the cluster. Order matters: destroying the cluster with workloads and cloud-created disks or load balancers still attached can leave orphaned resources that block VPC deletion.
 
 ```sh
-kubeclaw uninstall --kubeconfig ~/.kubeclaw/clusters/<stack>.kubeconfig   # add --dry-run to preview
+KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw uninstall   # uses the current context; add --dry-run to preview
 cd iac/pulumi
 pulumi destroy --stack <stack>
 ```

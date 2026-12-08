@@ -159,5 +159,5 @@ POLICY
 fi
 
 printf '\nNext (Agent Substrate must be installed first, see HANDOFF-CONTRACT section 1):\n'
-printf '  kubeclaw deploy --kubeconfig %s --context %s --dry-run -f workload.yaml\n' "$kubeconfig_path" "$kube_context"
-printf '  kubeclaw deploy --kubeconfig %s --context %s -f workload.yaml\n' "$kubeconfig_path" "$kube_context"
+printf '  KUBECONFIG=%s kubeclaw deploy --context %s --dry-run -f workload.yaml\n' "$kubeconfig_path" "$kube_context"
+printf '  KUBECONFIG=%s kubeclaw deploy --context %s -f workload.yaml\n' "$kubeconfig_path" "$kube_context"
