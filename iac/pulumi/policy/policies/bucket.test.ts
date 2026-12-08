@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gcsBucketPrivate, s3BucketPrivate } from "./bucket-https-private.js";
+import { gcsBucketPrivate, s3BucketAclUnknown, s3BucketPrivate } from "./bucket-https-private.js";
 import { runResourcePolicy, runStackPolicy } from "../testing.js";
 
 const GCS = "gcp:storage/bucket:Bucket";
@@ -87,5 +87,38 @@ describe("bucket-private-s3", () => {
     expect(
       run([bucket, { ...pab, props: { ...pab.props, restrictPublicBuckets: false } }, sse, tls]),
     ).toHaveLength(1);
+  });
+});
+
+describe("bucket-acl-unknown (advisory)", () => {
+  const unknownAcl = () => ({
+    type: "aws:s3/bucketV2:BucketV2",
+    name: "snap",
+    props: new Proxy(
+      {},
+      {
+        get(_t, k) {
+          if (k === "acl") throw new Error("string value at .acl can't be known during preview");
+          return undefined;
+        },
+      },
+    ) as Record<string, unknown>,
+  });
+  it("is advisory so it cannot fail a preview", () => {
+    expect(s3BucketAclUnknown.enforcementLevel).toBe("advisory");
+  });
+  it("notes a bucket whose ACL is unknown at preview", () => {
+    const out = runStackPolicy(s3BucketAclUnknown, [unknownAcl()]);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toContain("snap");
+    expect(out[0]).toContain("unknown at preview");
+  });
+  it("is silent for a known ACL and for non-bucket resources", () => {
+    expect(
+      runStackPolicy(s3BucketAclUnknown, [
+        { type: "aws:s3/bucketV2:BucketV2", props: { acl: "private" } },
+        { type: "aws:iam/role:Role", props: {} },
+      ]),
+    ).toEqual([]);
   });
 });

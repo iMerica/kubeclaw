@@ -34,10 +34,50 @@ export const IAC_OWNED_NAMES = [
   "kubeclaw-objectstore-ca",
 ];
 
-function forbidden(v: unknown): boolean {
+/** Pattern check with no allowlist: chart, release, file and repo values never get the IaC-owned exemption. */
+function forbiddenAny(v: unknown): boolean {
   if (typeof v !== "string") return false;
-  if (IAC_OWNED_NAMES.includes(v)) return false;
   return FORBIDDEN_NAMESPACES.includes(v) || FORBIDDEN_NAME.test(normalize(v));
+}
+
+/** Resource names and namespaces: the IaC-owned names are exempt (they are our own contract objects). */
+function forbiddenName(v: unknown): boolean {
+  if (typeof v === "string" && IAC_OWNED_NAMES.includes(v)) return false;
+  return forbiddenAny(v);
+}
+
+const UNKNOWN = Symbol("unknown at preview");
+
+/** Reads o[k]; returns UNKNOWN when the analyzer cannot know the value yet (access throws). */
+function read(o: Props | undefined, k: string): unknown {
+  if (o === undefined) return undefined;
+  try {
+    return o[k];
+  } catch {
+    return UNKNOWN;
+  }
+}
+
+/** Fields that identify what a Kubernetes resource installs. `strict` fields skip the owned-name allowlist. */
+function k8sFields(props: Props): { path: string; value: unknown; strict: boolean }[] {
+  const rawMd = read(props, "metadata");
+  const md = rawMd === UNKNOWN ? undefined : asRecord(rawMd);
+  const rawRepo = read(props, "repositoryOpts");
+  const repoOpts = rawRepo === UNKNOWN ? undefined : asRecord(rawRepo);
+  return [
+    { path: "chart", value: read(props, "chart"), strict: true },
+    { path: "releaseName", value: read(props, "releaseName"), strict: true },
+    { path: "file", value: read(props, "file"), strict: true },
+    { path: "repositoryOpts.repo", value: read(repoOpts, "repo"), strict: true },
+    { path: "name", value: read(props, "name"), strict: false },
+    { path: "namespace", value: read(props, "namespace"), strict: false },
+    { path: "metadata.name", value: rawMd === UNKNOWN ? UNKNOWN : read(md, "name"), strict: false },
+    {
+      path: "metadata.namespace",
+      value: rawMd === UNKNOWN ? UNKNOWN : read(md, "namespace"),
+      strict: false,
+    },
+  ];
 }
 
 /** Object.entries that skips values unknown at preview (reading them throws in the analyzer). */
@@ -71,21 +111,12 @@ export const noKubeclawComponents: ResourceValidationPolicy = {
   validateResource: (args, report) => {
     const props = args.props as Props;
     if (args.type.startsWith("kubernetes:")) {
-      const md = asRecord(props["metadata"]);
-      const candidates: unknown[] = [
-        props["chart"],
-        props["name"],
-        props["namespace"],
-        props["releaseName"],
-        props["file"],
-        md?.["name"],
-        md?.["namespace"],
-        asRecord(props["repositoryOpts"])?.["repo"],
-      ];
-      const bad = candidates.find(forbidden);
+      const bad = k8sFields(props).find((f) =>
+        f.strict ? forbiddenAny(f.value) : forbiddenName(f.value),
+      );
       if (bad !== undefined) {
         report(
-          `Kubernetes resource "${args.name}" (${args.type}) references KubeClaw-owned component "${String(bad)}". The kubeclaw CLI installs these, not the IaC.`,
+          `Kubernetes resource "${args.name}" (${args.type}) references KubeClaw-owned component "${String(bad.value)}". The kubeclaw CLI installs these, not the IaC.`,
         );
       }
     }
@@ -96,6 +127,28 @@ export const noKubeclawComponents: ResourceValidationPolicy = {
           `GKE resource "${args.name}" sets "${key}": cloud-managed Agent Substrate / Agent Gateway add-ons are not allowed (KubeClaw pins its own versions).`,
         );
       }
+    }
+  },
+};
+
+/**
+ * Advisory companion: values unknown at preview cannot be checked by the mandatory policy above, so say so
+ * instead of skipping silently. Advisory violations never fail a preview or update.
+ */
+export const noKubeclawComponentsUnknown: ResourceValidationPolicy = {
+  name: "no-kubeclaw-components-unknown",
+  description:
+    "Notes Kubernetes resource fields that are unknown at preview, so the no-kubeclaw-components check could not run on them.",
+  enforcementLevel: "advisory",
+  validateResource: (args, report) => {
+    if (!args.type.startsWith("kubernetes:")) return;
+    const unknown = k8sFields(args.props as Props)
+      .filter((f) => f.value === UNKNOWN)
+      .map((f) => f.path);
+    if (unknown.length > 0) {
+      report(
+        `Kubernetes resource "${args.name}" (${args.type}) has ${unknown.join(", ")} unknown at preview; no-kubeclaw-components could not check ${unknown.length === 1 ? "it" : "them"} until apply.`,
+      );
     }
   },
 };

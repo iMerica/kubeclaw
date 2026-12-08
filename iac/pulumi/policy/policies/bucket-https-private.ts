@@ -77,6 +77,7 @@ export const s3BucketPrivate: StackValidationPolicy = {
     for (const b of buckets) {
       // `acl` is computed by the provider, so reading it throws during preview ("can't be known").
       // An unknown ACL cannot be a literal public one; BucketOwnershipControls also disables ACLs.
+      // The advisory policy bucket-acl-unknown records that this check was skipped.
       let acl: unknown;
       try {
         acl = (b.props as Record<string, unknown>)["acl"];
@@ -85,6 +86,27 @@ export const s3BucketPrivate: StackValidationPolicy = {
       }
       if (acl === "public-read" || acl === "public-read-write") {
         report(`S3 bucket "${b.name}" uses a public ACL.`);
+      }
+    }
+  },
+};
+
+/** Advisory companion to bucket-private-s3: notes buckets whose ACL is unknown at preview. */
+export const s3BucketAclUnknown: StackValidationPolicy = {
+  name: "bucket-acl-unknown",
+  description:
+    "Notes S3 buckets whose ACL is unknown at preview, so the public-ACL check could not run on them.",
+  enforcementLevel: "advisory",
+  validateStack: (args, report) => {
+    for (const b of args.resources) {
+      if (b.type !== T.s3Bucket && b.type !== T.s3BucketV2) continue;
+      try {
+        void (b.props as Record<string, unknown>)["acl"];
+      } catch {
+        report(
+          `S3 bucket "${b.name}" has an ACL unknown at preview; the public-ACL check runs only at apply. ` +
+            "BucketOwnershipControls and the public access block still apply.",
+        );
       }
     }
   },

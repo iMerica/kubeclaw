@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { noKubeclawComponents } from "./no-kubeclaw-components.js";
+import { noKubeclawComponents, noKubeclawComponentsUnknown } from "./no-kubeclaw-components.js";
 import { workerPoolTaints } from "./worker-pool-taints.js";
 import { runResourcePolicy } from "../testing.js";
 
@@ -111,6 +111,45 @@ describe("no-kubeclaw-components", () => {
       run("kubernetes:helm.sh/v3:Release", { chart: "x", namespace: "ate-system" }),
     ).toHaveLength(1);
   });
+  it("applies the owned-name allowlist to names and namespaces only, not chart or releaseName", () => {
+    expect(
+      run("kubernetes:helm.sh/v3:Release", { chart: "kubeclaw-node-prep", namespace: "x" }),
+    ).toHaveLength(1);
+    expect(
+      run("kubernetes:helm.sh/v3:Release", { chart: "x", releaseName: "kubeclaw-iac-system" }),
+    ).toHaveLength(1);
+    expect(
+      run("kubernetes:helm.sh/v3:Release", {
+        chart: "x",
+        repositoryOpts: { repo: "https://charts.example.com/openclaw" },
+      }),
+    ).toHaveLength(1);
+  });
+  it("allows the Cluster Autoscaler release", () => {
+    expect(
+      run("kubernetes:helm.sh/v3:Release", {
+        name: "cluster-autoscaler",
+        chart: "cluster-autoscaler",
+        namespace: "kube-system",
+        repositoryOpts: { repo: "https://kubernetes.github.io/autoscaler" },
+      }),
+    ).toEqual([]);
+  });
+  it("does not throw on unknown fields and still checks the known ones", () => {
+    const unknownProps = (known: Record<string, unknown>) =>
+      new Proxy(known, {
+        get(t, k) {
+          if (typeof k === "string" && !(k in t)) {
+            throw new Error(`value at .${k} can't be known during preview`);
+          }
+          return Reflect.get(t, k);
+        },
+      });
+    expect(run("kubernetes:helm.sh/v3:Release", unknownProps({ chart: "cilium" }))).toEqual([]);
+    expect(run("kubernetes:helm.sh/v3:Release", unknownProps({ chart: "kubeclaw" }))).toHaveLength(
+      1,
+    );
+  });
   it("rejects GKE managed Agent Substrate / Agent Gateway fields", () => {
     expect(
       run("gcp:container/cluster:Cluster", {
@@ -142,5 +181,42 @@ describe("worker-pool-taints under the real analyzer", () => {
       },
     ]);
     expect(out).toEqual([]);
+  });
+});
+
+describe("no-kubeclaw-components-unknown (advisory)", () => {
+  const unknownProps = (known: Record<string, unknown>) =>
+    new Proxy(known, {
+      get(t, k) {
+        if (typeof k === "string" && !(k in t)) {
+          throw new Error(`value at .${k} can't be known during preview`);
+        }
+        return Reflect.get(t, k);
+      },
+    });
+  const run = (type: string, props: Record<string, unknown>) =>
+    runResourcePolicy(noKubeclawComponentsUnknown, [{ type, name: "r1", props }]);
+  it("is advisory so it cannot fail a preview", () => {
+    expect(noKubeclawComponentsUnknown.enforcementLevel).toBe("advisory");
+  });
+  it("notes unknown fields on Kubernetes resources", () => {
+    const out = run("kubernetes:helm.sh/v3:Release", unknownProps({ chart: "cilium" }));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toContain("unknown at preview");
+    expect(out[0]).toContain("namespace");
+  });
+  it("is silent when everything is known, and for non-Kubernetes types", () => {
+    expect(
+      run("kubernetes:core/v1:Namespace", {
+        chart: "a",
+        releaseName: "a",
+        file: "a",
+        repositoryOpts: {},
+        name: "a",
+        namespace: "a",
+        metadata: { name: "a", namespace: "a" },
+      }),
+    ).toEqual([]);
+    expect(run("aws:iam/role:Role", unknownProps({}))).toEqual([]);
   });
 });

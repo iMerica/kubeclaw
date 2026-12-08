@@ -99,8 +99,9 @@ function mutate(
 }
 
 describe("policy pack", () => {
-  it("has only mandatory policies with unique names", () => {
-    expect(policies.every((p) => p.enforcementLevel === "mandatory")).toBe(true);
+  it("has mandatory policies plus the two advisory unknown-value notes, with unique names", () => {
+    const advisory = policies.filter((p) => p.enforcementLevel !== "mandatory").map((p) => p.name);
+    expect(advisory.sort()).toEqual(["bucket-acl-unknown", "no-kubeclaw-components-unknown"]);
     expect(new Set(policies.map((p) => p.name)).size).toBe(policies.length);
   });
   it("accepts the compliant GKE and EKS programs", () => {
@@ -152,7 +153,9 @@ describe("policy pack", () => {
   it.each(bad)("%s rejects its violating fixture", (name, fixture) => {
     expect(violations(fixture)[name]).toBeGreaterThan(0);
   });
-  it("every policy has a violating fixture", () => {
-    expect(new Set(bad.map(([n]) => n))).toEqual(new Set(policies.map((p) => p.name)));
+  it("every mandatory policy has a violating fixture", () => {
+    expect(new Set(bad.map(([n]) => n))).toEqual(
+      new Set(policies.filter((p) => p.enforcementLevel === "mandatory").map((p) => p.name)),
+    );
   });
 });
