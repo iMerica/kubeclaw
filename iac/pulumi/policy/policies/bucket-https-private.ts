@@ -75,7 +75,14 @@ export const s3BucketPrivate: StackValidationPolicy = {
       );
     }
     for (const b of buckets) {
-      const acl = (b.props as Record<string, unknown>)["acl"];
+      // `acl` is computed by the provider, so reading it throws during preview ("can't be known").
+      // An unknown ACL cannot be a literal public one; BucketOwnershipControls also disables ACLs.
+      let acl: unknown;
+      try {
+        acl = (b.props as Record<string, unknown>)["acl"];
+      } catch {
+        continue;
+      }
       if (acl === "public-read" || acl === "public-read-write") {
         report(`S3 bucket "${b.name}" uses a public ACL.`);
       }

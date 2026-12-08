@@ -64,6 +64,22 @@ describe("bucket-private-s3", () => {
     expect(run([bucket, pab, sse, tls])).toEqual([]);
     expect(run([])).toEqual([]);
   });
+  it("tolerates an ACL that is unknown during preview but still flags a public one", () => {
+    const unknownAcl = {
+      ...bucket,
+      props: new Proxy(
+        {},
+        {
+          get(_t, k) {
+            if (k === "acl") throw new Error("string value at .acl can't be known during preview");
+            return undefined;
+          },
+        },
+      ) as Record<string, unknown>,
+    };
+    expect(run([unknownAcl, pab, sse, tls])).toEqual([]);
+    expect(run([{ ...bucket, props: { acl: "public-read" } }, pab, sse, tls])).toHaveLength(1);
+  });
   it("rejects each missing control", () => {
     expect(run([bucket, sse, tls])).toHaveLength(1);
     expect(run([bucket, pab, tls])).toHaveLength(1);

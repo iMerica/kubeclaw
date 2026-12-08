@@ -71,6 +71,9 @@ export class S3ObjectStore extends pulumi.ComponentResource {
     const bucketName = (args.bucketName ?? defaultBucketName(spec.stack, args.accountId))
       .toLowerCase()
       .slice(0, 63);
+    // Built from the (known) name, not bucket.arn, so policy documents resolve during preview and
+    // the policy pack can evaluate them offline.
+    const bucketArn = `arn:aws:s3:::${bucketName}`;
     const prefix = args.prefix ?? DEFAULT_OBJECT_PREFIX;
     if (!prefix.endsWith("/") || prefix.startsWith("/"))
       throw new Error(`prefix must end with '/' and not start with '/', got '${prefix}'`);
@@ -158,7 +161,7 @@ export class S3ObjectStore extends pulumi.ComponentResource {
       { parent: this, dependsOn: [this.versioning] },
     );
 
-    const policyDoc = pulumi.jsonStringify({
+    const policyDoc = JSON.stringify({
       Version: "2012-10-17",
       Statement: [
         {
@@ -166,7 +169,7 @@ export class S3ObjectStore extends pulumi.ComponentResource {
           Effect: "Deny",
           Principal: "*",
           Action: "s3:*",
-          Resource: [this.bucket.arn, pulumi.interpolate`${this.bucket.arn}/*`],
+          Resource: [bucketArn, `${bucketArn}/*`],
           Condition: { Bool: { "aws:SecureTransport": "false" } },
         },
       ],
@@ -188,21 +191,21 @@ export class S3ObjectStore extends pulumi.ComponentResource {
       `${name}-user-policy`,
       {
         user: this.user.name,
-        policy: pulumi.jsonStringify({
+        policy: JSON.stringify({
           Version: "2012-10-17",
           Statement: [
             {
               Sid: "BucketList",
               Effect: "Allow",
               Action: ["s3:ListBucket", "s3:ListBucketMultipartUploads"],
-              Resource: [this.bucket.arn],
+              Resource: [bucketArn],
               Condition: { StringLike: { "s3:prefix": [`${prefix}*`] } },
             },
             {
               Sid: "BucketLocation",
               Effect: "Allow",
               Action: ["s3:GetBucketLocation"],
-              Resource: [this.bucket.arn],
+              Resource: [bucketArn],
             },
             {
               Sid: "ObjectRW",
@@ -214,7 +217,7 @@ export class S3ObjectStore extends pulumi.ComponentResource {
                 "s3:AbortMultipartUpload",
                 "s3:ListMultipartUploadParts",
               ],
-              Resource: [pulumi.interpolate`${this.bucket.arn}/${prefix}*`],
+              Resource: [`${bucketArn}/${prefix}*`],
             },
             ...(args.kmsKeyArn
               ? [
