@@ -1,7 +1,7 @@
 name: IaC Check
 
 # Offline checks only. This workflow holds no cloud credentials and never runs
-# `pulumi up` or `pulumi destroy`.
+# state-changing Pulumi commands.
 
 on:
   push:
@@ -72,7 +72,7 @@ jobs:
 
   # Offline preview: fake credentials, file:// state backend, policy pack enforced. No cloud calls,
   # no repo secrets, no OIDC. Network use is limited to downloading the Pulumi CLI, npm packages and
-  # Pulumi provider plugins. Never runs `up` or `destroy`.
+  # Pulumi provider plugins. Never runs a state-changing Pulumi command.
   preview-offline:
     name: Offline preview (${{ matrix.cloud }}-${{ matrix.size }})
     runs-on: ubuntu-latest

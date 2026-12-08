@@ -1,0 +1,39 @@
+name: IaC Guard
+
+# Fails if any workflow can create or destroy cloud resources through Pulumi.
+
+on:
+  pull_request:
+    paths:
+      - ".github/**"
+      - "iac/**"
+  push:
+    branches: [master, platform-runtime-overhaul]
+    paths:
+      - ".github/**"
+      - "iac/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  no-pulumi-up-destroy:
+    name: No Pulumi apply or teardown in CI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Reject state-changing Pulumi commands
+        run: |
+          # Matches the CLI (apply or teardown subcommands) and the pulumi/actions input
+          # (`command: up`). Patterns are split so this file does not match itself.
+          cli='pulumi([[:space:]]+-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*)?)*[[:space:]]+(u''p|des''troy)([[:space:]]|$)'
+          action='command:[[:space:]]*["'"'"']?(u''p|des''troy)["'"'"']?[[:space:]]*$'
+          if grep -rnE --include='*.yml' --include='*.yaml' -e "$cli" -e "$action" .github; then
+            echo "::error::Workflows under .github must not apply or tear down Pulumi stacks."
+            exit 1
+          fi
+          echo "No state-changing Pulumi commands found."
