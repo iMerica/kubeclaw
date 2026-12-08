@@ -56,6 +56,16 @@ export function mainScript(): string {
   ].join("\n");
 }
 
+/** Exec probe that fails when proxy_arp drifts from 1. */
+function probe(initialDelaySeconds: number): k8s.types.input.core.v1.Probe {
+  return {
+    exec: { command: ["sh", "-c", CHECK_PROXY_ARP_CMD] },
+    initialDelaySeconds,
+    periodSeconds: 15,
+    failureThreshold: 3,
+  };
+}
+
 export interface NodePrepArgs {
   provider?: k8s.Provider;
 }
@@ -137,6 +147,8 @@ export class NodePrep extends KubeclawComponent {
                   ],
                   securityContext: { privileged: true },
                   resources: { requests: { cpu: "10m", memory: "32Mi" } },
+                  livenessProbe: probe(30),
+                  readinessProbe: probe(5),
                 },
               ],
             },
