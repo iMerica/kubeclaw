@@ -210,11 +210,11 @@ Options: `--out-dir DIR`, `--pulumi-dir DIR`, `--skip-cni-probe`, `--no-verify`.
 After the verify passes, the script prints the next commands. Agent Substrate must be installed first (not done by the IaC and no `kubeclaw` command does it today):
 
 ```sh
-KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw deploy --context <context> --dry-run -f workload.yaml
-KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw deploy --context <context> -f workload.yaml
+KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw deploy --context <context> --dry-run -f kubeclaw.yaml
+KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw deploy --context <context> -f kubeclaw.yaml
 ```
 
-The context name is printed by the script and stored in the handoff file. `workload.yaml` stands for your KubeClaw config file (the repository root README calls it `kubeclaw.yaml`; `-f` takes any path).
+The context name is printed by the script and stored in the handoff file. `kubeclaw.yaml` is your KubeClaw config file, as in the repository root README; `-f` takes any path.
 
 ## Destroy
 

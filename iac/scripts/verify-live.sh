@@ -59,7 +59,7 @@ mkdir -p "$evidence"
 evidence="$(cd "$evidence" && pwd)"
 kubeconfig_path="${out_dir/#\~/$HOME}/${stack}.kubeconfig"
 handoff_path="${out_dir/#\~/$HOME}/${stack}.yaml"
-workload="${evidence}/workload.yaml"
+workload="${evidence}/kubeclaw.yaml"
 
 cat >"$workload" <<'YAML'
 apiVersion: kubeclaw.ai/v1alpha1

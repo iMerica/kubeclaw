@@ -15,11 +15,11 @@ What lives where, what you can rebuild, and how to rebuild a cluster from the bu
 | Snapshot and state bucket (`kubeclaw/snapshots/` prefix, versioned) | Cloud object store | Yes | Versioning, 30 day noncurrent retention |
 | Object-store key pair | Pulumi state, and Secret `kubeclaw-objectstore-credentials` in `kubeclaw-iac-system` | State copy: yes | Re-issued by `pulumi up` (see [rotate-credentials.md](rotate-credentials.md)) |
 | Node-prep DaemonSet, default StorageClass, namespaces | Cluster, described by the stack | No | `pulumi up` |
-| KubeClaw, Agent Substrate, workloads, policies | Cluster, installed by the `kubeclaw` CLI | No | `kubeclaw deploy` from your `kubeclaw.yaml` and `workload.yaml` |
+| KubeClaw, Agent Substrate, workloads, policies | Cluster, installed by the `kubeclaw` CLI | No | `kubeclaw deploy` from your `kubeclaw.yaml` |
 | PVC data (workspace, session state not in the bucket) | Cloud disks | Only if the disks outlive the cluster | Not rebuilt by the IaC |
 | Kubeconfig and handoff file | `~/.kubeclaw/clusters/` | Yes | `iac/scripts/handoff.sh <stack>` |
 
-Back up, outside the cluster and outside the repo: the Pulumi backend, the passphrase or KMS key access, `Pulumi.<stack>.yaml`, and your `kubeclaw.yaml` and `workload.yaml`. Export state before risky changes: `pulumi stack export --file <file> --stack <stack>` (add `--show-secrets` only if the file stays in an encrypted store).
+Back up, outside the cluster and outside the repo: the Pulumi backend, the passphrase or KMS key access, `Pulumi.<stack>.yaml`, and your `kubeclaw.yaml`. Export state before risky changes: `pulumi stack export --file <file> --stack <stack>` (add `--show-secrets` only if the file stays in an encrypted store).
 
 ## Limits you must know
 
@@ -68,16 +68,16 @@ Use this when a new cluster must pick up data from the old stack's bucket.
    ```
 
    (Use the line for your cloud. gcloud is not installed on the authoring machine; syntax checked against Google's documentation only. Azure: syntax checked against Microsoft docs only (the `az` CLI is not installed on the authoring machine). Verified live: pending.) Cross-cloud copies work through the local machine or a transfer service, but object names and prefixes must stay identical.
-4. Reinstall KubeClaw on the new cluster with the same `kubeclaw.yaml` and `workload.yaml`:
+4. Reinstall KubeClaw on the new cluster with the same `kubeclaw.yaml`:
 
    ```sh
    export KUBECONFIG=~/.kubeclaw/clusters/<new-stack>.kubeconfig
-   kubeclaw deploy --context <new-context> --dry-run -f workload.yaml
-   kubeclaw deploy --context <new-context> -f workload.yaml
+   kubeclaw deploy --context <new-context> --dry-run -f kubeclaw.yaml
+   kubeclaw deploy --context <new-context> -f kubeclaw.yaml
    ```
 
    Agent Substrate must be installed first and is not done by the IaC.
-5. Whether the workload then uses the copied snapshots is up to KubeClaw's own behavior and is unverified (ADR-016.5). Check its logs and `kubeclaw status --deployed --context <new-context> -f workload.yaml`.
+5. Whether the workload then uses the copied snapshots is up to KubeClaw's own behavior and is unverified (ADR-016.5). Check its logs and `kubeclaw status --deployed --context <new-context> -f kubeclaw.yaml`.
 
 ## Verify
 
@@ -91,7 +91,7 @@ scripts/handoff.sh <stack>
 It must end with `verify: all checks passed`. When KubeClaw is installed, finish with:
 
 ```sh
-KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw doctor --deployed --context <context> -f workload.yaml
+KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw doctor --deployed --context <context> -f kubeclaw.yaml
 ```
 
 Also confirm the bucket copy completed by comparing object counts and sizes in the cloud console or CLI for both buckets.

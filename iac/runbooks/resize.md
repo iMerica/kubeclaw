@@ -59,7 +59,7 @@ Use this for any change that recreates the cluster. You build the new cluster ne
 
    ```sh
    export KUBECONFIG=~/.kubeclaw/clusters/<new-stack>.kubeconfig
-   kubeclaw deploy --context <new-context> --dry-run -f workload.yaml
+   kubeclaw deploy --context <new-context> --dry-run -f kubeclaw.yaml
    ```
 
    The `kubeclaw` CLI has no `--kubeconfig` flag; it uses `KUBECONFIG` and `--context`.
