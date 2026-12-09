@@ -160,6 +160,8 @@ export class AzureNetwork extends pulumi.ComponentResource {
         natGateway: { id: this.natGateway.id },
         // No default outbound access: egress is the NAT gateway only.
         defaultOutboundAccess: false,
+        // Lets the object-store account admit this subnet through its network rule set (Phase 6.3).
+        serviceEndpoints: [{ service: "Microsoft.Storage" }],
       },
       child,
     );
