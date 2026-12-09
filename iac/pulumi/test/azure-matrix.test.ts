@@ -56,7 +56,7 @@ describe.each(sizes)("azure-%s with the real provider", (size) => {
 });
 
 describe("azure program entrypoint", () => {
-  it("fails clearly until the object store lands (6.3)", async () => {
+  it("provisions with the default S3Proxy object store", async () => {
     await expect(
       runProgram(
         {
@@ -72,6 +72,6 @@ describe("azure program entrypoint", () => {
         },
         { stack: "azure-small", real: ["azure"] },
       ),
-    ).rejects.toThrow(/object store is not wired/);
+    ).resolves.toBeDefined();
   });
 });

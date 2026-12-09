@@ -6,6 +6,8 @@ import { AksCluster, type AksClusterArgs } from "./cluster.js";
 import { aksContextName, aksKubeconfig } from "./kubeconfig.js";
 import { azureMachineType } from "./machines.js";
 import { AzureNetwork, type AzureNetworkArgs } from "./network.js";
+import type { AzureBlobStoreArgs } from "./objectstore.js";
+import { S3ProxyGateway } from "./s3proxy.js";
 import { AksNodePools } from "./nodepools.js";
 
 /** AKS default CSI StorageClass (Azure Disk CSI). MATRIX-0.3 R6. AKS overwrites its built-in classes. */
@@ -25,18 +27,35 @@ export interface AzureProviderOptions {
     | "skuTier"
     | "deletionProtection"
   >;
+  /** Settings for the default object store (S3Proxy over Azure Blob, ADR-IAC-007). */
+  s3proxy?: Pick<
+    AzureBlobStoreArgs,
+    | "authMode"
+    | "accountName"
+    | "bucketName"
+    | "noncurrentRetentionDays"
+    | "retentionDays"
+    | "forceDestroy"
+  > & { replicas?: number };
   /**
-   * Object store factory. Supplied by Phase 6.3 (ADR-IAC-007, in-cluster S3Proxy over Azure Blob). Azure Blob
-   * has no S3 API, so there is no honest default: provision() fails until it is wired.
+   * Replaces the default object store (tests, or an operator-supplied S3 endpoint). Default: the in-cluster
+   * S3Proxy gateway over a ZRS Blob account (s3proxy.ts), since Azure Blob has no S3 API.
    */
   objectStore?: (ctx: {
     spec: ClusterSpec;
     network: AzureNetwork;
     aks: AksCluster;
     k8sProvider: k8s.Provider;
+    subscriptionId: string;
     opts?: pulumi.ComponentResourceOptions;
   }) => ObjectStoreResult;
 }
+
+/** The Azure provider plus access to the gateway it created (for its CA bundle). */
+export type AzureCloudProvider = CloudProvider & {
+  /** Available after provision(); undefined when a custom objectStore factory is used. */
+  s3proxy(): S3ProxyGateway | undefined;
+};
 
 /** Maps validated stack config onto provider options. */
 export function azureOptionsFromConfig(a: AzureConfig): AzureProviderOptions {
@@ -52,11 +71,14 @@ export function azureOptionsFromConfig(a: AzureConfig): AzureProviderOptions {
       skuTier: a.skuTier,
       deletionProtection: a.deletionProtection,
     },
+    s3proxy: a.objectStore,
   };
 }
 
-export function createAzureProvider(options: AzureProviderOptions = {}): CloudProvider {
+export function createAzureProvider(options: AzureProviderOptions = {}): AzureCloudProvider {
+  let gateway: S3ProxyGateway | undefined;
   return {
+    s3proxy: () => gateway,
     id: "azure",
     machineType(pool) {
       return azureMachineType(pool.vcpu, pool.memoryGiB);
@@ -65,11 +87,6 @@ export function createAzureProvider(options: AzureProviderOptions = {}): CloudPr
       const { subscriptionId } = options;
       if (!subscriptionId)
         throw new Error("Azure provider needs azure.subscriptionId (stack config)");
-      if (!options.objectStore) {
-        throw new Error(
-          "Azure object store is not wired yet (Phase 6.3, ADR-IAC-007): Azure Blob has no S3 API",
-        );
-      }
       const network = new AzureNetwork(
         `${spec.stack}-net`,
         {
@@ -107,11 +124,17 @@ export function createAzureProvider(options: AzureProviderOptions = {}): CloudPr
         k8sProvider,
         cni: "azure-cilium",
         defaultStorageClass: AKS_DEFAULT_STORAGE_CLASS,
-        objectStore: options.objectStore({ spec, network, aks, k8sProvider, opts }),
+        objectStore: options.objectStore
+          ? options.objectStore({ spec, network, aks, k8sProvider, subscriptionId, opts })
+          : (gateway = new S3ProxyGateway(
+              `${spec.stack}-s3proxy`,
+              { ...options.s3proxy, spec, network, aks, subscriptionId, k8sProvider },
+              opts,
+            )).result,
       };
     },
   };
 }
 
 /** Unconfigured default (registry placeholder): provision() fails until config is supplied. */
-export const azureProvider: CloudProvider = createAzureProvider();
+export const azureProvider: AzureCloudProvider = createAzureProvider();

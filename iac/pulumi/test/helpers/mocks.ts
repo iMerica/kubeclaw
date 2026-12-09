@@ -61,7 +61,10 @@ export async function runProgram(
     {
       newResource(args) {
         resources.push({ type: args.type, name: args.name, inputs: args.inputs });
-        const state: Record<string, unknown> = { ...args.inputs };
+        const state: Record<string, unknown> = {
+          ...args.inputs,
+          ...extraMockState(args.type, args.name),
+        };
         if (args.type === "gcp:container/cluster:Cluster") {
           state.endpoint = "203.0.113.10";
           state.masterAuth = { clusterCaCertificate: "Q0FEQVRB" };
@@ -74,9 +77,12 @@ export async function runProgram(
         if (args.type === "azure-native:containerservice:ManagedCluster") {
           state.fqdn = `${String(args.inputs["dnsPrefix"])}.hcp.eastus2.azmk8s.io`;
           state.privateFQDN = `${String(args.inputs["dnsPrefix"])}.privatelink.eastus2.azmk8s.io`;
+          state.oidcIssuerProfile = { enabled: true, issuerURL: "https://oidc.example/issuer/" };
         }
-        if (args.type === "azure-native:managedidentity:UserAssignedIdentity")
+        if (args.type === "azure-native:managedidentity:UserAssignedIdentity") {
           state.principalId = "22222222-2222-2222-2222-222222222222";
+          state.clientId = "33333333-3333-3333-3333-333333333333";
+        }
         if (args.type === "aws:s3/bucketV2:BucketV2")
           state.arn = `arn:aws:s3:::${String(args.inputs["bucket"])}`;
         if (args.type === "aws:iam/accessKey:AccessKey") state.secret = "mock-secret";
@@ -126,6 +132,27 @@ export async function runProgram(
 export const FAKE_AKS_KUBECONFIG_B64 = Buffer.from(
   "apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: Q0FEQVRB\n    server: https://x\n  name: x\n",
 ).toString("base64");
+
+/** Extra computed state for resources the object-store modules read outputs from (random, tls, azure ids). */
+export function extraMockState(type: string, name: string): Record<string, unknown> {
+  switch (type) {
+    case "random:index/randomString:RandomString":
+      return { result: name.includes("access-key") ? "AKIAMOCKACCESSKEY0001" : "abc123" };
+    case "random:index/randomPassword:RandomPassword":
+      return { result: `mock-password-${name}` };
+    case "tls:index/privateKey:PrivateKey":
+      return { privateKeyPem: `-----BEGIN PRIVATE KEY-----\n${name}\n-----END PRIVATE KEY-----\n` };
+    case "tls:index/selfSignedCert:SelfSignedCert":
+    case "tls:index/locallySignedCert:LocallySignedCert":
+      return { certPem: `-----BEGIN CERTIFICATE-----\n${name}\n-----END CERTIFICATE-----\n` };
+    case "tls:index/certRequest:CertRequest":
+      return {
+        certRequestPem: `-----BEGIN CERTIFICATE REQUEST-----\n${name}\n-----END CERTIFICATE REQUEST-----\n`,
+      };
+    default:
+      return {};
+  }
+}
 
 /** Shared invoke mock: Azure credentials listing returns a fake kubeconfig; everything else echoes inputs. */
 export function mockCall(args: {

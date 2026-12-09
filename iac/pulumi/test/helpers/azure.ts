@@ -1,6 +1,6 @@
 import * as pulumi from "@pulumi/pulumi";
 import type { RecordedResource } from "./mocks.js";
-import { mockCall } from "./mocks.js";
+import { extraMockState, mockCall } from "./mocks.js";
 import type { StackConfig } from "../../src/config.js";
 import type { AzureProviderOptions } from "../../src/providers/azure/index.js";
 import { buildClusterSpec } from "../../src/spec.js";
@@ -22,14 +22,20 @@ export async function setAzureMocks(resources: RecordedResource[]): Promise<void
     {
       newResource(args) {
         resources.push({ type: args.type, name: args.name, inputs: args.inputs });
-        const state: Record<string, unknown> = { ...args.inputs };
+        const state: Record<string, unknown> = {
+          ...args.inputs,
+          ...extraMockState(args.type, args.name),
+        };
         if (args.type === "azure-native:network:PublicIPAddress") state.ipAddress = "198.51.100.9";
         if (args.type === "azure-native:containerservice:ManagedCluster") {
           state.fqdn = `${String(args.inputs["dnsPrefix"])}.hcp.eastus2.azmk8s.io`;
           state.privateFQDN = `${String(args.inputs["dnsPrefix"])}.privatelink.eastus2.azmk8s.io`;
+          state.oidcIssuerProfile = { enabled: true, issuerURL: "https://oidc.example/issuer/" };
         }
-        if (args.type === "azure-native:managedidentity:UserAssignedIdentity")
+        if (args.type === "azure-native:managedidentity:UserAssignedIdentity") {
           state.principalId = "22222222-2222-2222-2222-222222222222";
+          state.clientId = "33333333-3333-3333-3333-333333333333";
+        }
         return { id: `${args.name}-id`, state };
       },
       call: (args) => mockCall(args),

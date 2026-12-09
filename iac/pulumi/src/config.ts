@@ -148,6 +148,25 @@ export const azureSchema = z
     skuTier: z.enum(["Free", "Standard"]).optional(),
     /** Default: a CanNotDelete lock on the resource group for medium and large. */
     deletionProtection: z.boolean().optional(),
+    /** Object store (S3Proxy over Azure Blob, ADR-IAC-007). All optional. */
+    objectStore: z
+      .object({
+        /** workload-identity (default, shared-key access off) or account-key (fallback). */
+        authMode: z.enum(["workload-identity", "account-key"]).optional(),
+        /** Storage account name override (global, 3 to 24 lowercase alphanumerics). */
+        accountName: z
+          .string()
+          .regex(/^[a-z0-9]{3,24}$/, "must be 3 to 24 lowercase letters and digits")
+          .optional(),
+        bucketName: z.string().min(3).max(63).optional(),
+        noncurrentRetentionDays: z.number().int().min(1).optional(),
+        /** Opt-in live-object expiry (1 to 90 days). Unset by default. */
+        retentionDays: z.number().int().min(1).max(90).optional(),
+        forceDestroy: z.boolean().optional(),
+        replicas: z.number().int().min(1).max(5).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type AzureConfig = z.infer<typeof azureSchema>;

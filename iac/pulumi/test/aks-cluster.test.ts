@@ -119,7 +119,6 @@ describe("AKS cluster", () => {
         },
       ),
     ).rejects.toThrow(/0\.0\.0\.0\/0/);
-    await expect(cluster("small", {}, { objectStore: undefined })).rejects.toThrow(/object store/);
   });
 });
 
