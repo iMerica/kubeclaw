@@ -7,7 +7,7 @@ Moves a stack between `small`, `medium` and `large`, or tunes node counts inside
 ## Read this first: small to medium recreates the cluster
 
 > **WARNING: `small` is zonal and `medium` and `large` are regional (three zones).**
-> Changing `size` from `small` to `medium` or `large` changes the cluster location. On GKE a zonal cluster cannot become regional in place, so Pulumi **replaces the cluster**: every workload, PVC and in-cluster object on it is destroyed. On EKS the zone count changes from 1 to 3 (`zones` must list exactly 1 zone for `small`, 3 otherwise), which changes subnets and node group placement. Treat it as a recreate there too.
+> Changing `size` from `small` to `medium` or `large` changes the cluster location. On GKE a zonal cluster cannot become regional in place, so Pulumi **replaces the cluster**: every workload, PVC and in-cluster object on it is destroyed. On EKS the zone count changes from 1 to 3 (`zones` must list exactly 1 zone for `small`, 3 otherwise), which changes subnets and node group placement. Treat it as a recreate there too. On AKS the zone list on the pools changes from 1 to 3 zones, which AKS does not allow in place, so treat it as a recreate as well (verified live: pending).
 > **Do not run `pulumi up` on an existing `small` stack after editing `size`.** Use the migration path below.
 
 | Change | Topology change | Cluster recreated? | Path |
@@ -69,6 +69,7 @@ Use this for any change that recreates the cluster. You build the new cluster ne
 
    - GCP: `gcloud storage rsync --recursive gs://<old-bucket>/kubeclaw/snapshots/ gs://<new-bucket>/kubeclaw/snapshots/` (gcloud not installed on the authoring machine; syntax checked against Google's documentation only).
    - AWS: `aws s3 sync s3://<old-bucket>/kubeclaw/snapshots/ s3://<new-bucket>/kubeclaw/snapshots/`
+   - Azure: `azcopy copy 'https://<old-account>.blob.core.windows.net/<old-container>/kubeclaw/snapshots/*' 'https://<new-account>.blob.core.windows.net/<new-container>/kubeclaw/snapshots/' --recursive` (Azure: syntax checked against Microsoft docs only (the `az` CLI is not installed on the authoring machine). Verified live: pending.)
 
    Run it with an admin identity, not the stack's dedicated object-store key (that key is limited to its own bucket and prefix). Data on cluster volumes (PVCs, workspace state) is not in the bucket; export it with the application's own tooling before cut over, or accept that it starts empty. Test the restore on the new cluster before step 4.
 4. **Cut over.** Stop traffic and writes on the old cluster, repeat the bucket sync once for the final delta, start the workload on the new cluster, repoint whatever reaches it.

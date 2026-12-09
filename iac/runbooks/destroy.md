@@ -2,7 +2,9 @@
 
 Safe teardown order: remove KubeClaw, then the cluster, then check for orphans.
 
-> **Verified live: pending (3.6/4.6).** Written offline. Orphan behavior (disks, load balancers, NAT) depends on what workloads created at run time and is unverified.
+> **Verified live: pending (GCP, AWS and Azure).** Azure commands: syntax checked against Microsoft docs only (the `az` CLI is not installed on the authoring machine). Verified live: pending.
+>
+> Original note: Written offline. Orphan behavior (disks, load balancers, NAT) depends on what workloads created at run time and is unverified.
 
 ## Order, and why
 
@@ -59,11 +61,18 @@ gcloud storage rsync --recursive gs://<bucket>/ gs://<archive-bucket>/<stack>/
 aws s3 sync s3://<bucket>/ s3://<archive-bucket>/<stack>/
 ```
 
+Azure (Blob container behind the S3Proxy gateway; `azcopy` syntax per Microsoft docs, unverified):
+
+```sh
+azcopy copy 'https://<account>.blob.core.windows.net/<container>/*' 'https://<archive-account>.blob.core.windows.net/<archive-container>/<stack>/' --recursive
+```
+
 Empty a versioned bucket (all versions, not only current objects):
 
 ```sh
 gcloud storage rm --recursive gs://<bucket>/**          # GCS: also remove noncurrent versions, add --all-versions
 aws s3 rm s3://<bucket> --recursive                     # current versions only
+az storage blob delete-batch --account-name <account> -s <container> --auth-mode login   # Azure: current versions only; versions need `az storage blob list --include v` then delete by version id
 aws s3api list-object-versions --bucket <bucket>        # then delete remaining versions and delete markers
 ```
 
@@ -81,13 +90,13 @@ Bucket retention defaults: noncurrent versions expire after 30 days; live object
 
 ## 3. Deletion protection
 
-`medium` and `large` clusters have deletion protection on by default (GKE `deletionProtection`, EKS `deletionProtection`); `small` does not. Turn it off with a normal apply first, or `pulumi destroy` fails at the cluster:
+`medium` and `large` clusters have deletion protection on by default (GKE `deletionProtection`, EKS `deletionProtection`, Azure `deletionProtection`, which is a `CanNotDelete` lock on the resource group); `small` does not. Turn it off with a normal apply first, or `pulumi destroy` fails at the cluster:
 
 ```yaml
 # iac/pulumi/Pulumi.<stack>.yaml
 config:
   kubeclaw:cluster:
-    gcp:                          # or aws:
+    gcp:                          # or aws: or azure:
       deletionProtection: false
 ```
 
@@ -129,6 +138,24 @@ gcloud storage hmac list --project <project>
 ```
 
 Look for: leftover disks from PVCs, forwarding rules and static addresses from load balancers, Cloud NAT and router, the VPC, the snapshot bucket (if you chose to keep it, that is expected), the node and object-store service accounts, and any HMAC key left active.
+
+### Azure
+
+(`az` not installed on the authoring machine; syntax checked against Microsoft documentation only. Verified live: pending.)
+
+```sh
+az group list --query "[?starts_with(name,'kubeclaw-<stack>') || starts_with(name,'MC_')].name" -o tsv
+az aks list -o table
+az resource list -g kubeclaw-<stack> -o table
+az lock list -g kubeclaw-<stack> -o table
+az network public-ip list -o table
+az network nat gateway list -o table
+az disk list --query "[?contains(name,'pvc')].{name:name,rg:resourceGroup,state:diskState}" -o table
+az storage account list -g kubeclaw-<stack> -o table
+az identity list -g kubeclaw-<stack> -o table
+```
+
+Look for: the resource group and the AKS-managed node resource group (`MC_...`), leftover managed disks from PVCs, public IPs and the NAT gateway (silent cost), the storage account (expected only if you kept it), and any `CanNotDelete` lock that blocks deletion (remove with `az lock delete --ids <lock-id>` after you are sure). The commands must return nothing for the stack's resource group, or `az group show -n kubeclaw-<stack>` must report `ResourceGroupNotFound`.
 
 ### AWS
 

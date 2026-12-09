@@ -9,6 +9,7 @@ Replaces the static key pair KubeClaw uses for the snapshot and state bucket, wi
 | Cloud | Principal | Key type | Pulumi resource | Name in the stack |
 |---|---|---|---|---|
 | GCP | Dedicated service account `<stack>-objstore` | GCS HMAC key | `gcp:storage/hmacKey:HmacKey` | `<stack>-objstore-hmac` |
+| Azure | Random static S3 key pair held by the S3Proxy gateway (Blob is reached with Workload Identity, no Azure key) | Random string and password | `random:index/randomString:RandomString`, `random:index/randomPassword:RandomPassword` | `<stack>-s3proxy-access-key`, `<stack>-s3proxy-secret-key` |
 | AWS | Dedicated IAM user `kubeclaw-<stack>-objstore` | IAM access key | `aws:iam/accessKey:AccessKey` | `<stack>-objstore-key` |
 
 The key pair is published in the cluster as Secret `kubeclaw-objectstore-credentials` in namespace `kubeclaw-iac-system`, with data keys `accessKey` and `secretKey`. The stack outputs hold the same values as Pulumi secrets. Never put key values in shell history, files or tickets. This runbook feeds values through `jq` and `kubectl` without echoing them.
@@ -30,6 +31,18 @@ If you only run `pulumi up --target-replace` on the key, Pulumi creates the new 
 export STACK=<stack>
 export KUBECONFIG=~/.kubeclaw/clusters/$STACK.kubeconfig
 ```
+
+## Azure: one-step rotation
+
+Azure has no cloud-side key to stand up first. The static S3 key pair exists only inside the S3Proxy gateway config and the handoff Secret, and Pulumi writes both. Azure commands in this runbook: syntax checked against Microsoft docs only. Verified live: pending.
+
+```sh
+cd iac/pulumi
+pulumi stack --show-urns --stack $STACK | grep -E 's3proxy-(access|secret)-key'
+pulumi up --stack $STACK --target-replace '<access-key-urn>' --target-replace '<secret-key-urn>'
+```
+
+Read the preview. Expect: both random values replaced, the S3Proxy config Secret and `kubeclaw-objectstore-credentials` updated, and the S3Proxy Deployment rolled (its pod template carries a config checksum). Then restart the consumers and verify as in Phase 1 steps 3 and 4. In `authMode: account-key` the storage account key is a second secret: rotate it with `az storage account keys renew -g kubeclaw-$STACK -n <account> --key key1`, then run `pulumi refresh --stack $STACK` and `pulumi up --stack $STACK`. If you suspect the keys leaked, run the rotation at once. Skip Phases 1 to 3 below, which describe GCP and AWS.
 
 ## Phase 1: add a standby key, move consumers to it
 
@@ -110,7 +123,7 @@ Setting the key inactive first gives you an undo step. `list-access-keys` should
 ## Other secrets
 
 - Pulumi secrets provider or passphrase: `pulumi stack change-secrets-provider --stack $STACK` (re-encrypts the stack). Keep the old passphrase until you confirm the stack opens with the new one. Passphrase stays an env var (`PULUMI_CONFIG_PASSPHRASE`), never a file.
-- Cluster admin access is cloud IAM (GCP project IAM, or `aws.adminPrincipalArn` on EKS). Rotate those in the cloud's IAM, not here. The generated kubeconfig has no long-lived token.
+- Cluster admin access is cloud IAM (GCP project IAM, `aws.adminPrincipalArn` on EKS, or the Entra ID groups in `azure.adminGroupObjectIds` on AKS). Rotate those in the cloud's IAM, not here. The generated kubeconfig has no long-lived token.
 
 ## Verify
 

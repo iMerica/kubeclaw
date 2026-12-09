@@ -10,7 +10,7 @@ What lives where, what you can rebuild, and how to rebuild a cluster from the bu
 |---|---|---|---|
 | Cloud network, cluster, node pools, IAM | Cloud account, described by the Pulumi stack | n/a | `pulumi up` |
 | Pulumi state, including secrets (object-store keys) | Pulumi backend (`file://`, `gs://`, `s3://` or Pulumi Cloud) | Yes | Backups of the backend |
-| Pulumi secrets provider key or passphrase | Your password manager, or KMS (`gcpkms://`, `awskms://`) | Yes | Cannot be rebuilt. Lose it and the state cannot be decrypted |
+| Pulumi secrets provider key or passphrase | Your password manager, or KMS (`gcpkms://`, `awskms://`, `azurekeyvault://`) | Yes | Cannot be rebuilt. Lose it and the state cannot be decrypted |
 | Stack config file `iac/pulumi/Pulumi.<stack>.yaml` | Local disk only (gitignored) | Yes, if you back it up | Re-create from `Pulumi.<cloud>-<size>.yaml.example` |
 | Snapshot and state bucket (`kubeclaw/snapshots/` prefix, versioned) | Cloud object store | Yes | Versioning, 30 day noncurrent retention |
 | Object-store key pair | Pulumi state, and Secret `kubeclaw-objectstore-credentials` in `kubeclaw-iac-system` | State copy: yes | Re-issued by `pulumi up` (see [rotate-credentials.md](rotate-credentials.md)) |
@@ -37,7 +37,7 @@ Back up, outside the cluster and outside the repo: the Pulumi backend, the passp
 
 ## Scenario B: whole region or project lost, state intact
 
-1. Edit `Pulumi.<stack>.yaml` or start a new stack in another region (`region`, `zones`, and for GCP `gcp.project`).
+1. Edit `Pulumi.<stack>.yaml` or start a new stack in another region (`region`, `zones`, and for GCP `gcp.project`, for Azure `azure.subscriptionId`).
 2. New stack: follow the quickstart in `iac/README.md`. The bucket name includes the stack (and, on AWS, the account id), so it does not collide.
 3. If the old bucket survives and is reachable, copy it in (Rebuild from bucket).
 4. Reinstall KubeClaw.
@@ -51,7 +51,7 @@ Without state, Pulumi will try to create everything again and collide on names. 
 
 ## Scenario D: bucket lost or emptied
 
-Versioning keeps noncurrent versions for 30 days. Recover deleted objects before then by restoring prior versions in the cloud console or CLI (`aws s3api list-object-versions`, or for GCS `gcloud storage ls --all-versions`, syntax unverified locally). After 30 days they are gone. If the bucket itself is deleted, `pulumi up` recreates it empty.
+Versioning keeps noncurrent versions for 30 days. Recover deleted objects before then by restoring prior versions in the cloud console or CLI (`aws s3api list-object-versions`, or for GCS `gcloud storage ls --all-versions`, or for Azure `az storage blob list --account-name <account> -c <container> --include v --auth-mode login`; GCP and Azure syntax unverified locally). After 30 days they are gone. If the bucket itself is deleted, `pulumi up` recreates it empty.
 
 ## Rebuild from bucket
 
@@ -64,9 +64,10 @@ Use this when a new cluster must pick up data from the old stack's bucket.
    ```sh
    aws s3 sync s3://<old-bucket>/kubeclaw/snapshots/ s3://<new-bucket>/kubeclaw/snapshots/
    gcloud storage rsync --recursive gs://<old-bucket>/kubeclaw/snapshots/ gs://<new-bucket>/kubeclaw/snapshots/
+   azcopy copy 'https://<old-account>.blob.core.windows.net/<old-container>/kubeclaw/snapshots/*' 'https://<new-account>.blob.core.windows.net/<new-container>/kubeclaw/snapshots/' --recursive
    ```
 
-   (Use the line for your cloud. gcloud is not installed on the authoring machine; syntax checked against Google's documentation only.) Cross-cloud copies work through the local machine or a transfer service, but object names and prefixes must stay identical.
+   (Use the line for your cloud. gcloud is not installed on the authoring machine; syntax checked against Google's documentation only. Azure: syntax checked against Microsoft docs only (the `az` CLI is not installed on the authoring machine). Verified live: pending.) Cross-cloud copies work through the local machine or a transfer service, but object names and prefixes must stay identical.
 4. Reinstall KubeClaw on the new cluster with the same `kubeclaw.yaml` and `workload.yaml`:
 
    ```sh

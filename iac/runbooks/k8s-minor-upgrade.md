@@ -31,6 +31,7 @@ Stop here if any check fails.
 ## 2. Check cloud availability
 
 - GKE: confirm the target minor is on your release channel. The IaC uses the Rapid channel for 1.37 and newer. Check with `gcloud container get-server-config --location <region>` (gcloud is not installed on the authoring machine, so this syntax was checked against Google's documentation only).
+- AKS (syntax checked against Microsoft docs only, verified live: pending): `az aks get-versions -l <region> -o table` lists versions, and `az aks get-upgrades -g kubeclaw-<stack> -n <cluster> -o table` lists upgrade paths. AKS does not allow skipping a minor version.
 - EKS: `aws eks describe-cluster-versions` lists supported versions. Also confirm the managed add-on pins exist for the target: `aws eks describe-addon-versions --kubernetes-version <minor> --addon-name <name>` for `vpc-cni`, `coredns`, `kube-proxy`, `aws-ebs-csi-driver`, `eks-pod-identity-agent`. Override with `aws.addonVersions` in the stack config if the defaults in `pulumi/src/providers/aws/cluster.ts` do not support the target.
 
 ## 3. Upgrade the control plane via config
@@ -56,6 +57,7 @@ pulumi up --stack <stack>
 How the node roll behaves (from the code):
 
 - GKE: node pools use `strategy: SURGE, maxSurge: 1, maxUnavailable: 0`, so one extra node is created, then one old node is drained and removed at a time (`pulumi/src/providers/gcp/nodepools.ts`). The pool `version` follows `k8sVersion`.
+- AKS: node pools use the AKS default surge upgrade (one extra node, then drain and replace) driven by the pool `orchestratorVersion`, which follows `k8sVersion`. AKS upgrades the control plane before the pools. Verified live: pending.
 - EKS: managed node groups use `updateConfig.maxUnavailable: 1` (`pulumi/src/providers/aws/nodegroups.ts`). One node is replaced at a time. The Cluster Autoscaler is a Helm release in `kube-system`; check that its chart still matches the new minor (`kubectl -n kube-system get deploy` and the chart pin in `pulumi/src/providers/aws/autoscaler.ts`). Autoscaler minor should match the cluster minor.
 
 If an upgrade stalls, do not cancel blindly. Check `pulumi stack --stack <stack>` and the cloud console for the operation first. `pulumi cancel --stack <stack>` only releases the Pulumi lock; it does not stop the cloud operation.
@@ -69,7 +71,7 @@ kubectl -n kubeclaw-iac-system rollout status ds/kubeclaw-node-prep
 kubectl get nodes -o custom-columns=NAME:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion,PROXY_ARP:.metadata.annotations.kubeclaw\\.ai/proxy-arp
 ```
 
-On GKE, whether the built-in autoscaler honors the `startup-taint.cluster-autoscaler.kubernetes.io/` prefix is unconfirmed until the live run (see `iac/README.md`).
+On AKS there is no startup taint at all (the provider cannot send node initialization taints), so new nodes can take pods before node-prep finishes. Watch the same `proxy-arp` annotation on each new node during the roll. On GKE, whether the built-in autoscaler honors the `startup-taint.cluster-autoscaler.kubernetes.io/` prefix is unconfirmed until the live run (see `iac/README.md`).
 
 ## Verify
 
