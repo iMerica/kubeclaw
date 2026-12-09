@@ -1,4 +1,5 @@
 import type { Policies } from "@pulumi/policy";
+import { aksPlatform } from "./aks-platform.js";
 import { gcsBucketPrivate, s3BucketAclUnknown, s3BucketPrivate } from "./bucket-https-private.js";
 import { eksEnforcingCni, gkeEnforcingCni } from "./enforcing-cni.js";
 import { eksNoFargate } from "./eks-no-fargate.js";
@@ -15,6 +16,7 @@ export const policies: Policies = [
   gkeEnforcingCni,
   eksEnforcingCni,
   workloadIdentity,
+  aksPlatform,
   workerPoolTaints,
   noKubeclawComponents,
   noKubeclawComponentsUnknown,

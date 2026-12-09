@@ -73,6 +73,33 @@ const awsCompliant: FakeResource[] = [
   },
 ];
 
+const aksCompliant: FakeResource[] = [
+  {
+    type: "azure-native:containerservice:ManagedCluster",
+    props: {
+      sku: { name: "Base", tier: "Standard" },
+      kubernetesVersion: "1.37",
+      networkProfile: {
+        networkPlugin: "azure",
+        networkDataplane: "cilium",
+        networkPolicy: "cilium",
+      },
+      oidcIssuerProfile: { enabled: true },
+      securityProfile: { workloadIdentity: { enabled: true } },
+      addonProfiles: {},
+      apiServerAccessProfile: {
+        enablePrivateCluster: false,
+        authorizedIPRanges: ["203.0.113.7/32"],
+      },
+      agentPoolProfiles: [{ name: "system", nodeLabels: { "kubeclaw.ai/pool": "system" } }],
+    },
+  },
+  {
+    type: "azure-native:containerservice:AgentPool",
+    props: { orchestratorVersion: "1.37", nodeLabels: labels },
+  },
+];
+
 function evaluate(
   policy: ResourceValidationPolicy | StackValidationPolicy,
   rs: FakeResource[],
@@ -107,6 +134,7 @@ describe("policy pack", () => {
   it("accepts the compliant GKE and EKS programs", () => {
     expect(violations(gkeCompliant)).toEqual({});
     expect(violations(awsCompliant)).toEqual({});
+    expect(violations(aksCompliant)).toEqual({});
   });
 
   const bad: Array<[string, FakeResource[]]> = [
@@ -123,6 +151,24 @@ describe("policy pack", () => {
       "enforcing-cni-gke",
       mutate(gkeCompliant, "gcp:container/cluster:Cluster", {
         datapathProvider: "LEGACY_DATAPATH",
+      }),
+    ],
+    [
+      "aks-platform",
+      mutate(aksCompliant, "azure-native:containerservice:ManagedCluster", {
+        sku: { name: "Automatic" },
+      }),
+    ],
+    [
+      "k8s-version-floor",
+      mutate(aksCompliant, "azure-native:containerservice:ManagedCluster", {
+        kubernetesVersion: "1.36",
+      }),
+    ],
+    [
+      "worker-pool-taints",
+      mutate(aksCompliant, "azure-native:containerservice:AgentPool", {
+        nodeTaints: ["a=b:NoSchedule"],
       }),
     ],
     ["enforcing-cni-eks", awsCompliant.filter((r) => r.type !== "aws:eks/addon:Addon")],

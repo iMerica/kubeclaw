@@ -76,5 +76,21 @@ export const k8sVersionFloor: StackValidationPolicy = {
         );
       }
     }
+    for (const c of args.resources.filter((r) => r.type === T.aksCluster)) {
+      const v = safeGet(() => (c.props as Record<string, unknown>)["kubernetesVersion"]);
+      const mv = parseMinor(v);
+      if (mv && (mv[0] < 1 || (mv[0] === 1 && mv[1] < 37))) {
+        report(
+          `AKS cluster "${c.name}": kubernetesVersion ${String(v)} is below 1.37 (the beta cert APIs cannot be enabled on AKS).`,
+        );
+      }
+    }
+    for (const np of args.resources.filter((r) => r.type === T.aksAgentPool)) {
+      const v = safeGet(() => (np.props as Record<string, unknown>)["orchestratorVersion"]);
+      const mv = parseMinor(v);
+      if (mv && (mv[0] < 1 || (mv[0] === 1 && mv[1] < 37))) {
+        report(`AKS node pool "${np.name}": orchestratorVersion ${String(v)} is below 1.37.`);
+      }
+    }
   },
 };

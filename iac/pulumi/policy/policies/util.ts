@@ -22,6 +22,8 @@ export const T = {
   s3Sse:
     "aws:s3/bucketServerSideEncryptionConfigurationV2:BucketServerSideEncryptionConfigurationV2",
   s3Policy: "aws:s3/bucketPolicy:BucketPolicy",
+  aksCluster: "azure-native:containerservice:ManagedCluster",
+  aksAgentPool: "azure-native:containerservice:AgentPool",
 } as const;
 
 /** Resource-level validator restricted to one Pulumi type token. */
