@@ -6,8 +6,16 @@ describe("getProvider", () => {
     expect(getProvider("gcp").id).toBe("gcp");
     expect(getProvider("aws").id).toBe("aws");
   });
-  it("azure is planned for Wave 6", () => {
-    expect(() => getProvider("azure")).toThrow(/Wave 6/);
+  it("returns the azure stub and an azure provider from config", () => {
+    expect(getProvider("azure").id).toBe("azure");
+    const cfg = {
+      subscriptionId: "00000000-0000-0000-0000-000000000000",
+      authorizedIpRanges: ["203.0.113.7/32"],
+      privateCluster: false,
+      adminGroupObjectIds: [],
+      disableLocalAccounts: false,
+    };
+    expect(getProvider("azure", undefined, undefined, undefined, cfg).id).toBe("azure");
   });
 });
 

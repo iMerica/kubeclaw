@@ -70,13 +70,20 @@ export async function runProgram(
           state.endpoint = "https://ABCDEF.gr7.us-east-1.eks.amazonaws.com";
           state.certificateAuthority = { data: "Q0FEQVRB" };
         }
+        if (args.type === "azure-native:network:PublicIPAddress") state.ipAddress = "198.51.100.9";
+        if (args.type === "azure-native:containerservice:ManagedCluster") {
+          state.fqdn = `${String(args.inputs["dnsPrefix"])}.hcp.eastus2.azmk8s.io`;
+          state.privateFQDN = `${String(args.inputs["dnsPrefix"])}.privatelink.eastus2.azmk8s.io`;
+        }
+        if (args.type === "azure-native:managedidentity:UserAssignedIdentity")
+          state.principalId = "22222222-2222-2222-2222-222222222222";
         if (args.type === "aws:s3/bucketV2:BucketV2")
           state.arn = `arn:aws:s3:::${String(args.inputs["bucket"])}`;
         if (args.type === "aws:iam/accessKey:AccessKey") state.secret = "mock-secret";
         return { id: `${args.name}-id`, state };
       },
       call(args) {
-        return args.inputs;
+        return mockCall(args);
       },
     },
     "kubeclaw-cluster",
@@ -113,4 +120,20 @@ export async function runProgram(
   // Let in-flight registrations (children waiting on provider deps) settle before the next test resets mocks.
   await pulumi.runtime.disconnect();
   return { resources, outputs };
+}
+
+/** Fake AKS user kubeconfig (base64 of a minimal document); CA is the base64 text "CADATA". */
+export const FAKE_AKS_KUBECONFIG_B64 = Buffer.from(
+  "apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: Q0FEQVRB\n    server: https://x\n  name: x\n",
+).toString("base64");
+
+/** Shared invoke mock: Azure credentials listing returns a fake kubeconfig; everything else echoes inputs. */
+export function mockCall(args: {
+  token: string;
+  inputs: Record<string, unknown>;
+}): Record<string, unknown> {
+  if (args.token === "azure-native:containerservice:listManagedClusterUserCredentials") {
+    return { kubeconfigs: [{ name: "clusterUser", value: FAKE_AKS_KUBECONFIG_B64 }] };
+  }
+  return args.inputs;
 }

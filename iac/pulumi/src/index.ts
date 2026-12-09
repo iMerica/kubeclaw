@@ -24,7 +24,7 @@ import { buildClusterSpec } from "./spec.js";
 const cfg = parseStackConfig(new pulumi.Config("kubeclaw").requireObject("cluster"));
 const spec = buildClusterSpec(pulumi.getStack(), cfg);
 const root = new KubeclawCluster(spec.stack);
-const provider = getProvider(spec.cloud, cfg.local, cfg.gcp, cfg.aws);
+const provider = getProvider(spec.cloud, cfg.local, cfg.gcp, cfg.aws, cfg.azure);
 const cluster = provider.provision(spec, { parent: root });
 
 // The shared baseline is wired for gcp (Wave 3), aws (Wave 4) and the local pseudo-provider.
