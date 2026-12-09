@@ -24,6 +24,9 @@ export function buildClusterSpec(stack: string, cfg: StackConfig): ClusterSpec {
     ...p,
     // The opt-in spot pool keeps its own scaling bounds; overrides target the on-demand pools.
     ...(p.spot ? {} : (cfg.poolOverrides?.[p.role] ?? {})),
+    // AKS cannot carry the removable startup taint (see providers/azure/nodepools.ts), so the spec, and the
+    // handoff built from it, must not claim it.
+    ...(cfg.cloud === "azure" ? { taints: [] } : {}),
   }));
   validatePools(cfg.cloud, pools);
   return {
