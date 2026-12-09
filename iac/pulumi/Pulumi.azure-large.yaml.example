@@ -40,3 +40,10 @@ config:
       # skuTier: Standard
       # CanNotDelete lock on the resource group (default on for medium and large). Remove it before destroy.
       # deletionProtection: false
+      # Object store: in-cluster S3Proxy over a ZRS Blob account (ADR-IAC-007). All optional.
+      # objectStore:
+      #   authMode: workload-identity   # or account-key (fallback: turns shared-key access on)
+      #   accountName: PLACEHOLDERname  # globally unique, 3 to 24 lowercase letters and digits
+      #   noncurrentRetentionDays: 30
+      #   retentionDays: 30             # opt-in live-object expiry (1 to 90). Default: none
+      #   forceDestroy: false           # default true for small; otherwise the account gets a CanNotDelete lock
