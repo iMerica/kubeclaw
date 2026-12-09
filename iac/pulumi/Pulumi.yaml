@@ -1,5 +1,5 @@
 name: kubeclaw-cluster
-description: KubeClaw cluster IaC (GKE/EKS). Provisions a ready cluster, then stops.
+description: KubeClaw cluster IaC (GKE/EKS/AKS). Provisions a ready cluster, then stops.
 runtime:
   name: nodejs
   options:

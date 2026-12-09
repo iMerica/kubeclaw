@@ -214,7 +214,7 @@ KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw deploy --context <co
 KUBECONFIG=~/.kubeclaw/clusters/<stack>.kubeconfig kubeclaw deploy --context <context> -f workload.yaml
 ```
 
-The context name is printed by the script and stored in the handoff file. Write `workload.yaml` as described in the repository root README.
+The context name is printed by the script and stored in the handoff file. `workload.yaml` stands for your KubeClaw config file (the repository root README calls it `kubeclaw.yaml`; `-f` takes any path).
 
 ## Destroy
 
