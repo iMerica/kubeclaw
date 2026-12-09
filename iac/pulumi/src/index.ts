@@ -85,9 +85,9 @@ function baselineFor(): pulumi.Output<ClusterHandoff> | undefined {
       provider,
       kubeContext: aksContextName(spec.stack),
       authPlugin: "kubelogin",
-      // AKS ships managed-csi as the default class and reconciles its built-in classes, so none is
-      // demoted or patched here. The baseline applies managed-csi with no parameters (server-side apply).
-      storage: { provisioner: AKS_STORAGE_PROVISIONER },
+      // AKS ships managed-csi as the default class and reconciles its built-in classes, so Pulumi does
+      // not create, demote or patch any StorageClass. The handoff still reports managed-csi.
+      storage: { provisioner: AKS_STORAGE_PROVISIONER, adopt: "existing" },
       caBundlePem: gateway.caBundlePem,
     }).handoff;
   }

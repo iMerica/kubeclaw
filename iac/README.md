@@ -181,7 +181,7 @@ What differs from GKE and EKS:
 
 - Auth: the kubeconfig uses `kubelogin` with your `az login` session. No static token or client key is written.
 - CNI: Azure CNI Overlay with the Cilium dataplane and network policy. The handoff verify runs the same negative-egress probe.
-- Storage: AKS ships `managed-csi` (Azure Disk CSI) as its default class and reconciles its built-in classes. The IaC applies `managed-csi` as the default and never demotes or patches any built-in class.
+- Storage: AKS ships `managed-csi` (Azure Disk CSI) as its default class and reconciles its built-in classes. The IaC does not create, demote or patch any StorageClass on Azure; the handoff reports `managed-csi` and `handoff.sh verify` asserts it is the only default.
 - Egress: one NAT gateway with one static public IP for every size.
 - Object store: Blob behind an in-cluster S3Proxy (see Status). Optional `objectStore` settings are in the example file.
 - Cost: the `small` stack uses the AKS Free tier. `medium` and `large` use Standard (uptime SLA).

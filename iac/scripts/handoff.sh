@@ -136,9 +136,9 @@ if [ "$verify" -eq 1 ]; then
   if [ "$total" -gt 0 ] && [ "$unannotated" -eq 0 ]; then pass "all ${total} nodes have kubeclaw.ai/proxy-arp=1"; else bad "${unannotated}/${total} nodes lack kubeclaw.ai/proxy-arp=1"; fi
   if [ "$tainted" -eq 0 ]; then pass "no node carries the startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep taint"; else bad "${tainted} nodes still carry the node-prep taint"; fi
 
-  # 3. exactly one default StorageClass.
-  defaults="$(k get storageclass -o json | jq '[.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")] | length')"
-  if [ "$defaults" -eq 1 ]; then pass "exactly one default StorageClass (expected ${sc_name})"; else bad "default StorageClass count is ${defaults}, want 1"; fi
+  # 3. exactly one default StorageClass, and it is the class the handoff reports.
+  default_names="$(k get storageclass -o json | jq -r '[.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true") | .metadata.name] | join(",")')"
+  if [ "$default_names" = "$sc_name" ]; then pass "exactly one default StorageClass, ${sc_name}"; else bad "default StorageClass is '${default_names}', want exactly '${sc_name}'"; fi
 
   # 4. CNI negative-egress probe in a throwaway namespace.
   if [ "$skip_cni" -eq 1 ]; then

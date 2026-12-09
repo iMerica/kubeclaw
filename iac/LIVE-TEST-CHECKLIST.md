@@ -183,14 +183,14 @@ Check:
 3. As soon as the node is Ready, run `kubectl get pods -A -o wide --field-selector spec.nodeName=<new-node>`, and later compare the time the first non-system pod started with the time the node got `kubeclaw.ai/proxy-arp=1`.
 Pass: the annotation appears within about 30 seconds and no workload pod started before it. If a pod did start first, record by how long. That decides whether the preview taint feature flag work is needed (`NodeInitializationTaintsPreview`, waiting on a provider release).
 
-### Z4. Storage: `managed-csi` is the only default and AKS leaves it alone
+### Z4. Storage: `managed-csi` (AKS built-in) is the only default and the IaC does not manage it
 
 Check:
 ```sh
 kubectl get sc
 kubectl get sc managed-csi -o yaml | grep -E 'is-default-class|provisioner|managed-by'
 ```
-Pass: `managed-csi` with provisioner `disk.csi.azure.com` is the only `(default)` class and `pulumi up` raised no StorageClass error (AKS creates this class itself, so this is the same adoption question as G1). Nothing was demoted: `managed-csi-premium` stays non-default. Wait 10 minutes, or restart the cluster add-on pods, and check the class is still the same (AKS reconciles its built-in classes and may overwrite our annotations or label). Run `pulumi up` again: no changes.
+Pass: `managed-csi` with provisioner `disk.csi.azure.com` is the only `(default)` class, and `handoff.sh` reports exactly one default StorageClass, `managed-csi`. The IaC creates no StorageClass on Azure (`storage.adopt: "existing"`), so `pulumi stack --show-urns | grep StorageClass` must print nothing and `pulumi up` raised no StorageClass error. Nothing was demoted: `managed-csi-premium` stays non-default. Wait 10 minutes, or restart the cluster add-on pods, and check `managed-csi` is still the only default. Run `pulumi up` again: no changes.
 
 ### Z5. Cilium NetworkPolicy and API reachability
 

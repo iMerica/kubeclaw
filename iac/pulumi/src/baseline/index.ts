@@ -11,7 +11,13 @@ export interface BaselineArgs {
   provider: CloudProvider;
   kubeContext: pulumi.Input<string>;
   authPlugin: ClusterHandoff["kubeconfig"]["authPlugin"];
-  storage: { provisioner: string; parameters?: Record<string, string>; demoteDefaults?: string[] };
+  storage: {
+    provisioner: string;
+    parameters?: Record<string, string>;
+    demoteDefaults?: string[];
+    /** "existing": the cloud owns and reconciles the class (AKS managed-csi), so Pulumi does not create it. */
+    adopt?: "existing";
+  };
   caBundlePem: pulumi.Input<string>;
 }
 
@@ -20,14 +26,16 @@ export function applyBaseline(args: BaselineArgs): Handoff {
   const k8sProvider = args.cluster.k8sProvider;
   const namespaces = new Namespaces("baseline", { provider: k8sProvider });
   new NodePrep("node-prep", { provider: k8sProvider, namespace: namespaces.iac });
-  new Storage("storage", {
-    provider: k8sProvider,
-    name: args.cluster.defaultStorageClass,
-    provisioner: args.storage.provisioner,
-    parameters: args.storage.parameters,
-    makeDefault: true,
-    demoteDefaults: args.storage.demoteDefaults,
-  });
+  if (args.storage.adopt !== "existing") {
+    new Storage("storage", {
+      provider: k8sProvider,
+      name: args.cluster.defaultStorageClass,
+      provisioner: args.storage.provisioner,
+      parameters: args.storage.parameters,
+      makeDefault: true,
+      demoteDefaults: args.storage.demoteDefaults,
+    });
+  }
   return new Handoff(
     "handoff",
     {
