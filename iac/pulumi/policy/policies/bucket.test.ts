@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { gcsBucketPrivate, s3BucketAclUnknown, s3BucketPrivate } from "./bucket-https-private.js";
+import {
+  azureBlobPrivate,
+  gcsBucketPrivate,
+  s3BucketAclUnknown,
+  s3BucketPrivate,
+} from "./bucket-https-private.js";
 import { runResourcePolicy, runStackPolicy } from "../testing.js";
 
 const GCS = "gcp:storage/bucket:Bucket";
@@ -120,5 +125,42 @@ describe("bucket-acl-unknown (advisory)", () => {
         { type: "aws:iam/role:Role", props: {} },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("bucket-private-azure", () => {
+  const ACCOUNT = "azure-native:storage:StorageAccount";
+  const CONTAINER = "azure-native:storage:BlobContainer";
+  const good = {
+    enableHttpsTrafficOnly: true,
+    minimumTlsVersion: "TLS1_2",
+    allowBlobPublicAccess: false,
+  };
+  const run = (rs: Parameters<typeof runResourcePolicy>[1]) =>
+    runResourcePolicy(azureBlobPrivate, rs);
+  it("passes a hardened account and a private container", () => {
+    expect(
+      run([
+        { type: ACCOUNT, props: good },
+        { type: CONTAINER, props: { publicAccess: "None" } },
+        { type: CONTAINER, props: {} },
+      ]),
+    ).toEqual([]);
+  });
+  it("rejects weak accounts", () => {
+    expect(
+      run([{ type: ACCOUNT, props: { ...good, enableHttpsTrafficOnly: false } }]),
+    ).toHaveLength(1);
+    expect(run([{ type: ACCOUNT, props: { ...good, minimumTlsVersion: "TLS1_0" } }])).toHaveLength(
+      1,
+    );
+    expect(run([{ type: ACCOUNT, props: { ...good, allowBlobPublicAccess: true } }])).toHaveLength(
+      1,
+    );
+    expect(run([{ type: ACCOUNT, props: {} }])).toHaveLength(3);
+  });
+  it("rejects public containers", () => {
+    expect(run([{ type: CONTAINER, props: { publicAccess: "Blob" } }])).toHaveLength(1);
+    expect(run([{ type: CONTAINER, props: { publicAccess: "Container" } }])).toHaveLength(1);
   });
 });

@@ -24,7 +24,7 @@ export async function setAzureMocks(resources: RecordedResource[]): Promise<void
         resources.push({ type: args.type, name: args.name, inputs: args.inputs });
         const state: Record<string, unknown> = {
           ...args.inputs,
-          ...extraMockState(args.type, args.name),
+          ...extraMockState(args.type, args.name, args.inputs),
         };
         if (args.type === "azure-native:network:PublicIPAddress") state.ipAddress = "198.51.100.9";
         if (args.type === "azure-native:containerservice:ManagedCluster") {
@@ -81,9 +81,23 @@ export async function provisionAzure(
 ): Promise<ClusterResult> {
   const { createAzureProvider } = await import("../../src/providers/azure/index.js");
   const spec = buildClusterSpec(stack, azureStackConfig(size, over));
-  const res = createAzureProvider(azureOptions(options)).provision(spec);
+  const provider = createAzureProvider(azureOptions(options));
+  const res = provider.provision(spec);
   await new Promise((r) => res.clusterName.apply(r));
   await new Promise((r) => res.kubeconfig.apply(r));
+  // The default object store registers many children (account, tls, k8s workloads): wait for them.
+  const gw = provider.s3proxy();
+  if (gw) {
+    await Promise.all(
+      [gw.deployment, gw.service, gw.blob.lifecycle, gw.blob.identity, gw.blob.container].map(
+        (r) => new Promise((ok) => r.urn.apply(ok)),
+      ),
+    );
+    await new Promise((r) => res.objectStore.bucket.apply(r));
+    await new Promise((r) => res.objectStore.credentials.apply(r));
+    // Component registerOutputs calls are fire-and-forget: let them land before the next test resets mocks.
+    await new Promise((r) => setTimeout(r, 100));
+  }
   // Let child resources that wait on provider dependencies register.
   await pulumi.runtime.disconnect();
   return res;

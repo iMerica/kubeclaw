@@ -195,6 +195,20 @@ describe("policy pack", () => {
       mutate(gkeCompliant, "gcp:storage/bucket:Bucket", { publicAccessPrevention: "inherited" }),
     ],
     [
+      "bucket-private-azure",
+      [
+        ...aksCompliant,
+        {
+          type: "azure-native:storage:StorageAccount",
+          props: {
+            enableHttpsTrafficOnly: true,
+            minimumTlsVersion: "TLS1_0",
+            allowBlobPublicAccess: false,
+          },
+        },
+      ],
+    ],
+    [
       "bucket-private-s3",
       awsCompliant.filter(
         (r) => r.type !== "aws:s3/bucketPublicAccessBlock:BucketPublicAccessBlock",

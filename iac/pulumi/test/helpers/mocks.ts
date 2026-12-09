@@ -63,7 +63,7 @@ export async function runProgram(
         resources.push({ type: args.type, name: args.name, inputs: args.inputs });
         const state: Record<string, unknown> = {
           ...args.inputs,
-          ...extraMockState(args.type, args.name),
+          ...extraMockState(args.type, args.name, args.inputs),
         };
         if (args.type === "gcp:container/cluster:Cluster") {
           state.endpoint = "203.0.113.10";
@@ -134,8 +134,18 @@ export const FAKE_AKS_KUBECONFIG_B64 = Buffer.from(
 ).toString("base64");
 
 /** Extra computed state for resources the object-store modules read outputs from (random, tls, azure ids). */
-export function extraMockState(type: string, name: string): Record<string, unknown> {
+export function extraMockState(
+  type: string,
+  name: string,
+  inputs: Record<string, unknown> = {},
+): Record<string, unknown> {
   switch (type) {
+    case "azure-native:storage:StorageAccount":
+      return { name: inputs["accountName"] };
+    case "azure-native:storage:BlobContainer":
+      return { name: inputs["containerName"] };
+    case "azure-native:managedidentity:UserAssignedIdentity":
+      return { name: `${name}-uai` };
     case "random:index/randomString:RandomString":
       return { result: name.includes("access-key") ? "AKIAMOCKACCESSKEY0001" : "abc123" };
     case "random:index/randomPassword:RandomPassword":
@@ -161,6 +171,9 @@ export function mockCall(args: {
 }): Record<string, unknown> {
   if (args.token === "azure-native:containerservice:listManagedClusterUserCredentials") {
     return { kubeconfigs: [{ name: "clusterUser", value: FAKE_AKS_KUBECONFIG_B64 }] };
+  }
+  if (args.token === "azure-native:storage:listStorageAccountKeys") {
+    return { keys: [{ keyName: "key1", value: "mock-account-key", permissions: "FULL" }] };
   }
   return args.inputs;
 }

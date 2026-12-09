@@ -1,6 +1,11 @@
 import type { Policies } from "@pulumi/policy";
 import { aksApiAccess, aksPlatform } from "./aks-platform.js";
-import { gcsBucketPrivate, s3BucketAclUnknown, s3BucketPrivate } from "./bucket-https-private.js";
+import {
+  azureBlobPrivate,
+  gcsBucketPrivate,
+  s3BucketAclUnknown,
+  s3BucketPrivate,
+} from "./bucket-https-private.js";
 import { eksEnforcingCni, gkeEnforcingCni } from "./enforcing-cni.js";
 import { eksNoFargate } from "./eks-no-fargate.js";
 import { gkeStandardOnly } from "./gke-standard-only.js";
@@ -24,4 +29,5 @@ export const policies: Policies = [
   gcsBucketPrivate,
   s3BucketPrivate,
   s3BucketAclUnknown,
+  azureBlobPrivate,
 ];

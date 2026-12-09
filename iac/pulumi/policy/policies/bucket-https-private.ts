@@ -39,6 +39,35 @@ export const gcsBucketPrivate: ResourceValidationPolicy = {
   ],
 };
 
+/**
+ * Azure variant. The S3 endpoint itself is the in-cluster S3Proxy (HTTPS, TLS cert from the IaC CA); this
+ * policy covers the Blob storage account behind it: HTTPS only, TLS 1.2 minimum, no public blob access.
+ */
+export const azureBlobPrivate: ResourceValidationPolicy = {
+  name: "bucket-private-azure",
+  description:
+    "Azure storage accounts need HTTPS-only traffic, TLS 1.2 or newer, and public blob access off; containers must be private.",
+  enforcementLevel: "mandatory",
+  validateResource: [
+    ofType(T.azStorageAccount, (a, args, report) => {
+      if (a["enableHttpsTrafficOnly"] !== true) {
+        report(`Storage account "${args.name}" must set enableHttpsTrafficOnly to true.`);
+      }
+      if (a["minimumTlsVersion"] !== "TLS1_2" && a["minimumTlsVersion"] !== "TLS1_3") {
+        report(`Storage account "${args.name}" must set minimumTlsVersion to TLS1_2 or TLS1_3.`);
+      }
+      if (a["allowBlobPublicAccess"] !== false) {
+        report(`Storage account "${args.name}" must set allowBlobPublicAccess to false.`);
+      }
+    }),
+    ofType(T.azBlobContainer, (c, args, report) => {
+      if (c["publicAccess"] !== undefined && c["publicAccess"] !== "None") {
+        report(`Blob container "${args.name}" must have publicAccess "None".`);
+      }
+    }),
+  ],
+};
+
 export const s3BucketPrivate: StackValidationPolicy = {
   name: "bucket-private-s3",
   description:
