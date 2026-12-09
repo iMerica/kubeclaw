@@ -111,6 +111,47 @@ export const awsSchema = z
   .strict();
 export type AwsConfig = z.infer<typeof awsSchema>;
 
+const guid = z
+  .string()
+  .regex(
+    /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
+    "must be a GUID",
+  );
+
+/**
+ * Azure settings. The Azure region is the top-level `region` (for example "eastus2"; no default, since SKU
+ * availability and vCPU quota are per region). Availability zones come from the top-level `zones` as
+ * "1", "2", "3" (explicit, no lookup; see providers/azure/index.ts).
+ */
+export const azureSchema = z
+  .object({
+    subscriptionId: guid,
+    /** Resource group name. Default kubeclaw-<stack>. The IaC creates it. */
+    resourceGroupName: z.string().min(1).max(90).optional(),
+    vnetCidr: cidr.optional(),
+    /** Overlay pod CIDR (not routed in the VNet). Must not overlap vnetCidr or serviceCidr. */
+    podCidr: cidr.optional(),
+    /** Kubernetes service CIDR. Must not overlap vnetCidr or podCidr. */
+    serviceCidr: cidr.optional(),
+    /**
+     * Public API server access list. Required (non-empty) unless privateCluster is true; 0.0.0.0/0 is rejected.
+     * The NAT gateway egress IP is added automatically so nodes can reach the API server.
+     */
+    authorizedIpRanges: z.array(cidr).default([]),
+    /** Private API server (private link). Needs an operator that can resolve and reach the VNet. Default false. */
+    privateCluster: z.boolean().default(false),
+    /** Entra ID group object IDs that get cluster-admin. Required while local accounts are disabled. */
+    adminGroupObjectIds: z.array(guid).default([]),
+    /** Default true: Entra ID only (no static admin kubeconfig). */
+    disableLocalAccounts: z.boolean().default(true),
+    /** Default Free for small, Standard for medium and large. */
+    skuTier: z.enum(["Free", "Standard"]).optional(),
+    /** Default: a CanNotDelete lock on the resource group for medium and large. */
+    deletionProtection: z.boolean().optional(),
+  })
+  .strict();
+export type AzureConfig = z.infer<typeof azureSchema>;
+
 export const stackConfigSchema = z
   .object({
     cloud: z.enum(["gcp", "aws", "azure", "local"], {
@@ -131,6 +172,7 @@ export const stackConfigSchema = z
     gcp: gcpSchema.optional(),
     local: localSchema.optional(),
     aws: awsSchema.optional(),
+    azure: azureSchema.optional(),
   })
   .strict()
   .superRefine((c, ctx) => {
@@ -195,6 +237,56 @@ export const stackConfigSchema = z
           code: "custom",
           path: ["zones"],
           message: `zones must list exactly ${want} availability zone(s) for aws size ${c.size} (e.g. ${c.region}a)`,
+        });
+      }
+    }
+    if (c.cloud === "azure" && !c.azure) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["azure"],
+        message: "azure.subscriptionId is required when cloud=azure",
+      });
+    }
+    if (c.cloud === "azure" && c.azure) {
+      const a = c.azure;
+      if (!a.privateCluster && a.authorizedIpRanges.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["azure", "authorizedIpRanges"],
+          message:
+            "azure.authorizedIpRanges needs at least one CIDR (e.g. your office or CI egress /32), " +
+            "or set azure.privateCluster to true. 0.0.0.0/0 is rejected.",
+        });
+      }
+      if (a.authorizedIpRanges.includes("0.0.0.0/0")) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["azure", "authorizedIpRanges"],
+          message: "azure.authorizedIpRanges must not contain 0.0.0.0/0",
+        });
+      }
+      if (a.disableLocalAccounts && a.adminGroupObjectIds.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["azure", "adminGroupObjectIds"],
+          message:
+            "azure.adminGroupObjectIds needs at least one Entra ID group while local accounts are disabled, " +
+            "or set azure.disableLocalAccounts to false.",
+        });
+      }
+      const want = c.size === "small" ? 1 : 3;
+      if ((c.zones?.length ?? 0) !== want) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["zones"],
+          message: `zones must list exactly ${want} availability zone(s) for azure size ${c.size} (for example "1")`,
+        });
+      }
+      if ((c.zones ?? []).some((z) => !/^[1-3]$/.test(z))) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["zones"],
+          message: 'azure zones must be "1", "2" or "3"',
         });
       }
     }
