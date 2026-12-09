@@ -81,7 +81,20 @@ kube_context="$(printf '%s' "$handoff_json" | jq -r '.kubeconfig.context')"
 iac_ns="$(printf '%s' "$handoff_json" | jq -r '.namespaces.iac')"
 secret_name="$(printf '%s' "$handoff_json" | jq -r '.objectStore.credentialsSecretRef.name')"
 ca_name="$(printf '%s' "$handoff_json" | jq -r '.objectStore.caBundleRef.name')"
+auth_plugin="$(printf '%s' "$handoff_json" | jq -r '.kubeconfig.authPlugin')"
+sc_name="$(printf '%s' "$handoff_json" | jq -r '.defaultStorageClass.name')"
 printf 'wrote %s\nwrote %s\n' "$kubeconfig_path" "$handoff_path"
+
+# The kubeconfig runs an exec auth helper. Name the missing one before kubectl fails with a vague error.
+case "$auth_plugin" in
+  kubelogin) auth_bin="kubelogin" ;;
+  gke-gcloud-auth-plugin) auth_bin="gke-gcloud-auth-plugin" ;;
+  aws-eks-get-token) auth_bin="aws" ;;
+  *) auth_bin="" ;;
+esac
+if [ -n "$auth_bin" ] && ! command -v "$auth_bin" >/dev/null 2>&1; then
+  fail "auth plugin '${auth_plugin}' needs '${auth_bin}' on PATH (kubelogin also needs an active 'az login')"
+fi
 
 if [ "$verify" -eq 1 ]; then
   k() { kubectl --kubeconfig "$kubeconfig_path" --context "$kube_context" "$@"; }
@@ -108,7 +121,15 @@ if [ "$verify" -eq 1 ]; then
   if [ "$cert_ok" -eq 1 ]; then pass "certificates.k8s.io serves podcertificaterequests and clustertrustbundles"; else bad "certificates.k8s.io missing podcertificaterequests/clustertrustbundles"; fi
 
   # 2. every node: proxy-arp annotation set and no node-prep taint.
+  # AKS has no startup taint (see iac/README.md known gaps), so a new node can be Ready before node-prep has
+  # run. Poll up to 2 minutes for the annotation instead of failing on that race.
   nodes="$(k get nodes -o json)" || fail "cannot list nodes"
+  for _ in $(seq 1 24); do
+    pending="$(printf '%s' "$nodes" | jq '[.items[] | select(.metadata.annotations["kubeclaw.ai/proxy-arp"] != "1")] | length')"
+    [ "$pending" -eq 0 ] && break
+    sleep 5
+    nodes="$(k get nodes -o json)" || fail "cannot list nodes"
+  done
   total="$(printf '%s' "$nodes" | jq '.items | length')"
   unannotated="$(printf '%s' "$nodes" | jq '[.items[] | select(.metadata.annotations["kubeclaw.ai/proxy-arp"] != "1")] | length')"
   tainted="$(printf '%s' "$nodes" | jq '[.items[] | select(any(.spec.taints[]?; .key == "startup-taint.cluster-autoscaler.kubernetes.io/kubeclaw-prep"))] | length')"
@@ -117,7 +138,7 @@ if [ "$verify" -eq 1 ]; then
 
   # 3. exactly one default StorageClass.
   defaults="$(k get storageclass -o json | jq '[.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")] | length')"
-  if [ "$defaults" -eq 1 ]; then pass "exactly one default StorageClass"; else bad "default StorageClass count is ${defaults}, want 1"; fi
+  if [ "$defaults" -eq 1 ]; then pass "exactly one default StorageClass (expected ${sc_name})"; else bad "default StorageClass count is ${defaults}, want 1"; fi
 
   # 4. CNI negative-egress probe in a throwaway namespace.
   if [ "$skip_cni" -eq 1 ]; then

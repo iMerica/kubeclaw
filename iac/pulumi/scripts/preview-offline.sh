@@ -2,8 +2,6 @@
 # Offline `pulumi preview` of a GCP, AWS or Azure size with the compiled policy pack. No cloud calls, no credentials:
 # file:// backend in a temp dir, passphrase secrets, fake gcp access token / fake AWS keys with credential,
 # account-id and metadata checks skipped, fake Azure service principal (ARM_*) with no real tenant. Never runs `up` or `destroy`.
-# Azure: the S3Proxy object store (Phase 6.3) previews offline; the baseline/handoff wiring for azure arrives in 6.4
-# (so `handoff` is undefined and a warning is expected).
 # Usage: scripts/preview-offline.sh [small|medium|large] [gcp|aws|azure]   (defaults: small gcp)
 set -euo pipefail
 

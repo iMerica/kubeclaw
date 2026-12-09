@@ -141,6 +141,8 @@ cp "$handoff_path" "${evidence}/handoff.yaml"
 context="$(grep -E '^\s*context:' "$handoff_path" | head -1 | awk '{print $2}' | tr -d '"')"
 [ -n "$context" ] || fail "cannot read kubeconfig context from ${handoff_path}"
 kc+=(--context "$context")
+# Cloud-neutral evidence: the default StorageClass is gp3 (aws), standard-rwo (gcp) or managed-csi (azure).
+step storage-classes kubectl --context "$context" get storageclass
 
 step deploy-dry-run "${kc[@]}" deploy --dry-run -f "$workload"
 deployed=1

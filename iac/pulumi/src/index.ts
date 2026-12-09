@@ -11,6 +11,8 @@ import {
   S3_CA_DEFAULT,
 } from "./providers/aws/index.js";
 import { eksContextName } from "./providers/aws/kubeconfig.js";
+import { aksContextName } from "./providers/azure/kubeconfig.js";
+import { AKS_STORAGE_PROVISIONER, type AzureCloudProvider } from "./providers/azure/index.js";
 import { clusterLocation } from "./providers/gcp/cluster.js";
 import {
   GCS_CA_DEFAULT,
@@ -27,7 +29,7 @@ const root = new KubeclawCluster(spec.stack);
 const provider = getProvider(spec.cloud, cfg.local, cfg.gcp, cfg.aws, cfg.azure);
 const cluster = provider.provision(spec, { parent: root });
 
-// The shared baseline is wired for gcp (Wave 3), aws (Wave 4) and the local pseudo-provider.
+// The shared baseline is wired for gcp (Wave 3), aws (Wave 4), azure (Wave 6) and the local pseudo-provider.
 function baselineFor(): pulumi.Output<ClusterHandoff> | undefined {
   if (cfg.cloud === "local" && cfg.local) {
     return applyBaseline({
@@ -72,6 +74,21 @@ function baselineFor(): pulumi.Output<ClusterHandoff> | undefined {
         demoteDefaults: EKS_DEMOTE_DEFAULTS,
       },
       caBundlePem: cfg.aws.caBundlePem ?? S3_CA_DEFAULT,
+    }).handoff;
+  }
+  if (cfg.cloud === "azure" && cfg.azure) {
+    const gateway = (provider as AzureCloudProvider).s3proxy();
+    if (!gateway) throw new Error("azure: the S3Proxy gateway was not created by provision()");
+    return applyBaseline({
+      spec,
+      cluster,
+      provider,
+      kubeContext: aksContextName(spec.stack),
+      authPlugin: "kubelogin",
+      // AKS ships managed-csi as the default class and reconciles its built-in classes, so none is
+      // demoted or patched here. The baseline applies managed-csi with no parameters (server-side apply).
+      storage: { provisioner: AKS_STORAGE_PROVISIONER },
+      caBundlePem: gateway.caBundlePem,
     }).handoff;
   }
   return undefined;

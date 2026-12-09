@@ -36,7 +36,7 @@ config:
       # AKS tier: Free or Standard. Default Free for small, Standard for medium and large.
       # skuTier: Standard
       # CanNotDelete lock on the resource group (default on for medium and large). Remove it before destroy.
-      # deletionProtection: false
+      # deletionProtection: true
       # Object store: in-cluster S3Proxy over a ZRS Blob account (ADR-IAC-007). All optional.
       # objectStore:
       #   authMode: workload-identity   # or account-key (fallback: turns shared-key access on)
