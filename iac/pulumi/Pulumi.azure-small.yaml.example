@@ -1,0 +1,39 @@
+# Copy to Pulumi.azure-small.yaml (gitignored) and replace every PLACEHOLDER.
+# Stack name must be azure-small: `pulumi stack init azure-small`.
+config:
+  # Azure provider settings (no credentials here: use `az login`, or ARM_* environment variables).
+  azure-native:location: eastus2
+  azure-native:subscriptionId: 00000000-0000-0000-0000-000000000000   # PLACEHOLDER
+  kubeclaw:cluster:
+    # Cloud provider module to use.
+    cloud: azure
+    # Size profile (small). See iac/COSTS.md for the cost estimate.
+    size: small
+    # Azure region. No default: Standard_D*s_v5 availability and vCPU quota differ per region (check `az vm list-skus`).
+    region: eastus2
+    # Zones: one zone. Explicit list so offline previews need no credentials.
+    zones: ["1"]
+    # Kubernetes minor version (KubeClaw needs 1.37 for GA PodCertificateRequest and ClusterTrustBundle).
+    k8sVersion: "1.37"
+    azure:
+      # Your Azure subscription id.
+      subscriptionId: 00000000-0000-0000-0000-000000000000   # PLACEHOLDER
+      # Required while the API server is public. Your workstation or CI egress. 0.0.0.0/0 is rejected.
+      # The NAT gateway egress IP is added automatically. (Or set privateCluster: true.)
+      authorizedIpRanges: [203.0.113.7/32]   # PLACEHOLDER
+      # Entra ID group object IDs that get cluster-admin. Required while local accounts are disabled.
+      adminGroupObjectIds: [00000000-0000-0000-0000-000000000000]   # PLACEHOLDER
+      # Local accounts are disabled by default (Entra ID only). Set false to keep the static admin kubeconfig.
+      # disableLocalAccounts: true
+      # Private API server (private link). Needs an operator that can reach the VNet.
+      # privateCluster: false
+      # Resource group name. Default kubeclaw-<stack>.
+      # resourceGroupName: PLACEHOLDER-resource-group
+      # VNet CIDR (a /16), overlay pod CIDR and service CIDR. They must not overlap each other.
+      # vnetCidr: 10.0.0.0/16
+      # podCidr: 192.168.0.0/16
+      # serviceCidr: 172.16.0.0/16
+      # AKS tier: Free or Standard. Default Free for small, Standard for medium and large.
+      # skuTier: Standard
+      # CanNotDelete lock on the resource group (default on for medium and large). Remove it before destroy.
+      # deletionProtection: false

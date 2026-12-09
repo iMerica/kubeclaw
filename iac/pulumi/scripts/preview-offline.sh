@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Offline `pulumi preview` of a GCP or AWS size with the compiled policy pack. No cloud calls, no credentials:
+# Offline `pulumi preview` of a GCP, AWS or Azure size with the compiled policy pack. No cloud calls, no credentials:
 # file:// backend in a temp dir, passphrase secrets, fake gcp access token / fake AWS keys with credential,
-# account-id and metadata checks skipped. Never runs `up` or `destroy`.
-# Usage: scripts/preview-offline.sh [small|medium|large] [gcp|aws]   (defaults: small gcp)
+# account-id and metadata checks skipped, fake Azure service principal (ARM_*) with no real tenant. Never runs `up` or `destroy`.
+# Azure: until Phase 6.3 wires the object store, provision() fails with "object store is not wired yet" (expected).
+# Usage: scripts/preview-offline.sh [small|medium|large] [gcp|aws|azure]   (defaults: small gcp)
 set -euo pipefail
 
 size="${1:-small}"
 cloud="${2:-gcp}"
 case "$size" in small | medium | large) ;; *) echo "size must be small|medium|large" >&2; exit 2 ;; esac
-case "$cloud" in gcp | aws) ;; *) echo "cloud must be gcp|aws" >&2; exit 2 ;; esac
+case "$cloud" in gcp | aws | azure) ;; *) echo "cloud must be gcp|aws|azure" >&2; exit 2 ;; esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$here"
@@ -35,6 +36,13 @@ if [ "$cloud" = gcp ]; then
   # The gcp provider reads this env var as its access token; the value is not a real credential.
   export GOOGLE_OAUTH_ACCESS_TOKEN="fake-offline-token"
   export GOOGLE_PROJECT="offline-project"
+elif [ "$cloud" = azure ]; then
+  # Fake service principal. Nothing is contacted at preview; the values are not real credentials.
+  export ARM_CLIENT_ID="00000000-0000-0000-0000-000000000000"
+  export ARM_CLIENT_SECRET="offline-fake-secret"
+  export ARM_TENANT_ID="00000000-0000-0000-0000-000000000000"
+  export ARM_SUBSCRIPTION_ID="00000000-0000-0000-0000-000000000000"
+  export ARM_USE_CLI=false ARM_USE_MSI=false ARM_USE_OIDC=false
 else
   # Fake keys; the provider is told not to validate them or call STS/IMDS (see Pulumi config below).
   export AWS_ACCESS_KEY_ID="AKIAOFFLINEFAKE00000"

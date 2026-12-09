@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aksPlatform } from "./aks-platform.js";
+import { aksApiAccess, aksPlatform } from "./aks-platform.js";
 import { k8sVersionFloor } from "./k8s-version-floor.js";
 import { workerPoolTaints } from "./worker-pool-taints.js";
 import { runResourcePolicy, runStackPolicy } from "../testing.js";
@@ -55,15 +55,32 @@ describe("aks-platform", () => {
     expect(run(good({ addonProfiles: { azurepolicy: { enabled: true } } }))).toHaveLength(1);
     expect(run(good({ addonProfiles: { azurepolicy: { enabled: false } } }))).toEqual([]);
   });
-  it("rejects a public API server with no or open authorized ranges", () => {
-    expect(run(good({ apiServerAccessProfile: { enablePrivateCluster: false } }))).toHaveLength(1);
+});
+
+const runApi = (props: Record<string, unknown>) =>
+  runResourcePolicy(aksApiAccess, [{ type: AKS, name: "c", props }]);
+
+describe("aks-api-access", () => {
+  it("passes private, listed and preview-unknown ranges", () => {
+    expect(runApi(good())).toEqual([]);
+    expect(runApi(good({ apiServerAccessProfile: { enablePrivateCluster: true } }))).toEqual([]);
     expect(
-      run(
+      runApi(
+        good({ apiServerAccessProfile: { enablePrivateCluster: false, authorizedIPRanges: {} } }),
+      ),
+    ).toEqual([]);
+  });
+  it("rejects a public API server with no or open authorized ranges", () => {
+    expect(runApi(good({ apiServerAccessProfile: { enablePrivateCluster: false } }))).toHaveLength(
+      1,
+    );
+    expect(
+      runApi(
         good({ apiServerAccessProfile: { enablePrivateCluster: false, authorizedIPRanges: [] } }),
       ),
     ).toHaveLength(1);
     expect(
-      run(
+      runApi(
         good({
           apiServerAccessProfile: {
             enablePrivateCluster: false,

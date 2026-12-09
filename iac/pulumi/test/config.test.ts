@@ -151,3 +151,25 @@ describe("gcp example stack files", () => {
     expect(text).toContain("authorizedNetworks");
   });
 });
+
+describe("azure example stack files", () => {
+  it.each(["small", "medium", "large"])(
+    "Pulumi.azure-%s.yaml.example is consistent",
+    async (size) => {
+      const fs = await import("node:fs");
+      const text = fs.readFileSync(
+        new URL(`../Pulumi.azure-${size}.yaml.example`, import.meta.url),
+        "utf8",
+      );
+      expect(/size: (\w+)/.exec(text)![1]).toBe(size);
+      expect(text).toContain("cloud: azure");
+      expect(text).toContain("authorizedIpRanges");
+      expect(text).toContain("PLACEHOLDER");
+      expect(text).not.toMatch(/^\s*authorizedIpRanges:.*0\.0\.0\.0\/0/m);
+      // The only GUID is the all-zero placeholder.
+      const guids =
+        text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? [];
+      expect(guids.every((g) => /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(g))).toBe(true);
+    },
+  );
+});

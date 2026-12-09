@@ -11,12 +11,12 @@ function enabled(v: unknown): boolean {
 /**
  * Preflight rules 2 and 4 on AKS (OVERVIEW section 3, MATRIX-0.3 section 6): Standard tier SKU name (not
  * Automatic), Azure CNI powered by Cilium (NetworkPolicy enforced), Workload Identity plus the OIDC issuer,
- * no Azure Policy add-on or Deployment Safeguards, no public API server without an authorized IP list.
+ * no Azure Policy add-on or Deployment Safeguards (the API access list is checked by `aks-api-access`).
  */
 export const aksPlatform: ResourceValidationPolicy = {
   name: "aks-platform",
   description:
-    "AKS must be Standard (not Automatic), use Azure CNI with the Cilium dataplane and policy, enable Workload Identity and OIDC, avoid Azure Policy add-ons and keep the public API server restricted.",
+    "AKS must be Standard (not Automatic), use Azure CNI with the Cilium dataplane and policy, enable Workload Identity and OIDC, avoid Azure Policy add-ons.",
   enforcementLevel: "mandatory",
   validateResource: ofType(T.aksCluster, (c: Props, args, report) => {
     const name = args.name;
@@ -53,22 +53,51 @@ export const aksPlatform: ResourceValidationPolicy = {
         );
       }
     }
-    const access = asRecord(c["apiServerAccessProfile"]);
-    if (!enabled(access?.["enablePrivateCluster"])) {
-      const ranges = access?.["authorizedIPRanges"];
-      if (Array.isArray(ranges)) {
-        if (ranges.length === 0) {
-          report(`AKS cluster "${name}": public API server needs authorizedIPRanges.`);
-        }
-        if (ranges.includes("0.0.0.0/0")) {
-          report(`AKS cluster "${name}": authorizedIPRanges must not contain 0.0.0.0/0.`);
-        }
-      } else if (ranges === undefined) {
+  }),
+};
+
+/** Reads a value that may be unknown at preview (the analyzer throws on unknown reads). */
+function safeGet<T>(f: () => T): T | undefined {
+  try {
+    return f();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A public AKS API server needs an authorized IP list without 0.0.0.0/0 (same stance as gcp and aws). The list
+ * includes the NAT egress IP, which is unknown at preview, so the engine cannot evaluate it there; this check then
+ * skips (it is a separate policy so the rest of `aks-platform` still runs). The stack config schema and
+ * providers/azure/cluster.ts enforce the same rule before any resource is created, and unit tests cover this one.
+ */
+export const aksApiAccess: ResourceValidationPolicy = {
+  name: "aks-api-access",
+  description:
+    "A public AKS API server must have authorizedIPRanges without 0.0.0.0/0, unless the cluster is private.",
+  enforcementLevel: "mandatory",
+  validateResource: ofType(T.aksCluster, (c: Props, args, report) => {
+    const name = args.name;
+    const access = safeGet(() => asRecord(c["apiServerAccessProfile"]));
+    if (enabled(safeGet(() => access?.["enablePrivateCluster"]))) return;
+    const ranges = safeGet(() => access?.["authorizedIPRanges"]);
+    if (!Array.isArray(ranges)) {
+      if (
+        ranges === undefined &&
+        access !== undefined &&
+        safeGet(() => "authorizedIPRanges" in access) === false
+      ) {
         report(
           `AKS cluster "${name}": public API server needs authorizedIPRanges (or enablePrivateCluster).`,
         );
       }
-      // A non-array value is an Output unknown at preview (it carries the NAT IP): cannot be checked here.
+      return;
+    }
+    if (ranges.length === 0) {
+      report(`AKS cluster "${name}": public API server needs authorizedIPRanges.`);
+    }
+    if (safeGet(() => ranges.includes("0.0.0.0/0"))) {
+      report(`AKS cluster "${name}": authorizedIPRanges must not contain 0.0.0.0/0.`);
     }
   }),
 };

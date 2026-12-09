@@ -160,6 +160,12 @@ describe("policy pack", () => {
       }),
     ],
     [
+      "aks-api-access",
+      mutate(aksCompliant, "azure-native:containerservice:ManagedCluster", {
+        apiServerAccessProfile: { enablePrivateCluster: false, authorizedIPRanges: ["0.0.0.0/0"] },
+      }),
+    ],
+    [
       "k8s-version-floor",
       mutate(aksCompliant, "azure-native:containerservice:ManagedCluster", {
         kubernetesVersion: "1.36",
